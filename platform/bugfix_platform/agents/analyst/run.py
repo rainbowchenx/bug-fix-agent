@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from bugfix_platform.agents.analyst.attempt_store import store_lock
+from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
 from bugfix_contracts import ANALYSIS_REPORT_SCHEMA_VERSION, AnalysisReport, CodeKnowledge, DefectBatch, validate_analysis_report
 from bugfix_contracts.repair import InputRevision
 from bugfix_platform.sdk.analyze import AnalyzeRunner, analyze_mode_from_env, create_analyze_runner
@@ -107,9 +108,6 @@ def run_analyst(
         fixer = fix_fn or create_fix_runner()
     remaining = analyze_limit if analyze_limit is not None else _limit_from_env()
     out_dir = str(artifact_dir) if artifact_dir is not None else None
-    cg_status = ensure_codegraph(work_dir, code_knowledge.repoRoots)
-    if cg_status.detail:
-        print(f"[agent3] codegraph={cg_status.detail[:240]}", file=sys.stderr)
     wanted = {str(x) for x in ticket_ids} if ticket_ids is not None else None
     rev_map = dict(revisions or {})
     sess_map = dict(session_ids or {})
@@ -118,12 +116,22 @@ def run_analyst(
     lock_cm = store_lock(Path(out_dir)) if out_dir and not already_locked else nullcontext()
 
     with lock_cm:
+        batch = BatchWorktree.open(
+            Path(work_dir), Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
+            create=want_fix, resume=parent_attempt_ids is not None,
+        )
+        active_work_dir = str(batch.root) if batch else work_dir
+        if batch and not out_dir:
+            out_dir = str(batch.root.parent / "artifacts")
+        cg_status = ensure_codegraph(active_work_dir, code_knowledge.repoRoots)
+        if cg_status.detail:
+            print(f"[agent3] codegraph={cg_status.detail[:240]}", file=sys.stderr)
         tickets: list[dict[str, Any]] = []
         analyze_sources: list[str] = []
         skill_reads: set[str] = set()
 
         inputs = TicketAttemptInputs(
-            work_dir=work_dir, out_dir=out_dir, locked=locked,
+            work_dir=active_work_dir, out_dir=out_dir, locked=locked,
             revisions=rev_map, sessions=sess_map, parents=parent_map,
             matches=match_by_id, knowledge=code_knowledge, runner=runner,
             injected=injected, codegraph=cg_status, want_fix=want_fix,
@@ -131,6 +139,8 @@ def run_analyst(
             repair_skill=repair_skill,
             fixer=fixer, fix_fn=fix_fn, fix_skills=fix_skills, remaining=remaining,
             analyze_sources=analyze_sources, skill_reads=skill_reads,
+            batch=batch,
+            source_dir=work_dir,
         )
 
         for t in defect_batch.tickets:
@@ -138,8 +148,12 @@ def run_analyst(
                 continue
             try:
                 tickets.append(run_ticket_attempt(t, inputs))
+            except BatchStateError:
+                raise
             except Exception as err:  # noqa: BLE001
                 failed = _exception_entry(_ticket_with_revision(t, rev_map.get(t.defectId)), err)
+                bases = batch.heads() if batch else None
+                failed["baselineShas"] = bases
                 tickets.append(
                     _persist_ticket_entry(
                         out_dir,
@@ -148,7 +162,7 @@ def run_analyst(
                             failed,
                             revision=rev_map.get(t.defectId),
                             session_id=sess_map.get(t.defectId),
-                        ),
+                        ).model_copy(update={"baselineShas": bases}),
                         already_locked=locked,
                     )
                 )
@@ -177,6 +191,8 @@ def run_analyst(
             "schemaVersion": ANALYSIS_REPORT_SCHEMA_VERSION,
             "productLine": defect_batch.productLine,
             "workDir": work_dir,
+            "batchWorktree": str(batch.root) if batch else None,
+            "batchBranch": batch.branch if batch else None,
             "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "openMr": open_mr,
             "applyFix": want_fix,
@@ -187,7 +203,7 @@ def run_analyst(
             "tickets": tickets,
         }
         if out_dir and not already_locked:
-            _write_markdown_report(out_dir, defect_batch.productLine, tickets)
+            _write_markdown_report(out_dir, report)
         return validate_analysis_report(report)
 
 

@@ -16,7 +16,7 @@ _SKIP_COPY = {
     ".codegraph",
 }
 
-_SKIP_FILES = frozenset({".env", "credentials.json"})
+_SKIP_FILES = frozenset({".git", ".env", "credentials.json"})
 
 
 def _list_source_files(root: Path) -> list[str]:

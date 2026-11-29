@@ -18,6 +18,7 @@ Profile 过滤（frontmatter 顶层或 ``metadata.profiles``）：
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -132,7 +133,44 @@ def load_repair_skill(path: str | Path) -> InjectedSkill:
         raise ValueError(f"repair_skill must be UTF-8: {source}") from err
     if skill is None or not skill.body.strip():
         raise ValueError(f"repair_skill must be a readable, non-empty Skill: {source}")
+    repair_skill_commands(skill)
     return skill
+
+
+def repair_skill_commands(skill: InjectedSkill | None) -> tuple[tuple[str, ...], ...]:
+    """Read explicitly declared argv arrays from the user Skill's Markdown fences."""
+    if skill is None or skill.source != "user_repair":
+        return ()
+    commands: list[tuple[str, ...]] = []
+    fence = ""
+    declaring = False
+    for number, line in enumerate(skill.body.splitlines(), 1):
+        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if not fence:
+            if match:
+                fence = match[1]
+                declaring = match[2].strip() == "repair-commands"
+            continue
+        if match and match[1].startswith(fence) and not match[2].strip():
+            fence = ""
+            declaring = False
+            continue
+        if not declaring or not line.strip():
+            continue
+        try:
+            argv = json.loads(line)
+        except ValueError:
+            argv = None
+        if not (
+            isinstance(argv, list) and argv
+            and all(isinstance(arg, str) and "\0" not in arg for arg in argv)
+            and argv[0].strip()
+        ):
+            raise ValueError(f"repair_skill {skill.skill_md}: expected a JSON argv array on body line {number}")
+        commands.append(tuple(argv))
+    if declaring:
+        raise ValueError(f"repair_skill {skill.skill_md}: unclosed repair-commands block")
+    return tuple(commands)
 
 
 def repair_skill_addon(skill: InjectedSkill | None) -> str:

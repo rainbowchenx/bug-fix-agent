@@ -133,6 +133,10 @@ class AnalysisUsage(BaseModel):
 
 class TicketReport(BaseModel):
     attemptId: Optional[str] = None
+    baselineShas: Optional[dict[str, str]] = None
+    repairShas: Optional[dict[str, str]] = None
+    diagnosticPatch: Optional[PatchInfo] = None
+    deliveryError: Optional[str] = None
     analysisStatus: Literal["completed", "incomplete", "not_executed"] = "not_executed"
     analysisUsage: Optional[AnalysisUsage] = None
     sdkTurnBudgetUsed: Optional[int] = None
@@ -172,6 +176,8 @@ class AnalysisReport(BaseModel):
 
     runtimeProfile: dict[str, Any] = Field(default_factory=dict)
     skillDiscovery: list[dict[str, Any]] = Field(default_factory=list)
+    batchWorktree: Optional[str] = None
+    batchBranch: Optional[str] = None
     schemaVersion: Literal["0.4.0"]
     productLine: str = Field(min_length=1)
     workDir: str = Field(min_length=1)

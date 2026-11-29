@@ -9,7 +9,7 @@ from bugfix_contracts.analysis_report import AnalysisReport
 
 
 def render_analysis_markdown(report: AnalysisReport) -> str:
-    return render_report({"batchId": report.productLine, "tickets": report.model_dump()["tickets"]})
+    return render_report({"batchId": report.productLine, **report.model_dump()})
 
 
 def render_report(report: dict[str, Any]) -> str:
@@ -18,13 +18,21 @@ def render_report(report: dict[str, Any]) -> str:
     lines = [
         f"# Repair report {batch_id}".strip(),
         "",
-        f"tickets: {len(tickets)}",
-        "",
     ]
+    if report.get("batchWorktree"):
+        lines.extend([f"batchBranch: {report['batchBranch']}", f"batchWorktree: {report['batchWorktree']}", ""])
+    lines.extend([f"tickets: {len(tickets)}", ""])
     for item in tickets:
         did = item.get("defectId") or ""
         resolution = item.get("resolution") or item.get("outcome") or ""
         lines.append(f"- {did}: {resolution}")
+        for key in ("baselineShas", "repairShas"):
+            for repo, sha in (item.get(key) or {}).items():
+                lines.append(f"  {key}[{repo}]: {sha}")
+        if error := item.get("deliveryError"):
+            lines.append(f"  deliveryError: {error}")
+        if diagnostic := item.get("diagnosticPatch"):
+            lines.append(f"  diagnosticPatch: {diagnostic['path']}")
         lines.append(f"  analysis: {item.get('analysisStatus', 'not_executed')}; actionability: {item.get('actionability') or {}}")
         if usage := item.get("analysisUsage"):
             lines.append(
@@ -113,7 +121,8 @@ def _log_excerpt(ref: str) -> str:
     if not path.is_file():
         return ""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        with path.open("rb") as log:
+            text = log.read(4096).decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
     if not text:

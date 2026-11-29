@@ -98,6 +98,25 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 
 设置 `repair_skill` 后，Agent3 会把该文件正文放进独立的必用指令区，直接传给分析和实际修复的 SDK 会话。同名项目 Skill 继续单独加载，用户修复指导优先。无法读取、正文为空或选择启发式模式时会报错。保持 `apply_fix: false` 可先看修复方案，设为 `true` 才能通过证据门槛后生成隔离补丁。报告的 `skillDiscovery` 用 `source: user_repair` 标记此 Skill，实际是否遵循仍可用报告和轨迹复核。
 
+在用户 `SKILL.md` 中使用 `repair-commands` 代码块授权复现、环境准备和验证命令。每行是一个完整的 JSON 参数数组，例如：
+
+````markdown
+复现预览切换问题时优先用 `test:preview-switch`。改完后按需复跑，再用 lint 检查。
+
+```repair-commands
+["npm", "run", "test:preview-switch"]
+["npm", "run", "lint"]
+```
+````
+
+Claude Code 自行决定调用哪个编号及何时调用。`apply_fix: true` 时，命令在改码阶段以批次 worktree 根目录为当前目录。`apply_fix: false` 时，分析阶段也可调用这些命令复现问题或采集日志，命令直接在输入的 `work_dir` 中执行。此模式不会为命令创建 worktree，命令产生的副作用保留在用户目录，由用户负责处理。命令按声明的参数运行，每条最多 120 秒。需要环境服务时，把启动、验证和清理封装在同一条可退出的项目脚本中。进程使用运行平台账号的权限。项目 Skill 和普通 Markdown 代码块只提供指导，通用 Bash 保持禁用。
+
+报告的 `suggestedVerify.commands` 记录实际调用的结果、退出码、工作目录和日志引用。日志保存在 `defects/<票号>/attempts/<attemptId>/checks/`。只有与最终补丁匹配的检查才参与 `verifyStatus` 判定。分析阶段的命令属于诊断记录，`verifyStatus` 仍为 `skipped`。
+
+`apply_fix: true` 从业务仓的已提交版本创建独立的批次 Git worktree 和 `bugfix/batch-…` 本地分支。支持 `device_web`、`micro_frontend` 和 `electron_node`。对于一个目录下并列的多个 Git 仓，批次目录保持相同的相对布局，每个仓各有自己的 worktree 和同名分支。Git 子模块须在源目录中预先初始化，批次从父仓记录的子模块 SHA 开始。源仓有已跟踪的未提交改动时，先自行提交或移开；源仓未跟踪的本地文件不会复制进批次 worktree。
+
+Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，下一票从最新 `HEAD` 开始。失败的补丁和日志保留在产物中，分支回到该票开始的 SHA。报告的 `batchWorktree` 和 `batchBranch` 用于定位批次结果，逐票 `baselineShas` 和 `repairShas` 以仓的相对路径为键（单根仓是 `.`）。如果产物目录在源仓内，worktree 会创建在系统临时目录，续跑前请保留该目录。`resume` 使用同一批次分支的当前提交。Git 提交可从相应源仓查看，需要合并时按票序集成。平台自动执行流程不会提交到原分支或推送远端。
+
 `project_integrations: true` 适用于首跑和续跑的 SDK 会话。它加载工作根及发现的子仓中的全部 `.mcp.json` 服务，无须逐工具列白名单，并启用 Claude Code 用户、项目与本地配置以及同账号适用的已安装插件。插件目录从 `CLAUDE_CONFIG_DIR` 或用户的 `~/.claude` 找到。同名子仓 MCP 获得独立别名。Claude Code 自身的组织策略和服务认证仍生效。此开关会允许业务 MCP 和插件执行其自身操作，适用于信任这些配置的公司工作区。
 
 ### 输出

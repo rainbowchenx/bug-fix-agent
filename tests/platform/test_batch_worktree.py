@@ -1,0 +1,244 @@
+"""Git batch delivery runs against the previous ticket's committed workspace."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bugfix_contracts import CodeKnowledge, DefectBatch
+from bugfix_platform.agents.analyst import run_analyst
+from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+from bugfix_platform.sdk.analyze import AnalyzeResult
+from bugfix_platform.sdk.fix import FixResult
+from tests.platform.test_repair_entry import _batch, _declare_commands, _knowledge
+
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    return proc.stdout.decode("utf-8").strip()
+
+
+def init_repo(repo: Path, path: str, content: str) -> None:
+    file = repo / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+    git(repo, "init")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "baseline")
+
+
+@pytest.mark.parametrize("profile,layout", [
+    ("device_web", "siblings"),
+    ("micro_frontend", "submodule"),
+    ("electron_node", "monorepo"),
+])
+def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeypatch, profile, layout):
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    body = "function preview() { return 'BASE'; }\n"
+    source = tmp_path / "source"
+    if layout == "siblings":
+        init_repo(source / "player", "src/a.ts", body)
+        init_repo(source / "shared", "config.js", "export const config = 0;\n")
+        ticket_repo, roots = "player", ["player", "shared"]
+        companion = "shared/config.js"
+    elif layout == "submodule":
+        init_repo(tmp_path / "remote", "src/a.ts", body)
+        init_repo(source, "config.js", "export const config = 0;\n")
+        git(source, "-c", "protocol.file.allow=always", "submodule", "add", str(tmp_path / "remote"), "player")
+        git(source, "commit", "-am", "Add player submodule")
+        ticket_repo, roots = "player", ["."]
+        companion = "config.js"
+    else:
+        init_repo(source, "packages/player/src/a.ts", body)
+        (source / "config.js").write_text("export const config = 0;\n", encoding="utf-8")
+        (source / ".gitignore").write_text(".bugfix-runs/\n", encoding="utf-8")
+        git(source, "add", "config.js", ".gitignore")
+        git(source, "commit", "-m", "Add shared config")
+        ticket_repo, roots = ".", ["."]
+        companion = "config.js"
+
+    relative = "packages/player/src/a.ts" if layout == "monorepo" else "src/a.ts"
+    target = (Path(ticket_repo) / relative).as_posix()
+    baseline = git(source / ticket_repo, "rev-parse", "HEAD")
+    (source / ticket_repo / "local-only.txt").write_text("scratch", encoding="utf-8")
+    original_status = {repo: git(source / repo, "status", "--porcelain") for repo in {*roots, ticket_repo}}
+    batch_input = _batch().model_dump()
+    batch_input["tickets"] = [
+        {**batch_input["tickets"][0], "defectId": f"D{i}"} for i in range(1, 4)
+    ]
+    batch_input["funnel"].update(total=3, strict=3)
+    knowledge = _knowledge(source).model_dump()
+    knowledge.update(cartographyProfile=profile, repoRoots=[{"path": repo} for repo in roots], defectCodeMatches=[])
+    art = source / ".bugfix-runs" / "test" if layout == "monorepo" else tmp_path / "art"
+    command = (sys.executable, "-c", "import sys; print('verification failure'); sys.exit(1)")
+    skill = _declare_commands(tmp_path, command)
+    analyzed = []
+    edited = []
+
+    def analyze(req):
+        worktree = Path(req.work_dir)
+        current = (worktree / target).read_text(encoding="utf-8").strip()
+        analyzed.append((req.ticket.defectId, worktree, current))
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed,
+            "outcome": "plan_only",
+            "rootCause": {"summary": "preview returns the wrong state", "ruledOut": [], "openQuestions": []},
+            "proposedFix": {"summary": "restore preview state", "steps": [], "targetFiles": [target, companion]},
+            "localization": {"candidates": [
+                {"repoPath": ticket_repo, "path": relative, "why": "preview state", "snippet": current, "source": "grep"},
+            ]},
+        })
+
+    def fix(req):
+        worktree = Path(req.worktree_path)
+        edited.append(worktree)
+        path = worktree / target
+        current = path.read_text(encoding="utf-8")
+        if req.ticket.defectId == "D1":
+            assert "BASE" in current
+            path.write_text(current.replace("BASE", "FIRST"), encoding="utf-8")
+            (worktree / companion).write_text("export const config = 1;\n", encoding="utf-8")
+        elif req.ticket.defectId == "D2":
+            assert "FIRST" in current
+            path.write_text(current.replace("FIRST", "FAILED"), encoding="utf-8")
+            (worktree / companion).write_text("export const config = 99;\n", encoding="utf-8")
+            (worktree / ticket_repo / "build").mkdir()
+            if layout == "siblings":
+                (worktree / "scratch.txt").write_text("failed ticket", encoding="utf-8")
+            assert req.execute_skill_command(command).result == "failed"
+        else:
+            assert "FIRST" in current
+            assert " = 1;" in (worktree / companion).read_text(encoding="utf-8")
+            assert not (worktree / ticket_repo / "build").exists()
+            assert not (worktree / "scratch.txt").exists()
+            path.write_text(current.replace("FIRST", "FINAL"), encoding="utf-8")
+        return FixResult(ok=True, source="sdk", payload={
+            "commitMessage": f"fix: restore preview ({req.ticket.defectId})",
+            "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "preview now returns the intended state",
+        })
+
+    options = dict(
+        work_dir=source, defect_batch=DefectBatch.model_validate(batch_input),
+        code_knowledge=CodeKnowledge.model_validate(knowledge), analyze_fn=analyze, fix_fn=fix,
+        apply_fix=True, repair_skill_path=skill, artifact_dir=art,
+    )
+    report = run_analyst(**options)
+    first, failed, last = report.tickets
+    worktree = Path(report.batchWorktree)
+    assert not worktree.is_relative_to(source)
+    assert edited == [worktree] * 3
+    assert [where for _, where, _ in analyzed] == [worktree] * 3
+    assert all("FIRST" in current for _, _, current in analyzed[1:])
+    assert first.baselineShas[ticket_repo] == baseline
+    assert first.repairShas[ticket_repo] == failed.baselineShas[ticket_repo] == last.baselineShas[ticket_repo]
+    assert failed.repairShas is None and failed.verifyStatus == "failed"
+    assert failed.outcome == "plan_only"
+    assert "FAILED" in Path(failed.diagnosticPatch.path).read_text(encoding="utf-8")
+    assert "verification failure" in Path(failed.suggestedVerify.commands[0]["logRef"]).read_text(encoding="utf-8")
+    assert load_latest_attempt(art, "D2").patchDelivery == "diagnostic"
+    assert set(first.repairShas) == ({".", "player"} if layout == "submodule" else set(roots))
+    assert git(worktree / ticket_repo, "rev-parse", "HEAD") == last.repairShas[ticket_repo]
+    assert git(worktree / ticket_repo, "rev-parse", "HEAD^") == first.repairShas[ticket_repo]
+    assert str(worktree / ticket_repo) != str(source / ticket_repo)
+    assert (worktree / ticket_repo / ".git").is_file()
+    assert str(report.batchBranch) in git(source / ticket_repo, "worktree", "list", "--porcelain")
+    assert git(source / ticket_repo, "rev-parse", "HEAD") == baseline
+    assert (source / target).read_text(encoding="utf-8") == body
+    assert original_status == {repo: git(source / repo, "status", "--porcelain") for repo in original_status}
+    assert last.repairShas[ticket_repo] in (art / "analysis-report.md").read_text(encoding="utf-8")
+
+    # Resume opens the batch at the most recent commits, including commits from later tickets.
+    resume = run_analyst(**{**options, "apply_fix": False}, ticket_ids=["D1"], parent_attempt_ids={"D1": first.attemptId})
+    assert resume.batchWorktree == report.batchWorktree
+    assert resume.tickets[0].baselineShas[ticket_repo] == last.repairShas[ticket_repo]
+    assert "FINAL" in analyzed[-1][-1]
+
+
+def test_tracked_dirty_source_is_preserved_and_reported(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    source = tmp_path / "source"
+    init_repo(source, "src/a.ts", "export const state = 0;\n")
+    before = git(source, "rev-parse", "HEAD")
+    path = source / "src/a.ts"
+    path.write_text("export const state = 1;\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="tracked changes"):
+        run_analyst(work_dir=source, defect_batch=_batch(), code_knowledge=_knowledge(source),
+                    apply_fix=True, artifact_dir=tmp_path / "art")
+    assert git(source, "rev-parse", "HEAD") == before
+    assert git(source, "status", "--porcelain") == "M src/a.ts"
+    assert "state = 1" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("choose_to_run", [True, False])
+def test_plan_only_can_run_declared_skill_command_in_source(tmp_path, monkeypatch, choose_to_run):
+    import claude_agent_sdk as sdk
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    source = tmp_path / "source"
+    body = "function preview() { return; }\n"
+    init_repo(source, "src/a.ts", body)
+    head = git(source, "rev-parse", "HEAD")
+    worktrees = git(source, "worktree", "list", "--porcelain")
+    command = (sys.executable, "-c", "from pathlib import Path; Path('probe.txt').write_text('observed'); print('probe ran')")
+    skill = _declare_commands(tmp_path, command)
+    artifact = tmp_path / "artifacts"
+    name = "mcp__bugfix-repair-skill__run_command"
+    handlers = {}
+    create_server = sdk.create_sdk_mcp_server
+
+    def capture_server(*, name, tools):
+        for tool in tools:
+            handlers[f"mcp__{name}__{tool.name}"] = tool.handler
+        return create_server(name=name, tools=tools)
+
+    async def query(*, prompt, options):
+        assert Path(options.cwd) == source
+        assert name in options.allowed_tools
+        assert {"Bash", "Edit", "Write"} <= set(options.disallowed_tools)
+        denied = await handlers[name]({"command_id": 99})
+        assert denied["is_error"]
+        if choose_to_run:
+            result = await handlers[name]({"command_id": 1})
+            assert "probe ran" in result["content"][0]["text"]
+        payload = {
+            "outcome": "plan_only",
+            "rootCause": {"summary": "preview returns too soon", "claims": [], "questions": []},
+            "proposedFix": {"summary": "restore preview state", "targetFiles": ["src/a.ts"]},
+            "localization": {"candidates": [{
+                "repoPath": ".", "path": "src/a.ts", "snippet": body.strip(),
+                "why": "preview returns too soon", "source": "grep",
+            }]},
+        }
+        yield sdk.ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=1, session_id="analysis", result=json.dumps(payload), structured_output=payload,
+        )
+
+    monkeypatch.setattr(sdk, "create_sdk_mcp_server", capture_server)
+    monkeypatch.setattr(sdk, "query", query)
+    report = run_analyst(
+        work_dir=source, defect_batch=_batch(), code_knowledge=_knowledge(source),
+        apply_fix=False, repair_skill_path=skill, artifact_dir=artifact,
+    )
+    ticket = report.tickets[0]
+    assert ticket.outcome == "plan_only" and ticket.patch is None and ticket.verifyStatus == "skipped"
+    assert report.batchWorktree is None
+    assert git(source, "worktree", "list", "--porcelain") == worktrees
+    assert git(source, "rev-parse", "HEAD") == head
+    assert (source / "probe.txt").is_file() == choose_to_run
+    if choose_to_run:
+        recorded = ticket.suggestedVerify.commands[0]
+        assert Path(recorded["cwd"]) == source
+        assert recorded["exitCode"] == 0 and recorded["candidateDigest"] is None
+        assert "probe ran" in Path(recorded["logRef"]).read_text(encoding="utf-8")
+        assert load_latest_attempt(artifact, "D1").checks[0].logRef == recorded["logRef"]
+    else:
+        assert not ticket.suggestedVerify.commands

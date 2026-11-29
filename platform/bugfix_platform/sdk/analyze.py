@@ -10,7 +10,7 @@ from typing import Any, Callable, Literal, Optional
 
 from bugfix_contracts.analysis_report import AnalysisUsage
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.repair import AnalysisToolHistory
+from bugfix_contracts.repair import AnalysisToolHistory, VerificationRun
 from bugfix_platform.sdk.analyze_evidence import select_investigation
 from bugfix_platform.sdk.analyze_tools import AnalysisTools
 from bugfix_platform.sdk.parse import budget_exhausted, message_text, parse_json_payload
@@ -18,6 +18,7 @@ from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp
+from bugfix_platform.sdk.repair_commands import repair_command_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, analyze_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
@@ -59,6 +60,8 @@ class AnalyzeRequest:
     artifact_dir: Optional[str] = None
     turn_budget: TicketTurnBudget | None = None
     """产物根；给了就往 ``<artifact_dir>/logs/`` 写 SDK 轨迹（见 :mod:`trace`）。"""
+    execute_skill_command: Callable[[tuple[str, ...]], VerificationRun] | None = None
+    skill_command_dir: str | None = None
 
 
 @dataclass
@@ -186,7 +189,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         )
     system_prompt += repair_skill_addon(req.repair_skill)
     if req.project_mcp.full_access:
-        system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. The analysis phase remains read-only for repository files."
+        system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
     budget = req.turn_budget or TicketTurnBudget()
     max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req, investigation))
     if not budget.can_start:
@@ -206,16 +209,26 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         # Leave room for output recovery and, when applicable, the first edit.
         reserve = (6 if req.apply_fix else 2) if turns is None else 0
         offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
+        integrations, extra_tools, command_prompt = repair_command_options(
+            req.project_mcp, req.work_dir, req.repair_skill,
+            req.execute_skill_command if not req.apply_fix and not output_only else None,
+            guidance=(
+                "Use these commands for diagnosis or reproduction. "
+                f"They run in the user-specified directory {req.skill_command_dir or req.work_dir}. "
+                "Their results describe that directory. Deliver analysis and a repair plan only."
+            ),
+            codegraph=req.codegraph,
+        )
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
-            "system_prompt": system_prompt,
-            "allowed_tools": [*analyze_allowed_tools(req.codegraph), *req.project_mcp.allowed_tools()],
+            "system_prompt": system_prompt + command_prompt,
+            "allowed_tools": [*analyze_allowed_tools(req.codegraph), *req.project_mcp.allowed_tools(), *extra_tools],
             "disallowed_tools": list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
             "max_turns": offered,
             "model": model,
         }
-        kwargs.update(req.project_mcp.sdk_options(req.work_dir, req.codegraph))
+        kwargs.update(integrations)
         if hooks := tools.hooks(output_only=output_only):
             kwargs.setdefault("hooks", {}).setdefault("PreToolUse", []).extend(hooks)
         if req.codegraph and req.codegraph.ready and not output_only and (hooks := tools.graph_hooks()):
@@ -655,7 +668,8 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst.
-Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do NOT edit files or run shell.
+Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do not use edit tools or Bash.
+If the user repair Skill command tool is offered, use it only for declared diagnostic commands.
 Start with the ticket's upstreamInvestigation and previousAttempt when present.
 Choose the smallest unanswered question that could change the root cause or repair.
 Reuse verifiedReferences as live source quotations. The application rechecked their

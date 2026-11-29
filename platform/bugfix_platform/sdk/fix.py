@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
 from bugfix_contracts.defect_batch import BatchTicket
+from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import parse_json_payload
 from bugfix_platform.sdk.project_mcp import ProjectMcp
+from bugfix_platform.sdk.repair_commands import repair_command_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
@@ -38,6 +40,7 @@ class FixRequest:
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
     repair_skill: InjectedSkill | None = None
     turn_budget: TicketTurnBudget | None = None
+    execute_skill_command: Callable[[tuple[str, ...]], VerificationRun] | None = None
 
 
 @dataclass
@@ -164,17 +167,24 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             raise RuntimeError(terminal_error)
 
     try:
+        integrations, extra_tools, command_prompt = repair_command_options(
+            req.project_mcp, req.worktree_path, req.repair_skill, req.execute_skill_command,
+            guidance=(
+                "Use a declared command to reproduce the defect, prepare the environment, or verify the fix. "
+                "A check of an earlier edit does not verify later edits."
+            ),
+        )
         options = ClaudeAgentOptions(
             **sdk_options_env(
                 {
                     "cwd": req.worktree_path,
-                    "system_prompt": system_prompt,
-                    "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools()],
+                    "system_prompt": system_prompt + command_prompt,
+                    "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools(), *extra_tools],
                     "disallowed_tools": list(DISALLOWED_TOOLS),
                     "permission_mode": "dontAsk",
                     "max_turns": offered,
                     "model": model,
-                    **req.project_mcp.sdk_options(req.worktree_path),
+                    **integrations,
                     **trace.sdk_options(ClaudeAgentOptions),
                 }
             )
@@ -211,7 +221,7 @@ _FIX_SYSTEM_PROMPT = """You are Agent-3 fix editor.
 Apply the proposed fix already written in the analysis JSON.
 Use Edit/Write for file changes. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
-Do not commit, push, or run tests. Do not invent extra features.
+Do not commit, push, or use Bash. Run commands only through the provided user repair Skill command tool, if available. Do not invent extra features.
 IRON LAW: if the analysis has no real root cause, make no edits.
 After editing, Read the files you changed. End with a JSON object:
 commitMessage: a concise Git subject describing the actual fix, with an optional body.

@@ -8,6 +8,7 @@ from claude_agent_sdk import ResultMessage
 from bugfix_contracts import env
 from tests.helpers import ensure_git_repo
 from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
+from tests.platform.test_batch_worktree import git, init_repo
 
 
 @pytest.mark.parametrize("feedback_format", ["json", "md"])
@@ -17,7 +18,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     monkeypatch.setattr(env, "load_env_file", lambda: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
-    work = ensure_git_repo(_mini_repo(tmp_path))
+    work = _mini_repo(tmp_path)
     source = work / "src" / "preview-player.ts"
     original = "function preview() { return; }\n"
     source.write_text(original, encoding="utf-8")
@@ -30,6 +31,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     (work / ".mcp.json").write_text(json.dumps({
         "mcpServers": {"docs": {"type": "http", "url": "http://localhost:1/mcp"}},
     }), encoding="utf-8")
+    init_repo(work, "src/preview-player.ts", original)
+    base_sha = git(work, "rev-parse", "HEAD")
     batch = tmp_path / "batch.json"
     batch.write_text(_batch(work).model_dump_json(), encoding="utf-8")
     output = tmp_path / "round-1"
@@ -128,6 +131,10 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     assert source.read_text(encoding="utf-8") == original
     report = json.loads((output / "analysis-report.json").read_text(encoding="utf-8"))
     assert report["tickets"][0]["outcome"] == "patch_ready"
+    assert report["tickets"][0]["baselineShas"] == {".": base_sha}
+    batch_head = git(Path(report["batchWorktree"]), "rev-parse", "HEAD")
+    assert report["tickets"][0]["repairShas"] == {".": batch_head}
+    assert git(work, "rev-parse", "HEAD") == base_sha
     usage = report["tickets"][0]["analysisUsage"]
     assert (usage["turns"], usage["inputTokens"], usage["readCalls"]) == (1, 12, 0)
     assert "analysisUsage: turns=1" in (output / "analysis-report.md").read_text(encoding="utf-8")

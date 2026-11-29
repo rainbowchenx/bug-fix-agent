@@ -391,17 +391,14 @@ def test_run_analyst_uses_revision_observed(tmp_path: Path):
     assert "camera_disconnected" in str(seen.get("observed") or "")
 
 
-def _real_mechanism_payload(req: AnalyzeRequest, tmp_path: Path, log: Path) -> dict:
-    probe = tmp_path / "probe_check.py"
-    probe.write_text(
-        "from pathlib import Path\n"
-        f"log = Path({str(log)!r})\n"
-        "src = Path('src/a.ts')\n"
-        "log.write_text(str(Path('.').resolve()) + chr(10) + src.read_text(encoding='utf-8'), encoding='utf-8')\n",
-        encoding="utf-8",
-    )
-    second = tmp_path / "probe_second.py"
-    second.write_text("print('second-check')\n", encoding="utf-8")
+def _declare_commands(tmp_path: Path, *commands: tuple[str, ...]) -> Path:
+    skill = tmp_path / "SKILL.md"
+    declarations = "\n".join(json.dumps(command) for command in commands)
+    skill.write_text(f"Run when useful.\n\n```repair-commands\n{declarations}\n```\n", encoding="utf-8")
+    return skill
+
+
+def _real_mechanism_payload(req: AnalyzeRequest, probe: Path) -> dict:
     return {
         **req.routed,
         "outcome": "plan_only",
@@ -429,37 +426,42 @@ def _real_mechanism_payload(req: AnalyzeRequest, tmp_path: Path, log: Path) -> d
         },
         "suggestedVerify": {
             "steps": ["compile candidate"],
-            "executed": False,
-            "commands": [
-                {"command": [sys.executable, str(probe)]},
-                {"command": [sys.executable, str(second)]},
-            ],
+            "executed": True,
+            "commands": [{"command": [sys.executable, str(probe)], "result": "passed"}],
         },
     }
 
 
-def test_checks_run_on_candidate_worktree_not_source(tmp_path: Path):
+@pytest.mark.parametrize("choose_to_run", [True, False])
+def test_skill_checks_are_optional_and_use_candidate_copy(tmp_path: Path, choose_to_run: bool):
     work = tmp_path / "repo"
     (work / "src").mkdir(parents=True)
     (work / "src" / "a.ts").write_text("function preview() { BEFORE }\n", encoding="utf-8")
-    log = tmp_path / "check.log"
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "from pathlib import Path\n"
+        "print(Path.cwd())\n"
+        "print(Path('src/a.ts').read_text(encoding='utf-8'))\n",
+        encoding="utf-8",
+    )
+    command = (sys.executable, str(probe))
+    skill = _declare_commands(tmp_path, command)
     worktrees: list[str] = []
 
     def fake_analyze(req: AnalyzeRequest) -> AnalyzeResult:
-        return AnalyzeResult(ok=True, source="sdk", payload=_real_mechanism_payload(req, tmp_path, log))
+        return AnalyzeResult(ok=True, source="sdk", payload=_real_mechanism_payload(req, probe))
 
     def fake_fix(req: FixRequest) -> FixResult:
         worktrees.append(req.worktree_path)
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function preview() { AFTER }\n", encoding="utf-8"
         )
-        return FixResult(
-            ok=True,
-            source="sdk",
-            payload={"outcome": "patch_ready", "patch": {"path": str(tmp_path / "x.diff"), "summary": "after"}},
-        )
-
-    (tmp_path / "x.diff").write_text("diff --git a/src/a.ts b/src/a.ts\n+AFTER\n", encoding="utf-8")
+        assert req.execute_skill_command is not None
+        with pytest.raises(PermissionError):
+            req.execute_skill_command((*command, "extra argument"))
+        if choose_to_run:
+            req.execute_skill_command(command)
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
     report = run_analyst(
         work_dir=work,
         defect_batch=_batch(),
@@ -468,20 +470,26 @@ def test_checks_run_on_candidate_worktree_not_source(tmp_path: Path):
         fix_fn=fake_fix,
         apply_fix=True,
         artifact_dir=tmp_path / "art",
+        repair_skill_path=skill,
     )
     assert (work / "src" / "a.ts").read_text(encoding="utf-8") == "function preview() { BEFORE }\n"
-    assert log.is_file()
-    text = log.read_text(encoding="utf-8")
-    assert "AFTER" in text
-    assert str(work.resolve()) not in text.splitlines()[0]
     assert worktrees
     assert Path(worktrees[0]).resolve() != work.resolve()
     latest = json.loads((tmp_path / "art" / "defects" / "D1" / "latest.json").read_text(encoding="utf-8"))
     attempt = json.loads(Path(latest["path"]).read_text(encoding="utf-8"))
     checks = attempt.get("checks") or []
-    assert len(checks) >= 2
-    assert any(item.get("candidateDigest") for item in checks)
-    assert report.tickets[0].outcome in ("patch_ready", "plan_only")
+    assert report.tickets[0].outcome == "patch_ready"
+    assert report.tickets[0].suggestedVerify.executed == choose_to_run
+    if choose_to_run:
+        assert len(checks) == 1 and checks[0]["candidateDigest"]
+        output = Path(checks[0]["logRef"]).read_text(encoding="utf-8").splitlines()
+        assert Path(output[0]).resolve() == Path(worktrees[0]).resolve()
+        assert "AFTER" in output[1]
+        assert report.tickets[0].verifyStatus == "passed"
+    else:
+        assert checks == []
+        assert not report.tickets[0].suggestedVerify.commands
+        assert report.tickets[0].verifyStatus == "skipped"
 
 
 def test_revision_unblocks_needs_info_and_enters_fix(tmp_path: Path):
@@ -1423,6 +1431,8 @@ def test_check_log_survives_second_round(tmp_path: Path):
         "import sys; sys.stderr.write('round1-unique-log\\n'); sys.exit(1)\n",
         encoding="utf-8",
     )
+    command = (sys.executable, str(probe))
+    skill = _declare_commands(tmp_path, command)
     n = {"fix": 0}
 
     def fake_analyze(req: AnalyzeRequest) -> AnalyzeResult:
@@ -1453,6 +1463,9 @@ def test_check_log_survives_second_round(tmp_path: Path):
             f"function handleFail() {{ throw e; /* {n['fix']} */ }}\n",
             encoding="utf-8",
         )
+        assert req.execute_skill_command is not None
+        if n["fix"] == 1:
+            req.execute_skill_command(command)
         return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
 
     run_analyst(
@@ -1463,6 +1476,7 @@ def test_check_log_survives_second_round(tmp_path: Path):
         fix_fn=fake_fix,
         apply_fix=True,
         artifact_dir=art,
+        repair_skill_path=skill,
     )
     first_latest = json.loads((art / "defects" / "D1" / "latest.json").read_text(encoding="utf-8"))
     first = json.loads(Path(first_latest["path"]).read_text(encoding="utf-8"))
@@ -1480,6 +1494,7 @@ def test_check_log_survives_second_round(tmp_path: Path):
         fix_fn=fake_fix,
         apply_fix=True,
         artifact_dir=art,
+        repair_skill_path=skill,
     )
     assert log_path.is_file(), "round-1 logRef must survive a later prepare_workspace"
     assert "round1-unique-log" in log_path.read_text(encoding="utf-8", errors="replace")
@@ -1644,10 +1659,15 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
             },
         )
 
+    command = (sys.executable, str(probe))
+    skill = _declare_commands(tmp_path, command)
+
     def fake_fix(req: FixRequest) -> FixResult:
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
+        assert req.execute_skill_command is not None
+        req.execute_skill_command(command)
         return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
 
     report = run_analyst(
@@ -1658,65 +1678,40 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
         fix_fn=fake_fix,
         apply_fix=True,
         artifact_dir=tmp_path / "art",
+        repair_skill_path=skill,
     )
     ticket = report.tickets[0]
     commands = ticket.suggestedVerify.commands or []
     assert commands, "main report must carry executed checks"
-    assert any(c.get("result") == "failed" or c.get("logRef") for c in commands)
+    assert len(commands) == 1 and commands[0]["result"] == "failed"
+    assert ticket.outcome == "patch_ready"
+    assert ticket.verifyStatus == "failed"
     md = (tmp_path / "art" / "analysis-report.md").read_text(encoding="utf-8")
     assert "camera_disconnected" in md or "failed" in md.lower()
     assert "replay on device" in md or "confirm toast" in md
     assert "log" in md.lower() or any(c.get("logRef") and str(c.get("logRef")) in md for c in commands)
 
 
-def test_retry_pass_sets_verify_status_from_final_candidate(tmp_path: Path):
+@pytest.mark.parametrize("recheck", [False, True])
+def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: bool):
     work = tmp_path / "repo"
     (work / "src").mkdir(parents=True)
-    (work / "src" / "a.ts").write_text(_SNIPPET + "\n", encoding="utf-8")
-    art = tmp_path / "art"
-    flag = tmp_path / "round.txt"
+    (work / "src" / "a.ts").write_text("function preview() { BEFORE }\n", encoding="utf-8")
     probe = tmp_path / "probe.py"
-    probe.write_text(
-        "from pathlib import Path\n"
-        f"flag = Path({str(flag)!r})\n"
-        "if not flag.exists():\n"
-        "    flag.write_text('1', encoding='utf-8')\n"
-        "    raise SystemExit(1)\n",
-        encoding="utf-8",
-    )
-    n = {"fix": 0}
+    probe.write_text("print('checked contents')\n", encoding="utf-8")
+    command = (sys.executable, str(probe))
+    skill = _declare_commands(tmp_path, command)
 
     def fake_analyze(req: AnalyzeRequest) -> AnalyzeResult:
-        return AnalyzeResult(
-            ok=True,
-            source="sdk",
-            payload={
-                **req.routed,
-                "outcome": "plan_only",
-                "rootCause": {
-                    "summary": "handleFail swallows camera errors",
-                    "ruledOut": [],
-                    "openQuestions": [],
-                },
-                "proposedFix": {"summary": "rethrow", "steps": [], "targetFiles": ["src/a.ts"]},
-                "localization": _loc(),
-                "suggestedVerify": {
-                    "steps": ["replay"],
-                    "executed": False,
-                    "commands": [{"command": [sys.executable, str(probe)]}],
-                },
-            },
-        )
+        return AnalyzeResult(ok=True, source="sdk", payload=_real_mechanism_payload(req, probe))
 
     def fake_fix(req: FixRequest) -> FixResult:
-        n["fix"] += 1
-        Path(req.worktree_path, "src", "a.ts").write_text(
-            "function handleFail() { throw e; }\n", encoding="utf-8"
-        )
-        if n["fix"] >= 2:
-            Path(req.worktree_path, "src", "helper.ts").write_text(
-                "export function report(e) { return e; }\n", encoding="utf-8"
-            )
+        assert req.execute_skill_command is not None
+        source = Path(req.worktree_path, "src", "a.ts")
+        assert req.execute_skill_command(command).result == "passed"
+        source.write_text("function preview() { AFTER }\n", encoding="utf-8")
+        if recheck:
+            assert req.execute_skill_command(command).result == "passed"
         return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
 
     report = run_analyst(
@@ -1726,16 +1721,18 @@ def test_retry_pass_sets_verify_status_from_final_candidate(tmp_path: Path):
         analyze_fn=fake_analyze,
         fix_fn=fake_fix,
         apply_fix=True,
-        artifact_dir=art,
+        artifact_dir=tmp_path / "art",
+        repair_skill_path=skill,
     )
-    assert n["fix"] == 2
-    assert report.tickets[0].outcome == "patch_ready"
-    assert report.tickets[0].verifyStatus == "passed"
-    commands = report.tickets[0].suggestedVerify.commands or []
-    assert any(c.get("result") == "failed" for c in commands)
-    assert any(c.get("result") == "passed" for c in commands)
-    digests = {c.get("candidateDigest") for c in commands if c.get("candidateDigest")}
-    assert len(digests) >= 2
+    ticket = report.tickets[0]
+    assert ticket.outcome == "patch_ready"
+    assert ticket.verifyStatus == ("passed" if recheck else "skipped")
+    commands = ticket.suggestedVerify.commands or []
+    assert len(commands) == (2 if recheck else 1)
+    assert commands[0]["result"] == "passed"
+    assert commands[0].get("candidateDigest") is None
+    if recheck:
+        assert commands[1]["candidateDigest"]
 
 
 def test_report_records_semantic_review_conclusion(tmp_path: Path):
@@ -1813,10 +1810,15 @@ def test_check_log_uses_saved_attempt_id(tmp_path: Path):
             },
         )
 
+    command = (sys.executable, str(probe))
+    skill = _declare_commands(tmp_path, command)
+
     def fake_fix(req: FixRequest) -> FixResult:
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
+        assert req.execute_skill_command is not None
+        req.execute_skill_command(command)
         return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
 
     run_analyst(
@@ -1827,6 +1829,7 @@ def test_check_log_uses_saved_attempt_id(tmp_path: Path):
         fix_fn=fake_fix,
         apply_fix=True,
         artifact_dir=tmp_path / "art",
+        repair_skill_path=skill,
     )
     latest = json.loads((tmp_path / "art" / "defects" / "D1" / "latest.json").read_text(encoding="utf-8"))
     attempt_id = str(latest.get("attemptId") or "")

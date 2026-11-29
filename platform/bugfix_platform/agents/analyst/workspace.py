@@ -109,22 +109,24 @@ def collect_patch(
     worktree: Path,
     archive_dir: Optional[str | Path] = None,
     namespace: Optional[str] = None,
+    *,
+    baseline: Path | None = None,
+    paths: set[str] | None = None,
 ) -> PatchSet:
     """隔离副本输入基线 → 最终内容。含对捕获时已 dirty 文件的后续修复。
 
     不回读用户源仓（快照后源仓可能又变）。
     """
     work = Path(worktree)
-    baseline = _input_baseline_path(work)
+    baseline = baseline if baseline is not None else _input_baseline_path(work)
     if not baseline.is_dir():
         baseline = work
     archive_root = Path(archive_dir) if archive_dir is not None else work / ".bugfix" / "patches"
     archive_root = archive_root / (namespace or uuid4().hex[:12])
-    baseline_files = _list_source_files(baseline)
-    work_files = _list_source_files(work)
     patches: list[PatchFile] = []
-    all_rel = sorted(set(baseline_files) | set(work_files))
-    for rel in all_rel:
+    if paths is None:
+        paths = set(_list_source_files(baseline)) | set(_list_source_files(work))
+    for rel in sorted(paths):
         left = baseline / rel
         right = work / rel
         left_ok = left.is_file()

@@ -41,61 +41,47 @@ def run_check(
             result="blocked",
             coverage="empty_command",
         )
-    bin_name = str(command[0])
-    if shutil.which(bin_name) is None and not Path(bin_name).exists():
+    bin_name = Path(command[0])
+    explicit_path = command[0] != bin_name.name
+    executable = shutil.which(str(cwd / bin_name) if explicit_path else str(bin_name))
+    if executable is None:
         return VerificationRun(
             command=command,
             cwd=str(cwd),
             timeoutSeconds=timeout,
             result="blocked",
             coverage="missing_binary",
+            logRef=_write_log(workspace, f"Executable not found: {command[0]}", archive=archive),
         )
-    try:
-        proc = subprocess.run(
-            command,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as err:
-        log_ref = _write_log(
-            workspace,
-            _decode(err.stdout) + "\n" + _decode(err.stderr) + "\ntimeout",
-            archive=archive,
-        )
-        return VerificationRun(
-            command=command,
-            cwd=str(cwd),
-            timeoutSeconds=timeout,
-            result="blocked",
-            coverage="timeout",
-            logRef=log_ref,
-        )
-    except OSError:
-        return VerificationRun(
-            command=command,
-            cwd=str(cwd),
-            timeoutSeconds=timeout,
-            result="blocked",
-            coverage="exec_error",
-        )
-    result = "passed" if proc.returncode == 0 else "failed"
-    log_ref = _write_log(
-        workspace,
-        _decode(proc.stdout) + _decode(proc.stderr),
-        archive=archive,
-    )
+    log_ref = _new_log(workspace, archive)
+    exit_code = None
+    with log_ref.open("wb") as log:
+        try:
+            proc = subprocess.run(
+                [executable, *command[1:]],
+                cwd=str(cwd),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+            )
+            exit_code = proc.returncode
+            result = "passed" if exit_code == 0 else "failed"
+            coverage = "executed"
+        except subprocess.TimeoutExpired:
+            result, coverage = "blocked", "timeout"
+            log.write(f"\nTimed out after {timeout} seconds.\n".encode("utf-8"))
+        except OSError as err:
+            result, coverage = "blocked", "exec_error"
+            log.write(str(err).encode("utf-8", errors="replace"))
     return VerificationRun(
         command=command,
         cwd=str(cwd),
         timeoutSeconds=timeout,
-        exitCode=proc.returncode,
-        result=result,  # type: ignore[arg-type]
-        coverage="executed",
-        logRef=log_ref,
+        exitCode=exit_code,
+        result=result,
+        coverage=coverage,
+        logRef=str(log_ref),
     )
 
 
@@ -113,19 +99,13 @@ def _constrained_cwd(spec_cwd: Any, workspace: Path) -> Path:
         return workspace
 
 
-def _decode(data: str | bytes | None) -> str:
-    if data is None:
-        return ""
-    if isinstance(data, bytes):
-        return data.decode("utf-8", errors="replace")
-    return str(data)
-
-
-def _write_log(workspace: Path, text: str, *, archive: Path | None = None) -> str | None:
-    if not (text or "").strip():
-        return None
-    dest_dir = Path(archive) if archive is not None else Path(workspace) / ".bugfix" / "check-logs"
+def _new_log(workspace: Path, archive: Path | None) -> Path:
+    dest_dir = archive if archive is not None else workspace / ".bugfix" / "check-logs"
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"{uuid4().hex[:12]}.log"
+    return dest_dir / f"{uuid4().hex[:12]}.log"
+
+
+def _write_log(workspace: Path, text: str, *, archive: Path | None = None) -> str:
+    dest = _new_log(workspace, archive)
     dest.write_text(text, encoding="utf-8")
     return str(dest)

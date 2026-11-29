@@ -10,6 +10,7 @@ from typing import Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
+from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.checks import run_check
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.evidence import validate_edit_decision
@@ -44,9 +45,9 @@ from bugfix_platform.sdk.analyze import (
 )
 from bugfix_platform.sdk.cartography import profile_reading_playbook
 from bugfix_platform.sdk.codegraph import CodeGraphStatus
-from bugfix_platform.sdk.fix import FixRequest, FixRunner
+from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner
 from bugfix_platform.sdk.project_mcp import ProjectMcp
-from bugfix_platform.sdk.skill_inject import InjectedSkill
+from bugfix_platform.sdk.skill_inject import InjectedSkill, repair_skill_commands
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 
@@ -72,6 +73,8 @@ class TicketAttemptInputs:
     remaining: int | None
     analyze_sources: list[str]
     skill_reads: set[str]
+    batch: BatchWorktree | None = None
+    source_dir: str | None = None
 
 
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
@@ -79,16 +82,33 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     ticket = _promote_after_revision(_ticket_with_revision(raw, revision), revision)
     if not is_match_pool(ticket.pool):
         entry = _sideline_entry(ticket)
+        bases = inputs.batch.heads() if inputs.batch else None
+        entry["baselineShas"] = bases
         return _persist_ticket_entry(
             inputs.out_dir,
             entry,
             _attempt_from_entry(
                 entry, revision=revision, session_id=inputs.sessions.get(ticket.defectId)
-            ),
+            ).model_copy(update={"baselineShas": bases}),
             already_locked=inputs.locked,
         )
-    with workspace_snapshot(Path(inputs.work_dir), freeze=inputs.want_fix) as snapshot:
-        return _run_matched_ticket(ticket, inputs, revision, snapshot)
+    batch = inputs.batch
+    try:
+        bases = batch.check_ready() if batch else None
+    except RuntimeError as err:
+        raise BatchStateError(str(err)) from err
+    result: dict[str, Any] | None = None
+    try:
+        with workspace_snapshot(Path(inputs.work_dir), freeze=inputs.want_fix) as snapshot:
+            result = _run_matched_ticket(ticket, inputs, revision, snapshot, bases)
+        return result
+    finally:
+        delivered = result and result.get("repairShas") and result.get("outcome") == "patch_ready"
+        if batch and bases and inputs.want_fix and not delivered:
+            try:
+                batch.reset(bases)
+            except Exception as err:
+                raise BatchStateError(f"Could not roll back {ticket.defectId}: {err}") from err
 
 
 def _run_matched_ticket(
@@ -96,6 +116,7 @@ def _run_matched_ticket(
     inputs: TicketAttemptInputs,
     revision: InputRevision | None,
     snapshot: WorkspaceSnapshot,
+    bases: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, inputs.work_dir
@@ -117,6 +138,15 @@ def _run_matched_ticket(
     previous_payload = None
     parent_attempt = parent_map.get(ticket.defectId)
     parent_explicit = parent_attempt is not None
+    analysis_checks: list[VerificationRun] = []
+    analysis_attempt_id = uuid4().hex[:12] if not want_fix else None
+    analysis_commands = frozenset(repair_skill_commands(inputs.repair_skill)) if not want_fix else frozenset()
+    command_dir = Path(inputs.source_dir or work_dir).resolve()
+
+    def execute_analysis_command(argv: tuple[str, ...]) -> VerificationRun:
+        run = _run_skill_check(argv, analysis_commands, command_dir, out_dir, ticket.defectId, analysis_attempt_id)
+        analysis_checks.append(run)
+        return run
     if out_dir and parent_attempt is None:
         latest_prev = load_latest_attempt(Path(out_dir), ticket.defectId)
         if latest_prev is not None:
@@ -178,6 +208,8 @@ def _run_matched_ticket(
                 tool_history=tool_history,
                 previous_attempt=previous_payload,
                 artifact_dir=out_dir,
+                execute_skill_command=execute_analysis_command if analysis_commands else None,
+                skill_command_dir=str(command_dir) if analysis_commands else None,
             )
         )
         inputs.skill_reads.update(result.skill_reads)
@@ -429,6 +461,7 @@ def _run_matched_ticket(
             turn_budget=turn_budget,
             parent_attempt_id=parent_attempt,
             previous_attempt=previous_payload,
+            batch=inputs.batch,
         )
     else:
         if want_fix and entry.get("outcome") == "patch_ready" and not decision.allowed:
@@ -453,7 +486,12 @@ def _run_matched_ticket(
             decision=decision,
             evidence=list(ctx.evidence),
             parent_attempt_id=parent_attempt,
+            attempt_id=analysis_attempt_id,
+            checks=analysis_checks,
         )
+    entry = _attach_checks_to_entry(entry, attempt)
+    if inputs.batch and bases:
+        attempt, entry = _deliver_batch_ticket(inputs.batch, bases, ticket, attempt, entry)
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
@@ -676,16 +714,33 @@ def _run_fix_loop(
     turn_budget: TicketTurnBudget,
     parent_attempt_id: Optional[str] = None,
     previous_attempt: Optional[dict[str, Any]] = None,
+    batch: BatchWorktree | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
     attempt_id = uuid4().hex[:12]
     state: dict[str, Any] = {"wt": None, "n": 0}
     previous = load_latest_attempt(Path(out_dir), ticket.defectId) if out_dir else None
+    commands = frozenset(repair_skill_commands(repair_skill))
+    observed_checks: list[tuple[str | None, VerificationRun]] = []
+    last_collected: PatchSet | None = None
+    last_edit_has_patch = False
+
+    def execute_skill_command(argv: tuple[str, ...]) -> VerificationRun:
+        workspace = Path(state["wt"])
+        before = _check_workspace_digest(workspace)
+        run = _run_skill_check(argv, commands, workspace, out_dir, ticket.defectId, attempt_id)
+        after = _check_workspace_digest(workspace)
+        observed_checks.append((before if before == after else None, run))
+        return run
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
+        nonlocal last_collected, last_edit_has_patch
         if state["wt"] is None:
-            dest = Path(out_dir or work_dir) / ".bugfix" / "worktrees" / ticket.defectId
-            state["wt"] = prepare_workspace(snapshot, dest)
+            if batch:
+                state["wt"] = batch.root
+            else:
+                dest = Path(out_dir or work_dir) / ".bugfix" / "worktrees" / ticket.defectId
+                state["wt"] = prepare_workspace(snapshot, dest)
         wt = Path(state["wt"])
         state["n"] += 1
         analysis = dict(entry)
@@ -696,30 +751,38 @@ def _run_fix_loop(
             analysis["previousAttempt"] = previous_attempt
         if ctx.hypotheses:
             analysis["retryFeedback"] = [h.claim for h in ctx.hypotheses]
-        result = fixer(
-            FixRequest(
-                work_dir=work_dir,
-                ticket=ticket,
-                max_turns=min(16, turn_budget.remaining),
-                turn_budget=turn_budget,
-                analysis=analysis,
-                worktree_path=str(wt),
-                artifact_dir=out_dir,
-                injected_skills=fix_skills,
-                project_mcp=project_mcp,
-                repair_skill=repair_skill,
-            )
+        request = FixRequest(
+            work_dir=work_dir,
+            ticket=ticket,
+            max_turns=min(16, turn_budget.remaining),
+            turn_budget=turn_budget,
+            analysis=analysis,
+            worktree_path=str(wt),
+            artifact_dir=out_dir,
+            injected_skills=fix_skills,
+            project_mcp=project_mcp,
+            repair_skill=repair_skill,
+            execute_skill_command=execute_skill_command if commands else None,
         )
+        try:
+            result = fixer(request)
+        except Exception as err:
+            if batch is None:
+                raise
+            result = FixResult(ok=False, source="sdk_fallback", detail=str(err), payload={})
         last_payload.clear()
         last_payload.update(result.payload or {})
         last_payload["_source"] = result.source
         last_payload["_detail"] = result.detail
+        last_payload["_ok"] = result.ok
         archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
         collected = collect_patch(
             snapshot,
             wt,
             archive_dir=archive_root,
             namespace=f"{ticket.defectId}/{attempt_id}/{state['n']}",
+            baseline=Path(snapshot.freezeRoot) if batch else None,
+            paths=set(batch.changes()) if batch else None,
         )
         collected = _bind_previous_patch(
             collected,
@@ -729,6 +792,9 @@ def _run_fix_loop(
             revision,
             out_dir=out_dir,
         )
+        last_edit_has_patch = bool(collected.patches)
+        if last_edit_has_patch:
+            last_collected = collected
         diffs: list[str] = []
         for item in collected.patches:
             path = Path(item.archivePath)
@@ -736,43 +802,9 @@ def _run_fix_loop(
                 diffs.append(path.read_text(encoding="utf-8", errors="replace"))
         return {"diff": "\n".join(diffs), "patchSet": collected}
 
-    def check(_ctx: TaskContext, _decision: EditDecision, patch: Any) -> list[VerificationRun]:
-        specs = [
-            spec
-            for spec in list((entry.get("suggestedVerify") or {}).get("commands") or [])
-            if isinstance(spec, dict) and spec.get("command")
-        ]
-        wt = Path(state["wt"] or work_dir)
-        digest = _patchset_digest(patch)
-        if not specs:
-            return [
-                VerificationRun(
-                    command=["suggested-verify"],
-                    cwd=str(wt),
-                    result="not_run",
-                    coverage="suggested_only",
-                    candidateDigest=digest,
-                )
-            ]
-        log_dir = None
-        if out_dir:
-            log_dir = (
-                Path(out_dir)
-                / "defects"
-                / ticket.defectId
-                / "attempts"
-                / attempt_id
-                / "checks"
-            )
-        runs: list[VerificationRun] = []
-        for spec in specs:
-            run = run_check(spec, wt, log_dir=log_dir)
-            if digest:
-                run = run.model_copy(update={"candidateDigest": digest})
-            runs.append(run)
-        return runs
-
     def review(_diff: str, _ctx: TaskContext, _decision: EditDecision) -> dict[str, str]:
+        if batch and not last_payload.get("_ok"):
+            return {"status": "failed", "text": str(last_payload.get("_detail") or "SDK fix failed")}
         text = str(
             last_payload.get("semanticReview")
             or last_payload.get("reviewConclusion")
@@ -804,11 +836,23 @@ def _run_fix_loop(
             "analyze": lambda _ctx: decision,
             "edit": edit,
             "can_edit": lambda: turn_budget.can_start,
-            "check": check,
             "review": review,
         },
         attempt_id=attempt_id,
     )
+    if batch and attempt.patchSet is None and last_collected and last_collected.patches:
+        attempt = attempt.model_copy(update={
+            "patchSet": last_collected.model_copy(update={"delivery": "diagnostic"}),
+            "patchDelivery": "diagnostic",
+        })
+    checks = [run for _, run in observed_checks]
+    if checks and last_edit_has_patch and (patch_digest := _patchset_digest(attempt.patchSet)):
+        final = _check_workspace_digest(Path(state["wt"]))
+        checks = [
+            run.model_copy(update={"candidateDigest": patch_digest})
+            if final is not None and observed == final else run
+            for observed, run in observed_checks
+        ]
     attempt = attempt.model_copy(
         update={
             "revisionId": revision.revisionId if revision else attempt.revisionId,
@@ -816,6 +860,7 @@ def _run_fix_loop(
             "parentAttemptId": parent_attempt_id or attempt.parentAttemptId,
             "evidence": list(context.evidence),
             "editDecision": attempt.editDecision or decision,
+            "checks": checks,
         }
     )
     loc = dict(entry.get("localization") or {})
@@ -868,8 +913,64 @@ def _run_fix_loop(
                     "steps": [],
                     "targetFiles": [],
                 }
-    entry = _attach_checks_to_entry(entry, attempt)
     return attempt, entry
+
+
+def _deliver_batch_ticket(
+    batch: BatchWorktree, bases: dict[str, str], ticket: BatchTicket,
+    attempt: AttemptRecord, entry: dict[str, Any],
+) -> tuple[AttemptRecord, dict[str, Any]]:
+    entry["baselineShas"] = bases
+    attempt = attempt.model_copy(update={"baselineShas": bases})
+    patch = attempt.patchSet
+    if patch is None or not patch.patches:
+        return attempt, entry
+
+    if attempt.patchDelivery == "candidate" and entry.get("outcome") == "patch_ready":
+        if entry["verifyStatus"] != "failed":
+            message = (entry["patch"].get("commitMessage") or "").strip()
+            if not message or "\0" in message:
+                message = f"fix: repair defect {ticket.defectId}"
+            try:
+                repairs = batch.commit(bases, patch, message)
+            except (OSError, RuntimeError) as err:
+                entry["deliveryError"] = str(err)
+            else:
+                entry["repairShas"] = repairs
+                entry["patch"]["commitMessage"] = message
+                return attempt.model_copy(update={"repairShas": repairs}), entry
+        else:
+            entry["deliveryError"] = "Verification of the final candidate failed or was blocked"
+    entry.setdefault("deliveryError", "Candidate did not pass the delivery gates")
+    entry["diagnosticPatch"] = {
+        "path": patch.bundlePath or patch.patches[0].archivePath,
+        "bundleDigest": patch.bundleDigest,
+        "summary": entry["deliveryError"],
+    }
+    if entry.get("outcome") == "patch_ready":
+        entry.update(outcome="plan_only", patch=None)
+    return attempt.model_copy(update={
+        "resolution": "analysis_only", "patchDelivery": "diagnostic",
+        "patchSet": patch.model_copy(update={"delivery": "diagnostic"}),
+    }), entry
+
+
+def _check_workspace_digest(workspace: Path) -> str | None:
+    try:
+        return workspace_digest(workspace)
+    except OSError:
+        # A changing or unreadable workspace cannot establish patch verification.
+        return None
+
+
+def _run_skill_check(
+    argv: tuple[str, ...], commands: frozenset[tuple[str, ...]], workspace: Path,
+    out_dir: str | None, defect_id: str, attempt_id: str | None,
+) -> VerificationRun:
+    if argv not in commands:
+        raise PermissionError("Command is not declared in the user repair_skill")
+    log_dir = Path(out_dir) / "defects" / defect_id / "attempts" / attempt_id / "checks" if out_dir and attempt_id else None
+    return run_check({"command": argv}, workspace, log_dir=log_dir)
 
 
 def _bind_previous_patch(
@@ -959,9 +1060,8 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
                 "candidateDigest": run.candidateDigest,
             }
         )
-    if commands:
-        verify["commands"] = commands
-        verify["executed"] = any(c.get("result") in {"passed", "failed", "blocked"} for c in commands)
+    verify["commands"] = commands
+    verify["executed"] = any(run.exitCode is not None or run.coverage == "timeout" for run in attempt.checks)
     verify.setdefault("steps", [])
     entry["suggestedVerify"] = verify
     final_digest = _patchset_digest(attempt.patchSet)
@@ -1074,6 +1174,7 @@ def _attempt_from_entry(
     patch_set: Optional[PatchSet] = None,
     checks: Optional[list[VerificationRun]] = None,
     parent_attempt_id: Optional[str] = None,
+    attempt_id: str | None = None,
 ) -> AttemptRecord:
     outcome = str(entry.get("outcome") or "other_blocked")
     kind = str((entry.get("blockers") or {}).get("kind") or "")
@@ -1082,7 +1183,7 @@ def _attempt_from_entry(
     )
     return AttemptRecord(
         schemaVersion=REPAIR_SCHEMA_VERSION,
-        attemptId=uuid4().hex[:12],
+        attemptId=attempt_id or uuid4().hex[:12],
         defectId=str(entry.get("defectId") or "unknown"),
         parentAttemptId=parent_attempt_id,
         revisionId=revision.revisionId if revision else None,
@@ -1151,11 +1252,11 @@ def _persist_ticket_entry(
         return _coerce_ticket_entry(failed)
 
 
-def _write_markdown_report(out_dir: str, product_line: str, tickets: list[dict[str, Any]]) -> None:
+def _write_markdown_report(out_dir: str, report: dict[str, Any]) -> None:
     path = Path(out_dir) / "analysis-report.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        render_report({"batchId": product_line, "tickets": tickets}),
+        render_report({"batchId": report["productLine"], **report}),
         encoding="utf-8",
     )
 

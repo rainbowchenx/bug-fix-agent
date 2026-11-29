@@ -365,6 +365,8 @@ class AttemptRecord(BaseModel):
     attemptId: str = Field(min_length=1)
     defectId: str = Field(min_length=1)
     parentAttemptId: Optional[str] = None
+    baselineShas: Optional[dict[str, str]] = None
+    repairShas: Optional[dict[str, str]] = None
     revisionId: Optional[str] = None
     execution: ExecutionStatus = "queued"
     resolution: ResolutionStatus = "incomplete"

@@ -58,7 +58,12 @@ def _commit_locked(root: Path, defect_id: str) -> str:
         raise ValueError("Candidate bundle digest does not match the committed analysis")
 
     repo = Path(snapshot.workspaceSnapshot.repoId).resolve()
-    if Path(report.workDir).resolve() != repo:
+    original = Path(report.workDir).resolve()
+    if ticket.repairShas:
+        if not ticket.baselineShas or set(ticket.repairShas) != {"."} or "." not in ticket.baselineShas:
+            raise ValueError("Use the batch branch commits to integrate a multi-repository repair")
+        repo = original
+    elif original != repo:
         raise ValueError("Report workDir does not match the candidate workspace")
 
     def git(*args: str, env: dict[str, str] | None = None, stdin: bytes | None = None) -> str:
@@ -77,6 +82,8 @@ def _commit_locked(root: Path, defect_id: str) -> str:
             raise ValueError("Finish the current Git operation before committing a candidate")
 
     head = git("rev-parse", "HEAD")
+    if ticket.repairShas and head != ticket.baselineShas["."]:
+        raise ValueError("The source HEAD differs from the ticket baseline; integrate the batch commits in order")
     with TemporaryDirectory(prefix="bugfix-commit-") as directory:
         candidate_env = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
         git("read-tree", head, env=candidate_env)

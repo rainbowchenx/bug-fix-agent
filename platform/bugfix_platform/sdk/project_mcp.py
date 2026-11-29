@@ -34,7 +34,10 @@ class ProjectMcp:
             return ("Skill", "Agent", "ToolSearch", *(f"mcp__{name}__*" for name in self.servers))
         return self.tools
 
-    def sdk_options(self, work_dir: str, codegraph: CodeGraphStatus | None = None) -> dict[str, Any]:
+    def sdk_options(
+        self, work_dir: str, codegraph: CodeGraphStatus | None = None, *,
+        extra_tools: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         options = (codegraph or CodeGraphStatus(ready=False)).mcp_option_kwargs(work_dir)
         if not self.tools and not self.full_access:
             return options
@@ -58,7 +61,9 @@ class ProjectMcp:
 
         from claude_agent_sdk import HookMatcher
 
-        permitted = frozenset(self.tools) | (frozenset(CODEGRAPH_MCP_TOOLS) if builtin else frozenset())
+        permitted = frozenset((*self.tools, *extra_tools))
+        if builtin:
+            permitted |= frozenset(CODEGRAPH_MCP_TOOLS)
 
         async def check_tool(hook_input: Any, _tool_use_id: str | None, _context: Any) -> dict[str, Any]:
             if hook_input.get("tool_name") in permitted:

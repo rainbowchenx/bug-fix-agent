@@ -93,24 +93,24 @@ def test_log_dir_keeps_archive_outside_workspace(tmp_path: Path):
     assert "round1-unique-log" in stored.read_text(encoding="utf-8", errors="replace")
 
 
-def test_timeout_bytes_output_is_blocked_not_crash(tmp_path: Path, monkeypatch):
+def test_timeout_preserves_output_and_records_blocker(tmp_path: Path, monkeypatch):
     import subprocess
 
     workspace = tmp_path / "wt"
     workspace.mkdir()
 
-    def boom(*_a, **_k):
+    def boom(*_args, stdout, **_kwargs):
+        stdout.write(b"partial check output\n")
         raise subprocess.TimeoutExpired(
             cmd=["slow"],
             timeout=1,
-            output=b"stdout-bytes",
-            stderr=b"stderr-bytes",
         )
 
     monkeypatch.setattr(subprocess, "run", boom)
     run = run_check({"command": [sys.executable, "-c", "pass"]}, workspace, timeout_seconds=1)
     assert run.result == "blocked"
     assert run.coverage == "timeout"
-    if run.logRef:
-        text = Path(run.logRef).read_text(encoding="utf-8", errors="replace")
-        assert "stdout-bytes" in text or "stderr-bytes" in text or "timeout" in text
+    assert run.logRef
+    text = Path(run.logRef).read_text(encoding="utf-8")
+    assert "partial check output" in text
+    assert "Timed out after 1 seconds" in text

@@ -24,6 +24,11 @@ class SnapshotConflict(ValueError):
 
 def snapshot_digest(payload: dict[str, Any]) -> str:
     body = {k: v for k, v in payload.items() if k != "digest"}
+    if isinstance(ticket := body.get("ticketReport"), dict):
+        optional_delivery = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError"}
+        body["ticketReport"] = {
+            key: value for key, value in ticket.items() if key not in optional_delivery or value is not None
+        }
     blob = json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -94,11 +99,11 @@ def _complete_commit(
         or latest_id in {None, attempt.attemptId}
         or incomplete_child
     )
-    if advance:
-        _write_latest(base, attempt.defectId, attempt.attemptId, saved)
     latest_form = base / "defects" / attempt.defectId / "feedback-form.md"
     if form.exists() and not _form_has_user_text(latest_form):
         latest_form.write_text(form.read_text(encoding="utf-8"), encoding="utf-8")
+    if advance:
+        _write_latest(base, attempt.defectId, attempt.attemptId, saved)
     return ref
 
 
