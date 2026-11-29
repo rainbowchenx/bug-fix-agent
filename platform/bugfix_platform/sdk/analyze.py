@@ -21,6 +21,7 @@ from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, analyze_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
 
 AnalyzeMode = Literal["heuristic", "sdk"]
 
@@ -31,7 +32,7 @@ _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
     "Do not edit files."
 )
-DEFAULT_ANALYZE_MAX_TURNS = 24
+DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
 
 
 @dataclass
@@ -56,6 +57,7 @@ class AnalyzeRequest:
     source_digest: str | None = None
     tool_history: AnalysisToolHistory | None = None
     artifact_dir: Optional[str] = None
+    turn_budget: TicketTurnBudget | None = None
     """产物根；给了就往 ``<artifact_dir>/logs/`` 写 SDK 轨迹（见 :mod:`trace`）。"""
 
 
@@ -163,6 +165,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         req.work_dir,
         graph_ready=bool(req.codegraph and req.codegraph.ready),
         source_digest=req.source_digest,
+        graph_root=req.codegraph.mcp_default_root() if req.codegraph else None,
         full_read_paths=[*(str(skill.skill_md) for skill in req.injected_skills), *(req.ticket.attachmentRefs or [])],
     )
     tools.usage.reusedReferences = len(investigation.get("verifiedReferences", []))
@@ -184,7 +187,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     system_prompt += repair_skill_addon(req.repair_skill)
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. The analysis phase remains read-only for repository files."
-    max_turns = resolve_analyze_max_turns(req.max_turns)
+    budget = req.turn_budget or TicketTurnBudget()
+    max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req, investigation))
+    if not budget.can_start:
+        return _blocked_analyze(req, "ticket SDK turn budget exhausted")
 
     option_notes: list[str] = []
     tool_history = req.tool_history
@@ -195,19 +201,25 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         turns: Optional[int] = None,
         allow_resume: bool = True,
         output_only: bool = False,
-    ) -> tuple[Any, str | None]:
+    ) -> tuple[Any, str | None, int]:
+        requested = turns if turns is not None else max_turns
+        # Leave room for output recovery and, when applicable, the first edit.
+        reserve = (6 if req.apply_fix else 2) if turns is None else 0
+        offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
             "system_prompt": system_prompt,
             "allowed_tools": [*analyze_allowed_tools(req.codegraph), *req.project_mcp.allowed_tools()],
             "disallowed_tools": list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
-            "max_turns": turns if turns is not None else max_turns,
+            "max_turns": offered,
             "model": model,
         }
         kwargs.update(req.project_mcp.sdk_options(req.work_dir, req.codegraph))
         if hooks := tools.hooks(output_only=output_only):
             kwargs.setdefault("hooks", {}).setdefault("PreToolUse", []).extend(hooks)
+        if req.codegraph and req.codegraph.ready and not output_only and (hooks := tools.graph_hooks()):
+            kwargs.setdefault("hooks", {}).setdefault("PostToolUse", []).extend(hooks)
         kwargs.update(recorder.sdk_options(ClaudeAgentOptions))
         resume_id = resume if resume is not None else req.resume_session_id
         if resume_id and allow_resume:
@@ -216,18 +228,18 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         # 同时补 cli_path（包里不带 356 MB 的 claude.exe）。
         kwargs = sdk_options_env(kwargs)
         try:
-            return ClaudeAgentOptions(**kwargs), kwargs.get("resume")
+            return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
         except TypeError:
             if "resume" not in kwargs:
                 raise
             option_notes.append("resume unsupported, starting new session")
             kwargs.pop("resume", None)
             try:
-                return ClaudeAgentOptions(**kwargs), kwargs.get("resume")
+                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
             except TypeError:
                 # 老版本 SDK 不认 cli_path；去掉后走它自己的 CLI 查找。
                 kwargs.pop("cli_path", None)
-                return ClaudeAgentOptions(**kwargs), kwargs.get("resume")
+                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
 
     texts: list[str] = []
     result_text = ""
@@ -253,9 +265,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         recorder.close()
         return result
 
-    async def _messages(prompt_text: str, query_options: tuple[Any, str | None]):
+    async def _messages(prompt_text: str, query_options: tuple[Any, str | None, int]):
         nonlocal tool_history
-        opts, resumed_session = query_options
+        opts, resumed_session, offered = query_options
+        reported = None
         tools.begin_query(resumed_session, tool_history)
         tools.usage.sdkCalls += 1
         try:
@@ -263,14 +276,16 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 recorder.message(message)
                 tools.observe(message)
                 if isinstance(message, ResultMessage):
+                    reported = getattr(message, "num_turns", None)
                     tools.observe_result(message)
                     if result_session := getattr(message, "session_id", None):
                         tool_history = tools.history(result_session)
                 yield message
         finally:
             tools.finish_query()
+            budget.charge(offered, reported)
 
-    async def _drive(prompt_text: str, opts: tuple[Any, str | None], phase: str = "analysis") -> None:
+    async def _drive(prompt_text: str, opts: tuple[Any, str | None, int], phase: str = "analysis") -> None:
         nonlocal result_text, structured, session_id, budget_stop
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
         terminal_error: str | None = None
@@ -299,7 +314,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         from bugfix_platform.sdk.runtime_profile import modality_error
         if modality_error(str(err)):
             return finish(_blocked_analyze(req, "model modality configuration mismatch; image not analyzed; " + str(err)))
-        if req.resume_session_id and not budget_stop:
+        if req.resume_session_id and not budget_stop and budget.can_start:
             option_notes.append(f"session inaccessible: {err}; starting new session")
             try:
                 anyio.run(_drive, prompt, _make_options(allow_resume=False), "analysis retry")
@@ -315,7 +330,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
     # 不合契约」的分析（典型是 duplicate claimId）同样值得再问一次 —— 那是一次
     # 已经付过费的会话，直接判死太浪费。
-    if parsed is None and session_id:
+    if parsed is None and session_id and budget.can_start:
         salvage_texts: list[str] = []
 
         async def _salvage() -> None:
@@ -357,18 +372,21 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             # 说清楚到底是「没给 JSON」还是「给了但违反契约」。
             unique = list(dict.fromkeys(reject_notes))
             detail = "sdk analysis unusable: " + "; ".join(unique[:2])
+        if not budget.can_start:
+            detail += "; ticket SDK turn budget exhausted"
         return finish(_blocked_analyze(req, detail))
 
     root_shape = (parsed or {}).get("rootCause") or {}
     if not isinstance(root_shape.get("questions"), list) or not isinstance(root_shape.get("claims"), list):
         option_notes.append("quality fields missing; bounded format repair")
         try:
-            anyio.run(_drive,
-                "Return the same analysis with rootCause.claims and rootCause.questions arrays. "
-                "Do not invent certainty. Classify unresolved blockers and preserve user target. "
-                + json.dumps(parsed, ensure_ascii=False),
-                _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
-            parsed = _parse_session_json(structured, texts + [result_text])
+            if budget.can_start:
+                anyio.run(_drive,
+                    "Return the same analysis with rootCause.claims and rootCause.questions arrays. "
+                    "Do not invent certainty. Classify unresolved blockers and preserve user target. "
+                    + json.dumps(parsed, ensure_ascii=False),
+                    _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
+                parsed = _parse_session_json(structured, texts + [result_text])
         except Exception as err:
             recorder.error(err)
         root_shape = (parsed or {}).get("rootCause") or {}
@@ -391,6 +409,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         architecture=req.architecture,
         apply_fix=req.apply_fix,
     )
+    for candidate in (merged.get("localization") or {}).get("candidates") or []:
+        if tools.is_graph_quote(candidate):
+            candidate.update(source="codegraph", snippetSource="verified_codegraph")
     detail_bits = []
     if budget_stop:
         detail_bits.append("partial=true; reason=max_turns")
@@ -529,7 +550,10 @@ def _sanitize_candidates(
             continue
         if not _candidate_exists(work_dir, cand):
             continue
-        kept.append(_with_live_snippet(work_dir, cand))
+        candidate = dict(cand)
+        if candidate.get("snippetSource") == "verified_codegraph":
+            candidate.pop("snippetSource")
+        kept.append(_with_live_snippet(work_dir, candidate))
     return kept
 
 
@@ -640,7 +664,8 @@ For a known location, reuse the supplied snippet or Read only the needed range
 (offset and limit, up to 80 lines). Read another range only for a new question.
 When a symbol, line range or call-flow edge is unknown, use CodeGraph first in the
 ticket's repository. Use codegraph_explore for discovery or callers/callees for a
-specific missing edge. Treat graph output as navigation; cite a live snippet.
+specific missing edge when that tool is advertised. If the runtime marks CodeGraph
+lines verified, cite the exact fragment directly. The graph's other output is navigation.
 Use path-scoped Grep/Glob only if the graph is unavailable or did not answer the question.
 Start with at most one focused graph query and two or three local source ranges.
 Expand only for a specific unresolved blocker. Once evidence supports a conclusion
@@ -670,12 +695,15 @@ must be decided by you with a concrete rationale and newEvidenceRefs; do not bou
 If previousAttempt listed open questions, keep each id or set predecessorId.
 Evidence snippets prove quotation accuracy, not causality. External device effects,
 measured latency and runtime CSS behavior remain conditional without observation.
+Use the effective ticket fields as the current report. The sourceDocument excerpts are historical context.
+Treat inferred, absent, or conflicting expectations as uncertain unless feedback explicitly confirms the target.
 Respect the current expected behavior, especially user-confirmed changes. Do not
 replace a confirmed removal requirement by fixing a different behavior. Separate
 incidental robustness findings from this ticket's causal claims. If requirements
 conflict, explain the conflict rather than changing the target.
 Each localization.candidates[] item MUST include path and a verbatim 1–8 line snippet
-from a verifiedReference, an applicable prior verified quotation on unchanged source,
+from a verifiedReference, a runtime-verified CodeGraph block,
+an applicable prior verified quotation on unchanged source,
 or a live range you Read. Explain why the fragment matters to the reported failure.
 Optional: symbol, excerpt. Omitting snippet is a locator only
 and is not enough to authorize an edit.
@@ -752,8 +780,68 @@ def _select_investigation(req: AnalyzeRequest) -> dict[str, Any]:
     return select_investigation(req.work_dir, req.investigation or {}, req.routed)
 
 
+def _analysis_turns(req: AnalyzeRequest, investigation: dict[str, Any]) -> int:
+    if (req.previous_attempt or {}).get("closingPass"):
+        return 2
+    if req.ticket.pool == "needs_info":
+        return 5
+    candidates = investigation.get("candidates") or []
+    references = investigation.get("verifiedReferences") or []
+    repos = {item.get("repoPath", ".") for item in [*candidates, *references]}
+    if len(repos) > 1:
+        return 22
+    if references and req.ticket.expectQuality == "explicit" and req.ticket.inputQuality.expectedRelevance != "conflicting":
+        return 6
+    if any(item.get("symbol") and item.get("source") in {"codegraph", "grep"} for item in candidates):
+        return 12
+    return 18
+
+
+def _ticket_source_context(ticket: BatchTicket) -> dict[str, Any] | None:
+    doc = ticket.sourceDocument
+    if doc is None:
+        return None
+    effective = {value.strip() for value in (ticket.observed, ticket.expected, ticket.steps) if value}
+    selected = {
+        key: str(value)[:400] for key, value in doc.fields.items()
+        if key not in {"attachments", "attachmentRefs"} and str(value).strip() not in effective
+    }
+    context: dict[str, Any] = {"recordId": doc.recordId, "sha256": doc.sha256}
+    if selected:
+        context["fields"] = selected
+    if doc.sections:
+        first = doc.sections[0]
+        # Agent1 section offsets start after the heading, leaving the preamble unclassified.
+        preamble = doc.description[:first.start].removesuffix(first.name + "：").removesuffix(first.name + ":")
+        covered = {line.strip() for value in (*effective, *selected.values()) for line in value.splitlines()}
+        extra = "\n".join(line for line in preamble.splitlines() if line.strip() not in covered).strip()
+        if extra:
+            context["originalPreamble"] = extra[:900]
+    additional = {
+        "前置条件", "测试数据", "初步定位", "问题",
+        *({"实际结果"} if not ticket.observed else set()),
+        *({"操作步骤"} if not ticket.steps else set()),
+        *({"预期结果"} if not ticket.expected or ticket.inputQuality.expectedRelevance == "conflicting" else set()),
+    }
+    excerpts = [
+        {"name": section.name, "text": section.text.strip()[:500]}
+        for section in doc.sections
+        if section.name in additional and section.text.strip() and section.text.strip() not in effective
+    ][:6]
+    if excerpts:
+        context["originalExcerpts"] = excerpts
+    elif not doc.sections and not all((ticket.observed, ticket.steps, ticket.expected)) and doc.description.strip():
+        context["originalExcerpt"] = doc.description.strip()[:900]
+    return context
+
+
 def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None = None) -> str:
     t = req.ticket
+    observed = t.observed
+    if observed and (feedback := (req.previous_attempt or {}).get("latestFeedbackText")):
+        suffix = "User feedback: " + feedback
+        if observed == suffix or observed.endswith("\n" + suffix):
+            observed = observed.removesuffix(suffix).rstrip()
     soft = req.routed.get("localization") or {}
     apply_flag = "true" if req.apply_fix else "false"
     cg = req.codegraph
@@ -813,9 +901,9 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"titleTag: {t.titleTag}\n"
         f"intent: {t.intent}\n"
         f"intentRationale: {(t.intentRationale or '')[:400]}\n"
-        f"sourceDocument: {t.sourceDocument.model_dump_json() if t.sourceDocument else None}\n"
+        f"sourceDocument: {json.dumps(_ticket_source_context(t), ensure_ascii=False)}\n"
         f"inputQuality: {t.inputQuality.model_dump_json()}\n"
-        f"observed: {t.observed}\n"
+        f"observed: {observed}\n"
         f"CURRENT ACCEPTANCE TARGET: {t.expected}\n"
         f"steps: {t.steps}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"

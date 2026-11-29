@@ -21,7 +21,6 @@ def select_investigation(
     facts = [item for item in investigation.get("facts", []) if isinstance(item, dict) and item.get("claim")]
     root = Path(work_dir).resolve()
     verified = []
-    checked_count = 0
     for item in facts:
         reference = item.get("reference") or {}
         if item.get("validity") != _VERIFIED or not isinstance(reference, dict) or not reference.get("contentDigest"):
@@ -33,10 +32,9 @@ def select_investigation(
         if fact.reference is None or len(fact.reference.contentDigest or "") != 64:
             continue
         checked = verify_code_reference(root, fact.reference)
-        checked_count += 1
         if checked is not None:
             verified.append(fact.model_copy(update={"reference": checked}))
-        if checked_count == _LIMIT:
+        if len(verified) == _LIMIT:
             break
 
     def candidate_rank(item: dict[str, Any]) -> tuple[bool, bool, bool]:

@@ -822,7 +822,6 @@ def test_parse_unknown_claim_reference_reported():
 def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from claude_agent_sdk import HookMatcher
-    from bugfix_platform.sdk.analyze import DEFAULT_ANALYZE_MAX_TURNS
     from bugfix_platform.sdk.codegraph import CodeGraphStatus
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
@@ -887,7 +886,7 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
         codegraph=CodeGraphStatus(ready=True, roots=[str(tmp_path)]),
     ))
     assert result.ok
-    assert attempts == [DEFAULT_ANALYZE_MAX_TURNS, 2]
+    assert attempts == [18, 2]
     usage = result.usage
     assert (usage.sdkResults, usage.turns, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens) == (2, 5, 25, 11, 100)
     assert (usage.readCalls, usage.readResultLines, usage.readResultBytes) == (1, 2, len("first\n第二行".encode()))
@@ -905,3 +904,60 @@ def test_disconnected_codegraph_allows_scoped_search(tmp_path):
     tools.observe(SimpleNamespace(subtype="init", data={"mcp_servers": [{"name": "codegraph", "status": "failed"}]}))
     assert tools.before_tool({"tool_name": "Glob", "tool_input": {"path": "src", "pattern": "*.py"}}) == {}
     assert tools.before_tool({"tool_name": "Read", "tool_input": {"file_path": "attachment.png"}}) == {}
+
+
+def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
+    from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    source = work / "current.py"
+    source.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    (tmp_path / "outside.py").write_text("outside", encoding="utf-8")
+    payload = {"content": [{"type": "text", "text": (
+        "**`current.py`** — foo\n\n```python\n1\talpha\n2\tstale\n3\tgamma\n```\n"
+        "**`../outside.py`** — foo\n\n```python\n1\toutside\n```"
+    )}]}
+    assert verified_graph_ranges(payload, work, work) == {source: [(1, ["alpha"]), (3, ["gamma"])]}
+
+
+def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkeypatch):
+    from claude_agent_sdk import ResultMessage
+    from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    budget = TicketTurnBudget()
+    attempts = []
+
+    async def query(*, prompt, options):
+        attempts.append(options["max_turns"])
+        call = len(attempts)
+        result = ResultMessage(
+            subtype="error_max_turns" if call == 2 else "success", duration_ms=1, duration_api_ms=1,
+            is_error=call == 1, num_turns=(8, 10, 2, 4)[call-1], session_id="session",
+            errors=["session unavailable"] if call == 1 else None,
+            structured_output=_sdk_routed() if call == 3 else None,
+            result='{"semanticReviewStatus":"passed","semanticReviewExecuted":true}' if call == 4 else None,
+        )
+        yield result
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(),
+        apply_fix=True, resume_session_id="expired", turn_budget=budget,
+    ))
+    assert result.ok and budget.used == 20
+    req = FixRequest(str(tmp_path), _sdk_ticket(), result.payload, str(tmp_path), turn_budget=budget)
+    assert run_claude_fix(req).ok
+    assert run_claude_fix(req).source == "skipped"
+    assert attempts == [18, 10, 2, 3]
+    assert budget.used == 24 and budget.remaining == 0
+
+
+def test_unknown_sdk_turn_count_charges_all_offered_turns():
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    budget = TicketTurnBudget()
+    budget.charge(18, None)
+    assert budget.offer(16) == 4

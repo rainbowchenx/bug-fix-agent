@@ -126,3 +126,81 @@ def test_codegraph_hint_keeps_explore_mandatory():
     assert "Grep/Glob are a fallback only" in line
     # 上游已定位时直接读，这条例外要保留
     assert "upstreamInvestigation already located" in line
+
+
+def test_agent1_prompt_preserves_preconditions_and_current_target_without_repeating_original():
+    from bugfix_agent1.defect_batch.source_quality import build_source_document
+    from bugfix_contracts.defect_batch import RawDefect
+    from bugfix_contracts.repair import InputRevision
+    from bugfix_platform.agents.analyst.attempt import _ticket_with_revision
+
+    raw = RawDefect(defectId="D1", title="Preview", description=(
+        "前置条件：dual-monitor-only\n操作步骤：switch-source\n实际结果：shows-black\n预期结果：old-target"
+    ), metadata={"版本": "v3", "attachments": ["shot.png"]})
+    ticket = _ticket().model_copy(update={
+        "sourceDocument": build_source_document(raw), "observed": "shows-black",
+        "expected": "old-target", "steps": "switch-source", "attachmentRefs": ["shot.png"],
+    })
+    ticket = _ticket_with_revision(ticket, InputRevision(
+        revisionId="new", defectId="D1", expected="new-target", feedbackText="new-feedback",
+    ))
+    prompt = _build_prompt(_req(ticket=ticket, previous_attempt={"latestFeedbackText": "new-feedback"}))
+    assert "CURRENT ACCEPTANCE TARGET: new-target" in prompt
+    for token in ("shows-black", "dual-monitor-only", "switch-source", "new-feedback", "shot.png", "v3"):
+        assert prompt.count(token) == 1
+    assert "old-target" not in prompt
+    assert "old-target" in ticket.sourceDocument.description
+
+
+def test_agent1_prompt_keeps_reproduction_conditions_before_the_first_heading():
+    from bugfix_agent1.defect_batch.distill import distill_defect
+    from bugfix_contracts.defect_batch import RawDefect
+
+    raw = RawDefect(defectId="D1", title="Preview", description=(
+        "仅在升级到 4.8.7 且启用双屏时复现\n"
+        "操作步骤：切换信号源\n实际结果：预览黑屏\n预期结果：预览恢复"
+    ))
+    digest = distill_defect(raw)
+    assert all((digest.observed, digest.expected, digest.steps))
+    ticket = _ticket().model_copy(update={
+        "sourceDocument": digest.sourceDocument, "observed": digest.observed,
+        "expected": digest.expected, "steps": digest.steps,
+    })
+    prompt = _build_prompt(_req(ticket=ticket))
+    assert prompt.count("仅在升级到 4.8.7 且启用双屏时复现") == 1
+    assert "CURRENT ACCEPTANCE TARGET: 预览恢复" in prompt
+    assert prompt.count("切换信号源") == 1
+    assert prompt.count("预览黑屏") == 1
+    assert "操作步骤：" not in prompt
+
+
+def test_agent2_later_live_reference_survives_stale_prefix(tmp_path):
+    facts = []
+    for index in range(4):
+        path = tmp_path / f"f{index}.py"
+        snippet = f"value = {index}"
+        path.write_text(snippet, encoding="utf-8")
+        facts.append({"claim": snippet, "validity": "reference_verified", "reference": {
+            "repoId": ".", "path": path.name, "snippet": snippet,
+            "contentDigest": sha256(path.read_bytes()).hexdigest(),
+        }})
+        if index < 3:
+            path.write_text(snippet + "  # changed", encoding="utf-8")
+    packet = _select_investigation(_req(work_dir=str(tmp_path), investigation={"facts": facts}))
+    assert [fact["path"] for fact in packet["verifiedReferences"]] == ["f3.py"]
+    assert len(packet["unverifiedClaims"]) == 3
+
+
+def test_analysis_turn_offer_matches_ticket_evidence():
+    from bugfix_platform.sdk.analyze import _analysis_turns
+
+    req = _req()
+    strong = {"verifiedReferences": [{"repoPath": "desktop"}]}
+    located = {"candidates": [{"repoPath": "desktop", "source": "grep", "symbol": "boot"}]}
+    assert _analysis_turns(req, strong) == 6
+    assert _analysis_turns(req, located) == 12
+    assert _analysis_turns(req, {}) == 18
+    strong["candidates"] = [{"repoPath": "backend"}]
+    assert _analysis_turns(req, strong) == 22
+    req.ticket = req.ticket.model_copy(update={"pool": "needs_info"})
+    assert _analysis_turns(req, strong) == 5

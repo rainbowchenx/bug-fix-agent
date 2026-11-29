@@ -135,6 +135,7 @@ class TicketReport(BaseModel):
     attemptId: Optional[str] = None
     analysisStatus: Literal["completed", "incomplete", "not_executed"] = "not_executed"
     analysisUsage: Optional[AnalysisUsage] = None
+    sdkTurnBudgetUsed: Optional[int] = None
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")

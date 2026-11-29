@@ -156,6 +156,9 @@ def run_ticket(
     produced = False
     last_review = {"status": "not_executed", "text": ""}
     for _ in range(3):
+        if (can_edit := services.get("can_edit")) is not None and not can_edit():
+            decision = decision.model_copy(update={"allowed": False, "reason": "ticket SDK turn budget exhausted"})
+            break
         produced_edit = edit(context, decision) if edit is not None else None
         last_diff, last_patch = _unpack_edit(produced_edit)
         if not last_diff.strip() and (last_patch is None or not last_patch.patches):

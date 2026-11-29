@@ -47,6 +47,7 @@ from bugfix_platform.sdk.codegraph import CodeGraphStatus
 from bugfix_platform.sdk.fix import FixRequest, FixRunner
 from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill
+from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 
 @dataclass
@@ -110,6 +111,7 @@ def _run_matched_ticket(
     }
     analyze_session: Optional[str] = None
     usage = None
+    turn_budget = TicketTurnBudget()
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
@@ -156,6 +158,7 @@ def _run_matched_ticket(
             AnalyzeRequest(
                 work_dir=work_dir,
                 max_turns=min(8, resolve_analyze_max_turns()) if ticket.pool == "needs_info" else resolve_analyze_max_turns(),
+                turn_budget=turn_budget,
                 ticket=ticket,
                 routed=routed,
                 injected_skills=tuple(injected),
@@ -288,11 +291,12 @@ def _run_matched_ticket(
         root = dict(entry.get("rootCause") or {})
         root["questions"] = [q.model_dump() for q in conv.openQuestions]
         entry["rootCause"] = root
-        if conv.needsClosingPass and previous_payload and (inputs.remaining is None or inputs.remaining > 0):
+        if conv.needsClosingPass and previous_payload and turn_budget.can_start:
             close = runner(
                 AnalyzeRequest(
                     work_dir=work_dir,
-                    max_turns=2 if inputs.remaining is None else min(2, inputs.remaining),
+                    max_turns=2,
+                    turn_budget=turn_budget,
                     ticket=ticket,
                     routed=routed,
                     injected_skills=tuple(injected),
@@ -363,8 +367,6 @@ def _run_matched_ticket(
             root = dict(entry.get("rootCause") or {})
             root["questions"] = [q.model_dump() for q in conv.openQuestions]
             entry["rootCause"] = root
-            if inputs.remaining is not None:
-                inputs.remaining -= 1
         if conv.needsClosingPass or conv.analysisIncomplete:
             entry["analysisStatus"] = "incomplete"
             loc = dict(entry.get("localization") or {})
@@ -400,8 +402,10 @@ def _run_matched_ticket(
         decision = EditDecision.model_validate(
             {**decision.model_dump(), "allowed": True}
         )
+    if want_fix and decision.allowed and not turn_budget.can_start:
+        decision = decision.model_copy(update={"allowed": False, "reason": "ticket SDK turn budget exhausted"})
     session_id = analyze_session or resume_session
-    if want_fix and fixer is not None and decision.allowed and entry.get("outcome") in (
+    if want_fix and fixer is not None and decision.allowed and turn_budget.can_start and entry.get("outcome") in (
         "plan_only",
         "patch_ready",
     ):
@@ -422,6 +426,7 @@ def _run_matched_ticket(
             snapshot=snapshot,
             revision=revision,
             session_id=session_id,
+            turn_budget=turn_budget,
             parent_attempt_id=parent_attempt,
             previous_attempt=previous_payload,
         )
@@ -449,6 +454,8 @@ def _run_matched_ticket(
             evidence=list(ctx.evidence),
             parent_attempt_id=parent_attempt,
         )
+    if turn_budget.used:
+        entry["sdkTurnBudgetUsed"] = turn_budget.used
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
         attempt = attempt.model_copy(update={"analysisToolHistory": tool_history})
     return _persist_ticket_entry(
@@ -587,7 +594,7 @@ def _verify_current_code(
             Evidence(
                 evidenceId=eid,
                 category="code_observation",
-                source="read",
+                source="codegraph" if cand.get("snippetSource") == "verified_codegraph" and confirmed else "read",
                 summary=(
                     f"mechanism fragment in {path.as_posix()}: {cited[:80] or why[:80]}"
                     if causal
@@ -666,6 +673,7 @@ def _run_fix_loop(
     snapshot: Any,
     revision: Optional[InputRevision],
     session_id: Optional[str],
+    turn_budget: TicketTurnBudget,
     parent_attempt_id: Optional[str] = None,
     previous_attempt: Optional[dict[str, Any]] = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
@@ -692,6 +700,8 @@ def _run_fix_loop(
             FixRequest(
                 work_dir=work_dir,
                 ticket=ticket,
+                max_turns=min(16, turn_budget.remaining),
+                turn_budget=turn_budget,
                 analysis=analysis,
                 worktree_path=str(wt),
                 artifact_dir=out_dir,
@@ -793,6 +803,7 @@ def _run_fix_loop(
         {
             "analyze": lambda _ctx: decision,
             "edit": edit,
+            "can_edit": lambda: turn_budget.can_start,
             "check": check,
             "review": review,
         },

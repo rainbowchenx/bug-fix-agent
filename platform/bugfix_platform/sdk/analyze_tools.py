@@ -11,6 +11,7 @@ from bugfix_contracts.analysis_report import AnalysisUsage
 from bugfix_contracts.repair import AnalysisReadRange, AnalysisSearchRecord, AnalysisToolHistory
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS
 from bugfix_platform.sdk.trace import usage_totals
+from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
 from bugfix_platform.workspace_fingerprint import workspace_digest
 
 _FALLBACK_TOOLS = {"Grep", "Glob"}
@@ -22,12 +23,14 @@ _TRACKED = _SEARCH_TOOLS | {"Read"}
 
 class AnalysisTools:
     def __init__(
-        self, work_dir: str, *, graph_ready: bool, full_read_paths: list[str], source_digest: str | None = None,
+        self, work_dir: str, *, graph_ready: bool, full_read_paths: list[str], source_digest: str | None = None, graph_root: str | None = None,
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.full_read_paths = {self.resolve(path) for path in full_read_paths}
         self.graph_ready = graph_ready
         self.source_digest = source_digest
+        self.graph_root = self.resolve(graph_root) if graph_root else self.work_dir
+        self.graph_ranges: dict[Path, list[tuple[int, list[str]]]] = {}
         self.usage = AnalysisUsage()
         self.read_paths: set[str] = set()
         self.begin_query()
@@ -36,6 +39,8 @@ class AnalysisTools:
         return (self.work_dir / path).resolve()
 
     def begin_query(self, resume: str | None = None, history: AnalysisToolHistory | None = None) -> None:
+        if not resume:
+            self.graph_ranges.clear()
         self.graph_available = self.graph_ready
         self.graph_tried = False
         self._resume = resume
@@ -121,6 +126,44 @@ class AnalysisTools:
         kwargs = {"on_failure": "block"} if hook_on_failure_supported() else {}
         return [HookMatcher(matcher=matcher, hooks=[before_tool], **kwargs)]
 
+    def graph_hooks(self) -> list[Any]:
+        try:
+            from claude_agent_sdk import HookMatcher
+        except ImportError:
+            return []
+
+        async def after_tool(payload: dict[str, Any], _id: str | None, _context: Any) -> dict[str, Any]:
+            if payload.get("tool_name") not in _GRAPH_TOOLS:
+                return {}
+            params = payload.get("tool_input") or {}
+            project = self.resolve(params["projectPath"]) if params.get("projectPath") else self.graph_root
+            ranges = verified_graph_ranges(payload.get("tool_response"), self.work_dir, project)
+            locations = []
+            for path, blocks in ranges.items():
+                self.graph_ranges.setdefault(path, []).extend(blocks)
+                for start, lines in blocks:
+                    locations.append(f"{path.relative_to(self.work_dir).as_posix()}:{start}-{start + len(lines) - 1}")
+            if not locations:
+                return {}
+            return {"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": (
+                    "Agent3 verified these CodeGraph source lines against the live worktree: "
+                    + ", ".join(locations[:20])
+                    + ". Cite their exact snippet as evidence without repeating Read. "
+                    "Use a local Read only for source outside these verified ranges."
+                ),
+            }}
+
+        return [HookMatcher(matcher="|".join(CODEGRAPH_MCP_TOOLS), hooks=[after_tool])]
+
+    def is_graph_quote(self, candidate: dict[str, Any]) -> bool:
+        snippet = str(candidate.get("snippet") or candidate.get("excerpt") or "").strip()
+        if not snippet:
+            return False
+        path = self.resolve(str(Path(candidate.get("repoPath") or ".") / candidate["path"]))
+        return any(snippet in "\n".join(lines) for _, lines in self.graph_ranges.get(path, ()))
+
     def before_tool(self, payload: dict[str, Any], *, output_only: bool = False, tool_id: str | None = None) -> dict[str, Any]:
         tool = payload.get("tool_name")
         params = payload.get("tool_input") or {}
@@ -131,6 +174,11 @@ class AnalysisTools:
             if resolved in self.full_read_paths:
                 return {}
             start, limit = _read_window(params)
+            if any(first <= start and start + limit <= first + len(lines)
+                   for first, lines in self.graph_ranges.get(resolved, ())):
+                if tool_id not in self._blocked:
+                    self.usage.duplicateReadsBlocked += 1
+                return _deny("CodeGraph already returned and verified this source range. Cite it directly.")
             key = (resolved, start, limit)
             if key in self._read_ranges:
                 digest = self._read_ranges[key]

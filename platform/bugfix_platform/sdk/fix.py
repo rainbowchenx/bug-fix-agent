@@ -18,6 +18,7 @@ from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
 DISALLOWED_TOOLS = ["Bash", "NotebookEdit"]
@@ -36,6 +37,7 @@ class FixRequest:
     injected_skills: tuple[InjectedSkill, ...] = ()
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
     repair_skill: InjectedSkill | None = None
+    turn_budget: TicketTurnBudget | None = None
 
 
 @dataclass
@@ -118,6 +120,10 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             payload={},
         )
 
+    budget = req.turn_budget or TicketTurnBudget()
+    offered = budget.offer(req.max_turns)
+    if offered < 1:
+        return FixResult(ok=False, source="skipped", detail="ticket SDK turn budget exhausted", payload={})
     prompt = _build_fix_prompt(req)
     model = model_from_env(req.model)
     if req.injected_skills:
@@ -140,15 +146,20 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     async def _run() -> None:
         trace.begin("repair", prompt, tickets=[req.ticket.defectId])
         terminal_error: str | None = None
-        async for message in query(prompt=prompt, options=options):
-            trace.message(message)
-            if isinstance(message, ResultMessage):
-                if message.is_error:
-                    if terminal_error is None:
-                        terminal_error = "; ".join(message.errors or []) or message.result or "fix SDK error"
-                    continue
-                if isinstance(message.result, str) and message.result.strip():
-                    texts.append(message.result)
+        reported = None
+        try:
+            async for message in query(prompt=prompt, options=options):
+                trace.message(message)
+                if isinstance(message, ResultMessage):
+                    reported = getattr(message, "num_turns", None)
+                    if message.is_error:
+                        if terminal_error is None:
+                            terminal_error = "; ".join(message.errors or []) or message.result or "fix SDK error"
+                        continue
+                    if isinstance(message.result, str) and message.result.strip():
+                        texts.append(message.result)
+        finally:
+            budget.charge(offered, reported)
         if terminal_error is not None:
             raise RuntimeError(terminal_error)
 
@@ -161,7 +172,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                     "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools()],
                     "disallowed_tools": list(DISALLOWED_TOOLS),
                     "permission_mode": "dontAsk",
-                    "max_turns": req.max_turns,
+                    "max_turns": offered,
                     "model": model,
                     **req.project_mcp.sdk_options(req.worktree_path),
                     **trace.sdk_options(ClaudeAgentOptions),
