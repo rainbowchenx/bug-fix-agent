@@ -170,11 +170,23 @@ def verify_code_reference(
     try:
         content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
-        if ref.snippet in content.decode("utf-8", errors="replace") and _version_matches(ref, digest, heads or {}, root=root):
+        if _quoted(ref.snippet, content) and _version_matches(ref, digest, heads or {}, root=root):
             return ref.model_copy(update={"contentDigest": digest})
     except OSError:
         pass
     return None
+
+
+def _quoted(snippet: str, content: bytes) -> bool:
+    """多行引文按换行归一化比对。
+
+    模型抄的是 ``\\n``，而 Windows 仓里的文件是 ``\\r\\n``，逐字比对会让所有
+    多行引用失败（单行 snippet 不受影响）。摘要仍然按原始字节算，只放宽比对。
+    """
+    text = content.decode("utf-8", errors="replace")
+    if snippet in text:
+        return True
+    return snippet.replace("\r\n", "\n") in text.replace("\r\n", "\n")
 
 
 def _safe_repo_file(root: Path, repo_id: str, rel: str) -> Path | None:

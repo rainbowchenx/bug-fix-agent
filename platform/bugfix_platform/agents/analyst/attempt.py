@@ -626,7 +626,7 @@ def _verify_current_code(
         cited = str(cand.get("snippet") or cand.get("excerpt") or "").strip()
         extracted = str(cand.get("snippetSource") or "").strip().lower() == "extracted"
         why = str(cand.get("why") or "").strip()
-        confirmed = bool(cited and cited in body and not extracted)
+        confirmed = bool(cited and not extracted and _quote_matches(cited, body))
         causal = confirmed or bool(why and len(why) >= 16 and why in body)
         extra.append(
             Evidence(
@@ -649,6 +649,37 @@ def _verify_current_code(
         )
         seen.add(eid)
     return context.model_copy(update={"evidence": extra, "claims": (entry.get("rootCause") or {}).get("claims", [])})
+
+
+_GREP_LINE_PREFIX = re.compile(r"^[ \t]*\d+:[ \t]?", re.M)
+
+
+def _quote_matches(cited: str, body: str) -> bool:
+    """引文核对：由严到宽，但不放宽「引文必须真的在文件里」。
+
+    模型常直接抄工具输出：grep 带 ``5119:`` 行号前缀，多行区块还带行首缩进。
+    逐字比对会把这些真实引用判成待复核，导致整票 ``missing evidenceRefs``。
+    """
+    if not cited or not body:
+        return False
+    if cited in body:
+        return True
+    bodies = (body, _dedent(body))
+    variants = [_strip_line_prefix(cited), _dedent(cited), _dedent(_strip_line_prefix(cited))]
+    return any(v and v in b for v in variants for b in bodies)
+
+
+def _strip_line_prefix(text: str) -> str:
+    return _GREP_LINE_PREFIX.sub("", text)
+
+
+def _dedent(text: str) -> str:
+    lines = [line.strip() for line in text.replace("\r\n", "\n").split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
 
 
 def _resolve_candidate_file(work_dir: Path, cand: dict[str, Any]) -> Path:

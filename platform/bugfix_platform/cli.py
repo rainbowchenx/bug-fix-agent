@@ -34,7 +34,7 @@ def _cmd_feedback(root: str, file: str) -> int:
 
 def _cmd_resume(
     root: str,
-    defect_id: str,
+    defect_ids: list[str] | None,
     revision_id: str | None,
     apply_fix: bool = False,
     execute: bool = False,
@@ -42,7 +42,7 @@ def _cmd_resume(
     trace_mode: TraceMode | None = None,
 ) -> int:
     from bugfix_platform.workflow.resume import (
-        AttemptStoreBusy, ResumeRequestError, SessionDecision, resume_defect,
+        AttemptStoreBusy, ResumeRequestError, SessionDecision, resume_defect, resume_defects,
     )
 
     def print_decision(decision: SessionDecision) -> None:
@@ -53,10 +53,20 @@ def _cmd_resume(
 
     try:
         with trace_output(trace_mode) as display:
-            report = resume_defect(
-                Path(root), defect_id, revision_id, apply_fix=apply_fix, execute=execute,
-                on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
-            )
+            if defect_ids and len(defect_ids) == 1:
+                # 单票保留 revision_id 语义
+                report = resume_defect(
+                    Path(root), defect_ids[0], revision_id, apply_fix=apply_fix, execute=execute,
+                    on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                )
+            else:
+                if revision_id is not None:
+                    print("--revision-id 只对单票有效：请同时只给一个 --defect-id", file=sys.stderr)
+                    return 1
+                report = resume_defects(
+                    Path(root), defect_ids, apply_fix=apply_fix, execute=execute,
+                    on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                )
             if display.mode == "detailed" and report is not None:
                 display.write("\n" + render_analysis_markdown(report))
     except (AttemptStoreBusy, ResumeRequestError, ProjectMcpConfigError) as err:
@@ -145,7 +155,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     resume_p.add_argument("--execute", action="store_true", help="Run another report-only analysis")
     resume_p.add_argument("--root", required=True, help="Artifact / report root")
-    resume_p.add_argument("--defect-id", required=True)
+    resume_p.add_argument(
+        "--defect-id",
+        action="append",
+        dest="defect_ids",
+        default=None,
+        help="Defect to continue (repeatable). Omit to continue every ticket whose feedback form is filled.",
+    )
+    resume_p.add_argument(
+        "--all-filled",
+        action="store_true",
+        help="Continue every ticket whose defects/<id>/feedback-form.md has user text",
+    )
     resume_p.add_argument(
         "--revision-id",
         default=None,
@@ -205,12 +226,18 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_feedback(args.root, args.file)
 
     if args.cmd == "resume":
+        ids = args.defect_ids
+        if args.all_filled:
+            if ids:
+                print("--all-filled 与 --defect-id 不能同时使用", file=sys.stderr)
+                return 1
+            ids = None
         mcp_kwargs = {"agent3_mcp_tools": args.agent3_mcp_tool} if args.agent3_mcp_tool else {}
         if args.trace_mode is not None:
             mcp_kwargs["trace_mode"] = args.trace_mode
         return _cmd_resume(
             args.root,
-            args.defect_id,
+            ids,
             args.revision_id,
             apply_fix=bool(getattr(args, "apply_fix", False)),
             execute=bool(args.execute),

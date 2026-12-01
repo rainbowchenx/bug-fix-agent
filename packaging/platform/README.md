@@ -90,11 +90,23 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 
 ### 导入反馈并续跑 Agent3
 
-复制 [resume.example.json](resume.example.json)，填写 `defect_id` 为首轮已有尝试的票号。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
+复制 [resume.example.json](resume.example.json)。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
 
-**票级补充信息可以填表。** 首轮会在 `<artifact_dir>/defects/<票号>/feedback-form.md` 生成一份表单，用户在 `ANSWER` 标记之间填完保存即可。`resume` 省略 `feedback`、`feedback_file` 和 `revision_id` 时会自动导入已填写的表单。显式指定 `revision_id` 时使用已导入的反馈版本。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
+**票级补充信息可以填表。** 首轮会在 `<artifact_dir>/defects/<票号>/feedback-form.md` 生成一份表单，用户在 `ANSWER` 标记之间填完保存即可。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
 
-`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。省略 `feedback_file` 可使用已导入的反馈，此时也可用 `revision_id` 核对所用版本。续跑会更新首轮目录里的汇总报告并保留逐轮结果。
+**填几张就跑几张。** 省略 `defect_id` 和 `defect_ids` 时，`resume` 扫描全部票级表单，只重算用户填过的票；没填的票沿用上一轮结论。这就是「跑完一轮 → 填几张表 → 再跑一次」的正常用法。也可以显式点名：
+
+| 写法 | 行为 |
+|---|---|
+| 都不给 | 续跑所有已填表单的票（推荐） |
+| `"defect_id": "BGCM..."` | 只跑这一票 |
+| `"defect_ids": ["A", "B"]` | 只跑这两票 |
+
+每票都会带上它自己的上一轮结论（`previousAttempt`），模型只查被新反馈影响的部分，不是从零重跑。某票重跑失败（例如 `other_blocked`）时保留上一轮结果，失败原因记到 `rounds/resume-failures-*.json`，不会把可用的结论改坏。
+
+票级表单代表「当前这一轮待填」的表单：续跑产生新一轮后，过期表单会被新表单替换，用户填过的旧内容归档在 `defects/<票号>/feedback/forms-archive/`。
+
+`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback_file` 和 `revision_id` 只对单票续跑有效，不能与 `defect_ids` 同时使用。续跑会更新首轮目录里的汇总报告并保留逐轮结果。
 
 设置 `repair_skill` 后，Agent3 会把该文件正文放进独立的必用指令区，直接传给分析和实际修复的 SDK 会话。同名项目 Skill 继续单独加载，用户修复指导优先。无法读取、正文为空或选择启发式模式时会报错。保持 `apply_fix: false` 可先看修复方案，设为 `true` 才能通过证据门槛后生成隔离补丁。报告的 `skillDiscovery` 用 `source: user_repair` 标记此 Skill，实际是否遵循仍可用报告和轨迹复核。
 

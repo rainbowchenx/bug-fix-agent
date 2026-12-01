@@ -111,7 +111,9 @@ _RUN_KEYS = _COMMON_KEYS | frozenset(
     }
 )
 # ``work_dir`` 对 resume 也有效：不给 artifact_dir 时靠它定位 .bugfix-runs/LATEST。
-_RESUME_KEYS = _COMMON_KEYS | {"defect_id", "feedback_file", "feedback", "revision_id", "work_dir"}
+_RESUME_KEYS = _COMMON_KEYS | {
+    "defect_id", "defect_ids", "feedback_file", "feedback", "revision_id", "work_dir",
+}
 
 
 class NexasState(TypedDict):
@@ -403,10 +405,19 @@ def _validate(params: dict[str, Any]) -> None:
         if action == "resume" and not Path(raw_root.strip()).is_dir():
             problems.append(f"resume 的 artifact_dir 不是目录：{raw_root.strip()}")
     if action == "resume":
-        for key in ("defect_id", "revision_id"):
-            if key == "defect_id" or key in params:
-                if not isinstance(params.get(key), str) or not params[key].strip():
-                    problems.append(f"resume 的 {key} 必须是非空字符串")
+        # defect_id 省略 = 续跑所有已填表单的票；给了就必须非空。
+        if "defect_id" in params:
+            if not isinstance(params["defect_id"], str) or not params["defect_id"].strip():
+                problems.append("resume 的 defect_id 必须是非空字符串（省略则续跑所有已填表单的票）")
+        elif "defect_ids" in params:
+            ids = params["defect_ids"]
+            if not isinstance(ids, list) or not all(isinstance(x, str) and x.strip() for x in ids):
+                problems.append("resume 的 defect_ids 必须是非空字符串数组")
+        if "revision_id" in params:
+            if not isinstance(params["revision_id"], str) or not params["revision_id"].strip():
+                problems.append("resume 的 revision_id 必须是非空字符串")
+        if "defect_ids" in params and ("feedback_file" in params or "revision_id" in params):
+            problems.append("defect_ids 与 feedback_file / revision_id 不能同时使用（逐票参数只对单票有效）")
         feedback = params.get("feedback_file")
         if isinstance(feedback, str) and not Path(feedback).is_file():
             problems.append(f"feedback_file 指向的文件不存在：{feedback}")
@@ -527,24 +538,37 @@ def _execute(params: dict[str, Any]):
         "project_integrations": params.get("project_integrations", False),
     }
     if params.get("action") == "resume":
-        from bugfix_platform.workflow.resume import resume_defect
+        from bugfix_platform.workflow.resume import resume_defect, resume_defects
         from bugfix_platform.workflow.run import ThreeAgentWorkflowResult, WorkflowArtifacts
 
         root = _resolve_artifact_dir(params, for_resume=True)
         revision_id = params.get("revision_id")
         feedback = _materialize_feedback(params, root)
-        if feedback is None and revision_id is None:
-            # 没显式给反馈时，看用户是否填了该票的 feedback-form.md
-            feedback = _find_ticket_feedback(root, params["defect_id"])
-        report = resume_defect(
-            root,
-            params["defect_id"],
-            revision_id,
-            execute=True,
-            apply_fix=params.get("apply_fix", False),
-            feedback_file=feedback,
-            **shared,
-        )
+        single = params.get("defect_id")
+        many = params.get("defect_ids")
+        if feedback is not None or revision_id is not None or single:
+            # 单票路径：兼容原参数，feedback_file / revision_id 只对它有意义。
+            target = single or (many[0] if isinstance(many, list) and many else None)
+            if target is None:
+                raise ValueError("单票续跑需要 defect_id")
+            if feedback is None and revision_id is None:
+                feedback = _find_ticket_feedback(root, target)
+            report = resume_defect(
+                root, target, revision_id,
+                execute=True,
+                apply_fix=params.get("apply_fix", False),
+                feedback_file=feedback,
+                **shared,
+            )
+        else:
+            # 批量：扫全部已填表单，没填的票保留上一轮结果。
+            report = resume_defects(
+                root,
+                many if isinstance(many, list) and many else None,
+                execute=True,
+                apply_fix=params.get("apply_fix", False),
+                **shared,
+            )
         return ThreeAgentWorkflowResult(
             ok=True, stage="done", artifacts=WorkflowArtifacts(analysis_report=report), artifact_dir=str(root),
         )

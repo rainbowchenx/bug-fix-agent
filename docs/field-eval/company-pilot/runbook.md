@@ -27,4 +27,6 @@ bugfix-platform resume --root "<产物目录>" --defect-id "<票号>" --execute
 bugfix-platform resume --root "<产物目录>" --defect-id "<票号>" --apply-fix
 ```
 
+`--defect-id` 可省略：不给时续跑所有 `defects/<票号>/feedback-form.md` 已填写的票，没填的票沿用上一轮结论。点多个票号就写多次 `--defect-id`。
+
 用户应用并验收候选补丁，暂存该票的变更，再执行 bugfix-platform commit --root "<产物目录>" --defect-id "<票号>"。命令使用模型生成的提交信息创建本地提交。

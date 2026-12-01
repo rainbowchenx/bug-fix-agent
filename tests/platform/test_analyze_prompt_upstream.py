@@ -80,6 +80,29 @@ def test_previous_attempt_block_only_when_present():
     assert "Carry forward unaffected conclusions" in text
 
 
+def test_multiline_quote_matches_crlf_file(tmp_path):
+    """模型抄的是 \\n，Windows 仓的文件是 \\r\\n；多行引文必须能命中。
+
+    实测 9 条 fact 只有 2 条被判 reference_verified，全部落在多行 + CRLF 的组合上。
+    单行 snippet 因为没有换行符，从来不受影响，所以这个问题一直没暴露。
+    """
+    from bugfix_contracts.code_knowledge import DefectCodeMatch
+    from bugfix_platform.agents.cartographer.match_payload import verify_fact_references
+
+    path = tmp_path / "widget.vue"
+    path.write_bytes(b"<script>\r\n  save() {\r\n    return 1;\r\n  }\r\n</script>\r\n")
+    match = DefectCodeMatch.model_validate({
+        "defectId": "D1", "candidates": [], "confidence": "low",
+        "facts": [{"claim": "save returns 1", "reference": {
+            "repoId": ".", "path": "widget.vue", "snippet": "  save() {\n    return 1;\n  }",
+        }}],
+    })
+    verified, = verify_fact_references(str(tmp_path), [match])
+    assert verified.facts[0].validity == "reference_verified"
+    # 摘要仍按原始字节算，不因归一化而改变
+    assert verified.facts[0].reference.contentDigest == sha256(path.read_bytes()).hexdigest()
+
+
 def test_agent2_verified_reference_is_reused_only_while_current(tmp_path):
     from bugfix_contracts.code_knowledge import DefectCodeMatch
     from bugfix_platform.agents.cartographer.match_payload import verify_fact_references

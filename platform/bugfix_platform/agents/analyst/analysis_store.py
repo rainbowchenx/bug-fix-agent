@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -42,14 +43,61 @@ def load_analysis_snapshot(root: Path | str, defect_id: str, attempt_id: str) ->
     return AnalysisSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
 
 
+def read_form_text(path: Path) -> str:
+    """表单是给人手改的；记事本在中文 Windows 上默认存 GBK。"""
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def write_form_text(path: Path, text: str) -> None:
+    """原样写回；默认的 newline 转换会把已有的 \\r\\n 变成 \\r\\r\\n。"""
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+
+
 def _form_has_user_text(path: Path) -> bool:
     if not path.is_file():
         return False
-    text = path.read_text(encoding="utf-8")
+    text = read_form_text(path)
     for match in _ANSWER_BODY.finditer(text.replace("\r\n", "\n")):
         if match.group("body").strip():
             return True
     return False
+
+
+_FORM_ATTEMPT = re.compile(r"^attemptId:[ \t]*(\S*)", re.M)
+
+
+def _should_reset_form(latest_form: Path, attempt_id: str) -> bool:
+    """票级表单代表「当前这一轮待填」；绑定到旧 attempt 的表单必须让位。
+
+    已填过的表单只在绑定当前轮时保留，否则下一轮续跑扫到的永远是一张过期表。
+    """
+    if not latest_form.is_file():
+        return True
+    if not _form_has_user_text(latest_form):
+        return True
+    try:
+        text = read_form_text(latest_form)
+    except OSError:
+        return True
+    found = _FORM_ATTEMPT.search(text)
+    return found is None or found.group(1) != attempt_id
+
+
+def _archive_consumed_form(base: Path, defect_id: str, latest_form: Path) -> None:
+    """保留用户填过的内容，用户可在 forms-archive 里回查。"""
+    dest = base / "defects" / defect_id / "feedback" / "forms-archive"
+    dest.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    temporary = dest / f"consumed-{stamp}.md.tmp"
+    write_form_text(temporary, read_form_text(latest_form))
+    temporary.replace(dest / f"consumed-{stamp}.md")
 
 
 def _complete_commit(
@@ -77,7 +125,7 @@ def _complete_commit(
             from bugfix_platform.agents.analyst.feedback_document import render_feedback_form
             text = render_feedback_form(AnalysisSnapshot.model_validate(payload))
         tmp_form = form.with_suffix(".md.tmp")
-        tmp_form.write_text(text, encoding="utf-8")
+        write_form_text(tmp_form, text)
         tmp_form.replace(form)
     from bugfix_platform.agents.analyst.attempt_store import _write_latest
     latest = base / "defects" / attempt.defectId / "latest.json"
@@ -100,8 +148,10 @@ def _complete_commit(
         or incomplete_child
     )
     latest_form = base / "defects" / attempt.defectId / "feedback-form.md"
-    if form.exists() and not _form_has_user_text(latest_form):
-        latest_form.write_text(form.read_text(encoding="utf-8"), encoding="utf-8")
+    if form.exists() and _should_reset_form(latest_form, attempt.attemptId):
+        if _form_has_user_text(latest_form):
+            _archive_consumed_form(base, attempt.defectId, latest_form)
+        write_form_text(latest_form, read_form_text(form))
     if advance:
         _write_latest(base, attempt.defectId, attempt.attemptId, saved)
     return ref
