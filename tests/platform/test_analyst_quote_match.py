@@ -7,10 +7,7 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from bugfix_platform.agents.analyst.attempt import _quote_matches, _verify_current_code
+from bugfix_platform.agents.analyst.attempt import _matched_quote, _verify_current_code
 from bugfix_contracts.repair import TaskContext
 
 
@@ -28,34 +25,43 @@ def _entry(candidates: list[dict]) -> dict:
 
 
 def test_verbatim_quote_still_requires_exact_text():
-    assert _quote_matches("def f():", "def f(): pass") is True
-    assert _quote_matches("def g():", "def f(): pass") is False
+    assert _matched_quote("def f():", "def f(): pass") == "def f():"
+    assert _matched_quote("def g():", "def f(): pass") is None
 
 
 def test_grep_line_number_prefix_is_tolerated():
-    assert _quote_matches('5119:  "key": "word",', '  "key": "word",\n') is True
+    assert _matched_quote('5119:  "key": "word",', '  "key": "word",\n') == '  "key": "word",'
 
 
 def test_leading_indent_is_tolerated():
-    cited = '<div class="picture-tips">\n<div>'
+    cited = '<div class="picture-tips">\n  <div>'
     body = "        " + '<div class="picture-tips">\n          <div>'
-    assert _quote_matches(cited, body) is True
+    assert _matched_quote(cited, body) == body
 
 
 def test_line_number_and_indent_together():
     cited = '1673:      <span class="tips-text">'
     body = "        " + '<span class="tips-text">\n'
-    assert _quote_matches(cited, body) is True
+    assert _matched_quote(cited, body) == body.rstrip("\n")
 
 
 def test_empty_quote_never_matches():
-    assert _quote_matches("", "anything") is False
-    assert _quote_matches("   ", "anything") is False
-    assert _quote_matches("x", "") is False
+    assert _matched_quote("", "anything") is None
+    assert _matched_quote("   ", "anything") is None
+    assert _matched_quote("x", "") is None
 
 
 def test_fabricated_multiline_quote_is_rejected():
-    assert _quote_matches("alpha\nbeta", "alpha\ngamma") is False
+    assert _matched_quote("alpha\nbeta", "alpha\ngamma") is None
+
+
+def test_numbered_multiline_quote_preserves_relative_indentation():
+    body = "    if active:\r\n        return allow()\r\n"
+    assert _matched_quote("11: if active:\n12:     return allow()", body) == (
+        "    if active:\n        return allow()"
+    )
+    assert _matched_quote("11:if active:\n12:return allow()", body) is None
+    assert _matched_quote("if active:\n        return allow()", body) is None
 
 
 def test_candidate_with_numbered_snippet_becomes_valid_evidence(tmp_path):
@@ -76,6 +82,7 @@ def test_candidate_with_numbered_snippet_becomes_valid_evidence(tmp_path):
     }])
     verified = _verify_current_code(_ctx(), tmp_path, entry)
     assert verified.evidence[-1].validity == "valid"
+    assert entry["localization"]["candidates"][0]["snippet"] == '    <span class="tips-text">{{ $t(\'warm\') }}</span>'
 
 
 def test_fabricated_candidate_stays_pending(tmp_path):

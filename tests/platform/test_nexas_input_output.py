@@ -297,32 +297,8 @@ def test_validate_rejects_nonexistent_explicit_artifact_dir(nx, tmp_path):
         nx["_validate"](params)
 
 
-def test_find_ticket_feedback_ignores_blank_form(nx, tmp_path):
-    did = "D1"
-    form = tmp_path / "defects" / did / "feedback-form.md"
-    form.parent.mkdir(parents=True)
-    form.write_text(
-        "<!-- BUGFIX_FEEDBACK_FORM -->\n"
-        "<!-- ANSWER:observed -->\n\n<!-- /ANSWER:observed -->\n",
-        encoding="utf-8",
-    )
-    assert nx["_find_ticket_feedback"](tmp_path, did) is None
-
-
-def test_find_ticket_feedback_accepts_filled_form(nx, tmp_path):
-    did = "D1"
-    form = tmp_path / "defects" / did / "feedback-form.md"
-    form.parent.mkdir(parents=True)
-    form.write_text(
-        "<!-- BUGFIX_FEEDBACK_FORM -->\n"
-        "<!-- ANSWER:observed -->\n切换设备后无提示\n<!-- /ANSWER:observed -->\n",
-        encoding="utf-8",
-    )
-    assert nx["_find_ticket_feedback"](tmp_path, did) == form
-
-
 @pytest.mark.parametrize("revision_id", [None, "r1"])
-def test_resume_auto_imports_form_only_without_revision_id(nx, tmp_path, monkeypatch, revision_id):
+def test_resume_delegates_form_selection_to_workflow(nx, tmp_path, monkeypatch, revision_id):
     from bugfix_platform.workflow import resume
 
     form = tmp_path / "defects" / "D1" / "feedback-form.md"
@@ -342,12 +318,19 @@ def test_resume_auto_imports_form_only_without_revision_id(nx, tmp_path, monkeyp
     if revision_id is not None:
         params["revision_id"] = revision_id
     assert nx["_execute"](params).ok
-    assert calls == [(tmp_path, "D1", revision_id, form if revision_id is None else None)]
+    assert calls == [(tmp_path, "D1", revision_id, None)]
 
 
-def test_find_ticket_feedback_requires_marker(nx, tmp_path):
-    did = "D1"
-    form = tmp_path / "defects" / did / "feedback-form.md"
-    form.parent.mkdir(parents=True)
-    form.write_text("<!-- ANSWER:observed -->x<!-- /ANSWER:observed -->", encoding="utf-8")
-    assert nx["_find_ticket_feedback"](tmp_path, did) is None
+@pytest.mark.parametrize("extra", [
+    {"defect_ids": []},
+    {"defect_id": "D1", "defect_ids": ["D2"]},
+    {"defect_ids": ["D1", "D2"], "feedback": {"observed": "wrong scope"}},
+    {"defect_ids": ["D1"], "revision_id": "r1"},
+    {"revision_id": "r1"},
+])
+def test_resume_rejects_ambiguous_selection_without_writing(nx, tmp_path, extra):
+    params = {"action": "resume", "artifact_dir": str(tmp_path), **extra}
+    result = nx["run_workflow"]({"input": json.dumps(params)})
+    assert result["ok"] is False
+    assert "参数校验失败" in result["summary"]
+    assert list(tmp_path.iterdir()) == []

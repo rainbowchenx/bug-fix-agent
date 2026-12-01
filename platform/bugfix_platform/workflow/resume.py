@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-import re
 from typing import Callable, Optional, Sequence
 
 from bugfix_contracts.analysis_report import AnalysisReport
@@ -19,6 +20,14 @@ class ResumeRequestError(ValueError):
 
 
 @dataclass
+class ResumeRound:
+    succeeded: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    review: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class _TicketPlan:
     """单票续跑参数；批量时按票收集，单票时就是一行。"""
 
@@ -26,12 +35,10 @@ class _TicketPlan:
     revision: Optional[InputRevision] = None
     sessionId: Optional[str] = None
     parentAttemptId: Optional[str] = None
-    note: str = ""
 
 
 @dataclass
 class _BatchInputs:
-    base: Path
     apply_fix: bool
     execute: bool
     on_decision: Optional[Callable[[SessionDecision], None]]
@@ -39,7 +46,8 @@ class _BatchInputs:
     repair_skill_path: Optional[str | Path]
     project_integrations: bool
     analyze_mode: Optional[str]
-    failures: list[dict[str, str]] = field(default_factory=list)
+    on_round: Callable[[ResumeRound], None] | None
+    batch: bool
 
 
 def resume_defects(
@@ -53,6 +61,7 @@ def resume_defects(
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
+    on_round: Callable[[ResumeRound], None] | None = None,
 ) -> AnalysisReport | None:
     """批量续跑：只重算有反馈的票，未填的票保留上一轮结果。
 
@@ -60,15 +69,16 @@ def resume_defects(
     用户已填写且绑定最新 attempt 的票。每票都会带上它自己的上一轮结论
     （``previousAttempt``），不是从零重跑。
     """
-    ids = [_require_file_id(x) for x in defect_ids] if defect_ids is not None else None
+    ids = list(dict.fromkeys(_require_file_id(x) for x in defect_ids)) if defect_ids is not None else None
     with store_lock(Path(root)):
         return _resume_locked(
             Path(root), ids,
             _BatchInputs(
-                base=Path(root), apply_fix=apply_fix, execute=execute,
+                apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
+                on_round=on_round, batch=True,
             ),
         )
 
@@ -86,6 +96,7 @@ def resume_defect(
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
+    on_round: Callable[[ResumeRound], None] | None = None,
 ) -> AnalysisReport | None:
     """单票续跑；``revision_id`` / ``feedback_file`` 只对单票有意义。"""
     _require_file_id(defect_id)
@@ -95,10 +106,11 @@ def resume_defect(
         return _resume_locked(
             Path(root), [defect_id],
             _BatchInputs(
-                base=Path(root), apply_fix=apply_fix, execute=execute,
+                apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
+                on_round=on_round, batch=False,
             ),
             revision_id=revision_id,
             feedback_file=feedback_file,
@@ -119,6 +131,7 @@ def _require_file_id(value: str) -> str:
 
 def _import_feedback_file(
     root: Path, source: Path, *, defect_id: str | None = None, attempt_id: str | None = None,
+    archive: bool = True,
 ) -> InputRevision:
     from bugfix_contracts.repair import Feedback
     from bugfix_platform.agents.analyst.feedback import import_feedback
@@ -140,55 +153,36 @@ def _import_feedback_file(
     if attempt_id is not None and not feedback.attemptId:
         feedback = feedback.model_copy(update={"attemptId": attempt_id})
     revision = import_feedback(Path(root), feedback, already_locked=True)
-    if form:
+    if form and archive:
         archive_feedback_form(root, feedback, text)
     return revision
 
 
 def filled_ticket_ids(root: Path | str) -> list[str]:
-    """扫票级表单：只返回用户填过、且绑定当前最新 attempt 的票号。"""
-    from bugfix_platform.agents.analyst.analysis_store import _form_has_user_text, read_form_text
-    from bugfix_platform.agents.analyst.feedback_document import _meta
-    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+    """Select filled forms for validation, including stale forms that need an error."""
+    from bugfix_platform.agents.analyst.analysis_store import _form_has_user_text
 
-    base = Path(root)
-    hits: list[str] = []
-    for form in sorted((base / "defects").glob("*/feedback-form.md")):
-        if not _form_has_user_text(form):
-            continue
+    ids: list[str] = []
+    for form in sorted((Path(root) / "defects").glob("*/feedback-form.md")):
         try:
-            meta = _meta(read_form_text(form))
+            pending = _form_has_user_text(form)
         except OSError:
-            continue
-        defect_id = (meta.get("defectId") or "").strip()
-        form_attempt = (meta.get("attemptId") or "").strip()
-        if not defect_id or defect_id != form.parent.name:
-            continue
-        try:
-            latest = load_latest_attempt(base, defect_id)
-        except (OSError, ValueError):
-            continue
-        if latest is None or latest.attemptId != form_attempt:
-            # 已消费的旧表单：绑定的是上一轮，重跑前会被新一轮表单替换。
-            continue
-        hits.append(defect_id)
-    return hits
+            pending = True  # Let the per-ticket planner report the read failure.
+        if pending:
+            ids.append(form.parent.name)
+    return ids
 
 
 def _import_ticket_form(base: Path, defect_id: str, parent_id: str | None) -> InputRevision | None:
-    """把票级表单导入成本轮 revision；没填或已过期时返回 None。"""
+    """Import a filled ticket form. A blank or absent form has no revision."""
     from bugfix_platform.agents.analyst.analysis_store import _form_has_user_text
 
     form = base / "defects" / defect_id / "feedback-form.md"
-    if not form.is_file() or not _form_has_user_text(form):
+    if not _form_has_user_text(form):
         return None
-    try:
-        return _import_feedback_file(base, form, defect_id=defect_id, attempt_id=parent_id)
-    except (ResumeRequestError, ValueError) as err:
-        # 表单绑定的 attempt 已经落后（用户重新跑过一轮）时退回已导入的 revision，
-        # 不能让一张过期表把整批续跑卡死。
-        print(f"[resume] {defect_id} 表单未能导入：{err}", file=__import__("sys").stderr)
-        return None
+    if parent_id is None:
+        raise ResumeRequestError("no initial Agent3 attempt to attach feedback")
+    return _import_feedback_file(base, form, defect_id=defect_id, attempt_id=parent_id, archive=False)
 
 
 def _resume_locked(
@@ -202,14 +196,14 @@ def _resume_locked(
     """批量续跑主体；``defect_ids`` 为 None 时扫描已填表单。"""
     from bugfix_contracts.code_knowledge import validate_code_knowledge
     from bugfix_contracts.defect_batch import load_defect_batch
+    from bugfix_platform.agents.analyst.analysis_store import _form_has_user_text, read_form_text
+    from bugfix_platform.agents.analyst.feedback_document import _meta, stale_form_message
+    from bugfix_platform.agents.analyst.report import resume_failure_reason
     from bugfix_platform.agents.analyst.report_store import (
         load_or_rebuild_analysis_report, merge_analysis_report, publish_analysis_report,
     )
     from bugfix_platform.agents.analyst.run import run_analyst
-    from bugfix_platform.agents.analyst.feedback import load_latest_feedback
-    from bugfix_platform.agents.analyst.sessions import (
-        choose_session, load_latest_attempt, load_revision, resume_from_store, write_session_decision,
-    )
+    from bugfix_platform.agents.analyst.sessions import resume_from_store
 
     batch_path = base / "defect-batch.json"
     knowledge_path = base / "code-knowledge.json"
@@ -219,8 +213,8 @@ def _resume_locked(
         raise ResumeRequestError(
             "没有可续跑的票：请在 defects/<票号>/feedback-form.md 的 ANSWER 标记之间填写后重试"
         )
-    if batch is not None:
-        known = {t.defectId for t in batch.tickets}
+    known = {t.defectId for t in batch.tickets} if batch is not None else None
+    if known is not None and defect_ids is not None:
         unknown = [x for x in requested if x not in known]
         if unknown:
             raise ResumeRequestError(f"unknown defect: {', '.join(unknown)}")
@@ -245,36 +239,73 @@ def _resume_locked(
     assert knowledge is not None and batch is not None
     work_dir = previous.workDir if previous is not None else knowledge.workDir
 
+    requested_set = set(requested)
+    round_result = ResumeRound(skipped=[t.defectId for t in batch.tickets if t.defectId not in requested_set])
     plans: list[_TicketPlan] = []
     for defect_id in requested:
-        plans.append(
-            _plan_ticket(
+        try:
+            _require_file_id(defect_id)
+            if known is not None and defect_id not in known:
+                raise ResumeRequestError(f"unknown defect: {defect_id}")
+            plan = _plan_ticket(
                 base, defect_id, sink=options,
-                revision_id=revision_id if len(requested) == 1 else None,
-                feedback_file=feedback_file if len(requested) == 1 else None,
+                revision_id=revision_id, feedback_file=feedback_file,
+                require_form=defect_ids is None,
             )
+        except (OSError, ValueError) as err:
+            if not options.batch:
+                raise ResumeRequestError(f"{defect_id}: {err}") from err
+            round_result.failed[defect_id] = str(err)
+        else:
+            plans.append(plan)
+    merged = previous
+    if plans:
+        report = run_analyst(
+            work_dir=work_dir,
+            defect_batch=batch,
+            code_knowledge=knowledge,
+            apply_fix=options.apply_fix,
+            ticket_ids=[p.defectId for p in plans],
+            revisions={p.defectId: p.revision for p in plans if p.revision is not None},
+            session_ids={p.defectId: p.sessionId for p in plans if p.sessionId},
+            parent_attempt_ids={p.defectId: p.parentAttemptId for p in plans if p.parentAttemptId},
+            artifact_dir=base,
+            already_locked=True,
+            agent3_mcp_tools=options.agent3_mcp_tools,
+            repair_skill_path=options.repair_skill_path,
+            project_integrations=options.project_integrations,
+            analyze_mode=options.analyze_mode,
+            preserve_filled_form=revision_id is not None,
         )
-    if not plans:
-        raise ResumeRequestError("没有可续跑的票")
-    report = run_analyst(
-        work_dir=work_dir,
-        defect_batch=batch,
-        code_knowledge=knowledge,
-        apply_fix=options.apply_fix,
-        ticket_ids=[p.defectId for p in plans],
-        revisions={p.defectId: p.revision for p in plans if p.revision is not None},
-        session_ids={p.defectId: p.sessionId for p in plans if p.sessionId},
-        parent_attempt_ids={p.defectId: p.parentAttemptId for p in plans if p.parentAttemptId},
-        artifact_dir=base,
-        already_locked=True,
-        agent3_mcp_tools=options.agent3_mcp_tools,
-        repair_skill_path=options.repair_skill_path,
-        project_integrations=options.project_integrations,
-        analyze_mode=options.analyze_mode,
-    )
-    _write_round(base, report)
-    merged = _merge_with_rollback(report, previous, base, options.failures)
-    publish_analysis_report(base, merged, already_locked=True)
+        _write_round(base, report)
+        prior_ids = {ticket.defectId for ticket in previous.tickets} if previous else set()
+        parents = {plan.defectId for plan in plans if plan.parentAttemptId}
+        committed = []
+        for item in report.tickets:
+            failure = resume_failure_reason(
+                item.outcome, item.deliveryError, item.blockers.detail if item.blockers else None,
+            )
+            if failure is not None:
+                round_result.failed[item.defectId] = failure
+                if item.defectId in parents and item.defectId in prior_ids:
+                    continue
+            else:
+                round_result.succeeded.append(item.defectId)
+                if revision_id is not None and item.attemptId:
+                    form = base / "defects" / item.defectId / "feedback-form.md"
+                    if _form_has_user_text(form):
+                        bound = _meta(read_form_text(form)).get("attemptId")
+                        if bound != item.attemptId:
+                            reason = stale_form_message(item.defectId, bound or "?", item.attemptId)
+                            round_result.review[item.defectId] = reason
+                            print(f"[resume] {item.defectId}: {reason}", file=sys.stderr)
+            committed.append(item)
+        merged = merge_analysis_report(report.model_copy(update={"tickets": committed}), previous)
+        publish_analysis_report(base, merged, already_locked=True)
+    if round_result.failed:
+        _write_failures(base, round_result, previous)
+    if options.on_round is not None:
+        options.on_round(round_result)
     return merged
 
 
@@ -285,6 +316,7 @@ def _plan_ticket(
     sink: _BatchInputs,
     revision_id: str | None,
     feedback_file: Path | None,
+    require_form: bool,
 ) -> _TicketPlan:
     """收集单票的 revision / 会话 / 父尝试；父尝试让模型接着上一轮往下走。"""
     from bugfix_platform.agents.analyst.feedback import load_latest_feedback
@@ -300,10 +332,13 @@ def _plan_ticket(
         if parent_id is None:
             raise ResumeRequestError(f"no initial Agent3 attempt to attach feedback for {defect_id}")
         revision = _import_feedback_file(base, feedback_file, defect_id=defect_id, attempt_id=parent_id)
+    elif revision_id is not None:
+        revision = load_revision(base, defect_id)
     else:
-        # 批量续跑的输入就是票级表单；不导入它，填了等于没填。
         revision = _import_ticket_form(base, defect_id, parent_id)
         if revision is None:
+            if require_form:
+                raise ResumeRequestError("feedback form is empty or missing")
             revision = load_revision(base, defect_id)
     current_id = revision.revisionId if revision is not None else None
     if revision_id is not None and revision_id != current_id:
@@ -325,49 +360,25 @@ def _plan_ticket(
     )
 
 
-def _merge_with_rollback(
-    report: AnalysisReport,
-    previous: AnalysisReport | None,
+def _write_failures(
     base: Path,
-    failures: list[dict[str, str]],
-) -> AnalysisReport:
-    """重跑变差的票回滚到上一轮结论，避免续跑把可用的结果改坏。"""
-    from bugfix_platform.agents.analyst.report_store import merge_analysis_report
-
-    merged = merge_analysis_report(report, previous)
-    if previous is None:
-        return merged
-    old = {t.defectId: t for t in previous.tickets}
-    tickets = []
-    for item in merged.tickets:
-        prior = old.get(item.defectId)
-        if (
-            prior is not None
-            and item.outcome == "other_blocked"
-            and prior.outcome != "other_blocked"
-        ):
-            reason = str((item.blockers.detail if item.blockers else "") or "retry failed")
-            failures.append({"defectId": item.defectId, "reason": reason, "kept": prior.outcome})
-            print(
-                f"[resume] {item.defectId} 重跑失败（{reason[:120]}），保留上一轮 {prior.outcome}",
-                file=__import__("sys").stderr,
-            )
-            tickets.append(prior)
-            continue
-        tickets.append(item)
-    if failures:
-        round_dir = Path(base) / "rounds"
-        round_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        (round_dir / f"resume-failures-{stamp}.json").write_text(
-            json.dumps(failures, ensure_ascii=False, indent=2), encoding="utf-8",
-        )
-    if len(tickets) == len(merged.tickets) and not failures:
-        return merged
-    payload = merged.model_dump()
-    payload["tickets"] = [t.model_dump() for t in tickets]
-    from bugfix_contracts.analysis_report import validate_analysis_report
-    return validate_analysis_report(payload)
+    result: ResumeRound,
+    previous: AnalysisReport | None,
+) -> None:
+    old = {t.defectId: t.outcome for t in previous.tickets} if previous else {}
+    failures = []
+    for defect_id, reason in result.failed.items():
+        failure = {"defectId": defect_id, "reason": reason}
+        if defect_id in old:
+            failure["kept"] = old[defect_id]
+        failures.append(failure)
+        print(f"[resume] {defect_id}: {reason}", file=sys.stderr)
+    round_dir = base / "rounds"
+    round_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    (round_dir / f"resume-failures-{stamp}.json").write_text(
+        json.dumps(failures, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
 
 
 def _write_round(base: Path, report: AnalysisReport) -> None:

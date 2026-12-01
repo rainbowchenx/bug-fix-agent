@@ -7,6 +7,10 @@
 from __future__ import annotations
 
 import json
+import re
+import runpy
+import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -140,7 +144,7 @@ def test_scan_returns_only_filled_forms(tmp_path):
     assert filled_ticket_ids(root) == ["D1", "D3"]
 
 
-def test_scan_skips_form_bound_to_older_attempt(tmp_path):
+def test_scan_selects_stale_filled_form_for_validation(tmp_path):
     """已消费的表单绑定上一轮，不能再被扫成待续跑。"""
     root = tmp_path / "run"
     attempts = _seed(root, tmp_path / "repo", ["D1"], filled={"D1"})
@@ -149,7 +153,7 @@ def test_scan_skips_form_bound_to_older_attempt(tmp_path):
     (root / "defects" / "D1" / "latest.json").write_text(
         json.dumps({"attemptId": "newer", "path": str(newer / "attempt.json")}), encoding="utf-8",
     )
-    assert filled_ticket_ids(root) == []
+    assert filled_ticket_ids(root) == ["D1"]
     assert attempts["D1"] != "newer"
 
 
@@ -274,8 +278,7 @@ def test_filled_form_is_imported_into_the_round(tmp_path, monkeypatch):
     assert (root / "defects" / "D1" / "feedback-latest.json").is_file()
 
 
-def test_expired_form_falls_back_to_previous_revision(tmp_path, monkeypatch):
-    """显式点名时表单过期只打警告，不能把整批续跑卡死。"""
+def test_expired_form_does_not_run_with_previous_revision(tmp_path, monkeypatch):
     root = tmp_path / "run"
     _seed(root, tmp_path / "repo", ["D1"], filled={"D1"})
     form = root / "defects" / "D1" / "feedback-form.md"
@@ -283,15 +286,12 @@ def test_expired_form_falls_back_to_previous_revision(tmp_path, monkeypatch):
         form.read_text(encoding="utf-8").replace("attemptId: ", "attemptId: dead", 1),
         encoding="utf-8",
     )
-    seen: dict[str, object] = {}
-
-    def fake_analyst(**kwargs):
-        seen.update(kwargs)
-        return _report([_ticket("D1")], tmp_path / "repo")
-
-    monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", fake_analyst)
-    resume_defects(root, ["D1"], execute=True)
-    assert "D1" not in (seen["revisions"] or {})
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", lambda **k: pytest.fail("must not run"))
+    rounds = []
+    resume_defects(root, ["D1"], execute=True, on_round=rounds.append)
+    assert "D1" in rounds[0].failed
+    assert not (form.parent / "feedback-latest.json").exists()
+    assert "attemptId: dead" in form.read_text(encoding="utf-8")
 
 
 def test_form_round_trip_does_not_double_carriage_returns(tmp_path):
@@ -316,3 +316,265 @@ def test_form_is_replaced_once_attempt_advances(tmp_path):
     archived = list((tmp_path / "defects" / "D1" / "feedback" / "forms-archive").glob("consumed-*.md"))
     assert len(archived) == 1
     assert "用户补充说明" in archived[0].read_text(encoding="utf-8")
+
+
+def test_invalid_form_does_not_prevent_other_tickets_from_running(tmp_path, monkeypatch):
+    root = tmp_path / "run"
+    work = tmp_path / "repo"
+    _seed(root, work, ["D1", "D2"], filled={"D1", "D2"})
+    form = root / "defects" / "D1" / "feedback-form.md"
+    invalid = form.read_text(encoding="utf-8").replace("0" * 64, "1" * 64)
+    form.write_text(invalid, encoding="utf-8")
+
+    def analyze(**kwargs):
+        assert kwargs["ticket_ids"] == ["D2"]
+        assert kwargs["revisions"]["D2"].observed == "用户补充说明"
+        return _report([_ticket("D2")], work)
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", analyze)
+    rounds = []
+    resume_defects(root, execute=True, on_round=rounds.append)
+    assert "stale form" in rounds[0].failed["D1"]
+    assert rounds[0].succeeded == ["D2"]
+    assert form.read_text(encoding="utf-8") == invalid
+    assert not (form.parent / "feedback-latest.json").exists()
+
+
+def _nexas_run():
+    return runpy.run_path(str(Path(__file__).resolve().parents[2] / "packaging/platform/graph.py"))["run_workflow"]
+
+
+def test_nexas_single_resume_keeps_explicit_revision_and_reads_gb18030_form(tmp_path, monkeypatch):
+    from bugfix_contracts.repair import Feedback
+    from bugfix_platform.agents.analyst.feedback import import_feedback
+
+    root = tmp_path / "run"
+    work = tmp_path / "repo"
+    parents = _seed(root, work, ["D1"], filled={"D1"})
+    prior = import_feedback(root, Feedback(
+        feedbackId="saved", defectId="D1", attemptId=parents["D1"], observed="selected feedback",
+    ))
+    folder = root / "defects" / "D1"
+    form = folder / "feedback-form.md"
+    form.write_bytes(form.read_text(encoding="utf-8").encode("gb18030"))
+    pointer = folder / "feedback-latest.json"
+    original_pointer, original_form = pointer.read_bytes(), form.read_bytes()
+    used = []
+
+    def analyze(**kwargs):
+        used.append(kwargs["revisions"]["D1"].observed)
+        return _report([_ticket("D1")], work)
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", analyze)
+    run = _nexas_run()
+    params = {"action": "resume", "artifact_dir": str(root), "defect_id": "D1"}
+    assert run({"input": json.dumps({**params, "revision_id": prior.revisionId})})["ok"]
+    assert used == ["selected feedback"]
+    assert pointer.read_bytes() == original_pointer
+    assert form.read_bytes() == original_form
+    assert run({"input": json.dumps(params)})["ok"]
+    assert used == ["selected feedback", "用户补充说明"]
+
+
+def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, monkeypatch):
+    from bugfix_contracts.repair import Feedback
+    from bugfix_platform.agents.analyst.feedback import import_feedback
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+    from bugfix_platform.sdk.analyze import heuristic_analyze
+
+    root = tmp_path / "run"
+    parents = _seed(root, tmp_path / "repo", ["D1"], filled={"D1"})
+    prior = import_feedback(root, Feedback(
+        feedbackId="saved", defectId="D1", attemptId=parents["D1"], observed="selected feedback",
+    ))
+    folder = root / "defects" / "D1"
+    form = folder / "feedback-form.md"
+    content = form.read_text(encoding="utf-8").replace("\n", "\r\n").encode("gb18030")
+    form.write_bytes(content)
+    pointer = (folder / "feedback-latest.json").read_bytes()
+    calls = []
+
+    def analyze(req):
+        calls.append(req.ticket.observed)
+        return heuristic_analyze(req)
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
+    run = _nexas_run()
+    params = {"action": "resume", "artifact_dir": str(root), "analyze_mode": "heuristic", "trace_mode": "off"}
+    first = run({"input": json.dumps({**params, "defect_id": "D1", "revision_id": prior.revisionId})})
+    attempt = load_latest_attempt(root, "D1").attemptId
+    assert first["ok"] and "表单待人工复核" in first["result"]
+    assert attempt != parents["D1"]
+    assert form.read_bytes() == content
+    assert filled_ticket_ids(root) == ["D1"]
+    assert (folder / "feedback-latest.json").read_bytes() == pointer
+
+    second = run({"input": json.dumps(params)})
+    assert not second["ok"] and "请人工复核" in second["result"]
+    assert calls == ["selected feedback"]
+    assert form.read_bytes() == content
+    assert load_latest_attempt(root, "D1").attemptId == attempt
+
+    template = (folder / "attempts" / attempt / "feedback-form.md").read_text(encoding="utf-8")
+    form.write_text(template.replace(
+        "<!-- ANSWER:observed -->\n", "<!-- ANSWER:observed -->\nreviewed feedback\n",
+    ), encoding="utf-8")
+    assert run({"input": json.dumps(params)})["ok"]
+    assert calls == ["selected feedback", "reviewed feedback"]
+    assert filled_ticket_ids(root) == []
+
+
+@pytest.mark.parametrize("failure_mode", ["analysis", "verification", "commit"])
+def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode):
+    from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+    from bugfix_platform.agents.analyst.feedback_document import _meta
+    from bugfix_platform.agents.analyst.report_store import load_or_rebuild_analysis_report
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+    from bugfix_platform.sdk.analyze import AnalyzeResult, heuristic_analyze
+    from bugfix_platform.sdk.fix import FixResult
+    from tests.platform.test_batch_worktree import git, init_repo
+    from tests.platform.test_repair_entry import _declare_commands
+
+    repo = tmp_path / "repo"
+    target = "src/preview.js"
+    init_repo(repo, target, "export const preview = 'BASE';\n")
+    apply_fix = failure_mode != "analysis"
+    root = tmp_path / "run"
+    ids = ["D1", "D2", "D3"]
+    batch = tmp_path / "batch.json"
+    batch.write_text(_batch(repo, ids).model_dump_json(), encoding="utf-8")
+    run = _nexas_run()
+    assert run({"input": json.dumps({
+        "action": "run", "work_dir": str(repo), "artifact_dir": str(root), "defect_batch": str(batch),
+        "cartography_profile": "electron_node", "cartography_mode": "heuristic", "analyze_mode": "heuristic",
+        "trace_mode": "off",
+    })})["ok"]
+
+    def form(ticket):
+        return root / "defects" / ticket / "feedback-form.md"
+
+    def assert_consistent():
+        report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
+        assert report["summary"]["byOutcome"] == Counter(t["outcome"] for t in report["tickets"])
+        for ticket in report["tickets"]:
+            defect_id, attempt_id = ticket["defectId"], ticket["attemptId"]
+            assert load_latest_attempt(root, defect_id).attemptId == attempt_id
+            assert _meta(form(defect_id).read_text(encoding="utf-8"))["attemptId"] == attempt_id
+        rebuilt = load_or_rebuild_analysis_report(root)
+        ids_by_ticket = {t["defectId"]: t["attemptId"] for t in report["tickets"]}
+        assert {t.defectId: t.attemptId for t in rebuilt.tickets} == ids_by_ticket
+        return ids_by_ticket
+
+    before = assert_consistent()
+    for defect_id in ("D1", "D2"):
+        source = form(defect_id).read_text(encoding="utf-8")
+        text, count = re.subn(
+            r"(<!-- ANSWER:observed -->).*?(<!-- /ANSWER:observed -->)",
+            lambda m: m[1] + f"\n新反馈 {defect_id}\n" + m[2], source, flags=re.S,
+        )
+        assert count == 1
+        form(defect_id).write_text(text, encoding="utf-8")
+    retry_form, unfilled_form = form("D2").read_bytes(), form("D3").read_bytes()
+    calls = []
+
+    def analyze(req):
+        defect_id = req.ticket.defectId
+        calls.append(defect_id)
+        assert req.ticket.observed == f"新反馈 {defect_id}"
+        assert req.previous_attempt["attemptId"] == before[defect_id]
+        if not apply_fix and calls == ["D1", "D2"]:
+            raise RuntimeError("temporary analysis error")
+        if not apply_fix:
+            return heuristic_analyze(req)
+        current = (Path(req.work_dir) / target).read_text(encoding="utf-8").strip()
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed,
+            "outcome": "plan_only",
+            "rootCause": {"summary": "preview returns stale state"},
+            "proposedFix": {"summary": "restore preview state", "targetFiles": [target]},
+            "localization": {"candidates": [{"path": target, "why": "stale state", "snippet": current}]},
+        })
+
+    check = (sys.executable, "-c", "import sys; print('verification failed'); sys.exit(1)")
+
+    def fix(req):
+        source = Path(req.worktree_path) / target
+        current = source.read_text(encoding="utf-8")
+        ticket = req.ticket.defectId
+        if ticket == "D1":
+            assert "'BASE'" in current
+            updated = current.replace("'BASE'", "'FIRST'")
+        else:
+            assert "'FIRST'" in current
+            updated = current.replace("'FIRST'", "'SECOND'")
+        source.write_text(updated, encoding="utf-8")
+        if failure_mode == "verification" and calls == ["D1", "D2"]:
+            assert req.execute_skill_command(check).result == "failed"
+        return FixResult(ok=True, source="sdk", payload={
+            "commitMessage": f"fix: apply {ticket}",
+            "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "preview now returns the intended state",
+        })
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_fix_runner", lambda: fix)
+    params = {"action": "resume", "artifact_dir": str(root), "analyze_mode": "heuristic", "trace_mode": "off"}
+    if apply_fix:
+        monkeypatch.setattr("bugfix_platform.sdk.credentials.has_credentials", lambda: True)
+        monkeypatch.setattr("bugfix_platform.agents.analyst.run.has_credentials", lambda: True)
+        params.update(apply_fix=True, analyze_mode="sdk", repair_skill=str(_declare_commands(tmp_path, check)))
+    if failure_mode == "commit":
+        commit = BatchWorktree.commit
+
+        def commit_with_failure(batch, bases, patch, message):
+            if message == "fix: apply D2" and calls == ["D1", "D2"]:
+                raise RuntimeError("temporary commit failure")
+            return commit(batch, bases, patch, message)
+
+        monkeypatch.setattr(BatchWorktree, "commit", commit_with_failure)
+    state = {"input": json.dumps(params)}
+    first = run(state)
+    assert first["ok"] and "部分成功" in first["summary"]
+    assert "本轮成功：D1" in first["result"] and "本轮未选中：D3" in first["result"]
+    reason = {
+        "analysis": "RuntimeError: temporary analysis error",
+        "verification": "Verification of the final candidate failed or was blocked",
+        "commit": "temporary commit failure",
+    }[failure_mode]
+    assert f"D2: {reason}" in first["result"]
+    assert calls == ["D1", "D2"]
+    after_first = assert_consistent()
+    assert after_first["D1"] != before["D1"]
+    assert after_first["D2"] == before["D2"] and after_first["D3"] == before["D3"]
+    assert form("D2").read_bytes() == retry_form
+    assert form("D3").read_bytes() == unfilled_form
+    assert filled_ticket_ids(root) == ["D2"]
+    failure, = (root / "rounds").glob("resume-failures-*.json")
+    assert json.loads(failure.read_text(encoding="utf-8"))[0]["defectId"] == "D2"
+    failed_attempt, = (p for p in (root / "defects" / "D2" / "attempts").iterdir() if p.name != before["D2"])
+    failed = load_analysis_snapshot(root, "D2", failed_attempt.name).ticketReport
+    if apply_fix:
+        assert failed.outcome == "plan_only" and failed.deliveryError == reason
+        assert failed.diagnosticPatch and not failed.repairShas
+        first_report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
+        worktree = Path(first_report["batchWorktree"])
+        assert "'FIRST'" in (worktree / target).read_text(encoding="utf-8")
+        first_sha = git(worktree, "rev-parse", "HEAD")
+    else:
+        assert failed.outcome == "other_blocked"
+
+    second = run(state)
+    assert second["ok"] and "本轮成功：D2" in second["result"]
+    assert calls == ["D1", "D2", "D2"]
+    after_second = assert_consistent()
+    assert after_second["D2"] != after_first["D2"]
+    assert after_second["D1"] == after_first["D1"] and after_second["D3"] == before["D3"]
+    assert filled_ticket_ids(root) == []
+    if apply_fix:
+        assert git(worktree, "rev-parse", "HEAD^") == first_sha
+        assert "'SECOND'" in (worktree / target).read_text(encoding="utf-8")
+        assert "'BASE'" in (repo / target).read_text(encoding="utf-8")
+    for defect_id in ("D1", "D2"):
+        archived, = (form(defect_id).parent / "feedback" / "forms-archive").glob("consumed-*.md")
+        assert f"新反馈 {defect_id}" in archived.read_text(encoding="utf-8")

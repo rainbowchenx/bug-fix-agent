@@ -43,6 +43,7 @@ def run_analyst(
     session_ids: Optional[Mapping[str, str]] = None,
     parent_attempt_ids: Optional[Mapping[str, str]] = None,
     already_locked: bool = False,
+    preserve_filled_form: bool = False,
 ) -> AnalysisReport:
     """Agent-3 公开入口：产出 ``analysis-report``（默认只出报告、不改码）。
 
@@ -141,6 +142,7 @@ def run_analyst(
             analyze_sources=analyze_sources, skill_reads=skill_reads,
             batch=batch,
             source_dir=work_dir,
+            preserve_filled_form=preserve_filled_form,
         )
 
         for t in defect_batch.tickets:
@@ -153,6 +155,7 @@ def run_analyst(
             except Exception as err:  # noqa: BLE001
                 failed = _exception_entry(_ticket_with_revision(t, rev_map.get(t.defectId)), err)
                 bases = batch.heads() if batch else None
+                parent_id = parent_map.get(t.defectId)
                 failed["baselineShas"] = bases
                 tickets.append(
                     _persist_ticket_entry(
@@ -162,8 +165,12 @@ def run_analyst(
                             failed,
                             revision=rev_map.get(t.defectId),
                             session_id=sess_map.get(t.defectId),
+                            parent_attempt_id=parent_id,
                         ).model_copy(update={"baselineShas": bases}),
                         already_locked=locked,
+                        revision=rev_map.get(t.defectId),
+                        keep_parent_on_failure=parent_id is not None,
+                        preserve_filled_form=preserve_filled_form,
                     )
                 )
 

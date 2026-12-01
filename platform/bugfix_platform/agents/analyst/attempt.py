@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import dedent
 from typing import Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
@@ -16,7 +17,7 @@ from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.evidence import validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
 from bugfix_platform.agents.analyst.loop import run_ticket
-from bugfix_platform.agents.analyst.report import render_report
+from bugfix_platform.agents.analyst.report import render_report, resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.agents.analyst.workspace import (
@@ -75,6 +76,7 @@ class TicketAttemptInputs:
     skill_reads: set[str]
     batch: BatchWorktree | None = None
     source_dir: str | None = None
+    preserve_filled_form: bool = False
 
 
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
@@ -83,14 +85,19 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     if not is_match_pool(ticket.pool):
         entry = _sideline_entry(ticket)
         bases = inputs.batch.heads() if inputs.batch else None
+        parent_id = inputs.parents.get(ticket.defectId)
         entry["baselineShas"] = bases
         return _persist_ticket_entry(
             inputs.out_dir,
             entry,
             _attempt_from_entry(
-                entry, revision=revision, session_id=inputs.sessions.get(ticket.defectId)
+                entry, revision=revision, session_id=inputs.sessions.get(ticket.defectId),
+                parent_attempt_id=parent_id,
             ).model_copy(update={"baselineShas": bases}),
             already_locked=inputs.locked,
+            revision=revision,
+            keep_parent_on_failure=parent_id is not None,
+            preserve_filled_form=inputs.preserve_filled_form,
         )
     batch = inputs.batch
     try:
@@ -160,7 +167,10 @@ def _run_matched_ticket(
                 ticket.defectId,
                 parent_attempt,
                 current_snapshot=snapshot,
-                feedback=load_latest_feedback(Path(out_dir), ticket.defectId),
+                feedback=load_latest_feedback(
+                    Path(out_dir), ticket.defectId,
+                    revision_id=revision.revisionId if revision is not None else None,
+                ),
                 worktree=work_dir,
             )
             if revision is not None:
@@ -506,6 +516,8 @@ def _run_matched_ticket(
         resolutions=resolutions,
         previous_ledger=(previous_payload or {}).get("questionLedger") or (previous_payload or {}).get("openQuestions"),
         round_ledger=round_ledger,
+        keep_parent_on_failure=parent_explicit,
+        preserve_filled_form=inputs.preserve_filled_form,
     )
 
 _SIDELINE_OUTCOME = {
@@ -623,10 +635,13 @@ def _verify_current_code(
             )
         )
         mechanical = bool(symbol and symbol in body) or any(tok in body for tok in tokens)
-        cited = str(cand.get("snippet") or cand.get("excerpt") or "").strip()
+        cited = str(cand.get("snippet") or cand.get("excerpt") or "")
         extracted = str(cand.get("snippetSource") or "").strip().lower() == "extracted"
         why = str(cand.get("why") or "").strip()
-        confirmed = bool(cited and not extracted and _quote_matches(cited, body))
+        matched = None if extracted else _matched_quote(cited, body)
+        confirmed = matched is not None
+        if confirmed:
+            cand["snippet"] = matched
         causal = confirmed or bool(why and len(why) >= 16 and why in body)
         extra.append(
             Evidence(
@@ -634,7 +649,7 @@ def _verify_current_code(
                 category="code_observation",
                 source="codegraph" if cand.get("snippetSource") == "verified_codegraph" and confirmed else "read",
                 summary=(
-                    f"mechanism fragment in {path.as_posix()}: {cited[:80] or why[:80]}"
+                    f"mechanism fragment in {path.as_posix()}: {(matched or why)[:80]}"
                     if causal
                     else (
                         f"locator {symbol or ' '.join(tokens[:3])} in {cand['path']}"
@@ -651,35 +666,35 @@ def _verify_current_code(
     return context.model_copy(update={"evidence": extra, "claims": (entry.get("rootCause") or {}).get("claims", [])})
 
 
-_GREP_LINE_PREFIX = re.compile(r"^[ \t]*\d+:[ \t]?", re.M)
+_GREP_LINE_PREFIX = re.compile(r"^[ \t]*\d+:")
 
 
-def _quote_matches(cited: str, body: str) -> bool:
-    """引文核对：由严到宽，但不放宽「引文必须真的在文件里」。
-
-    模型常直接抄工具输出：grep 带 ``5119:`` 行号前缀，多行区块还带行首缩进。
-    逐字比对会把这些真实引用判成待复核，导致整票 ``missing evidenceRefs``。
-    """
-    if not cited or not body:
-        return False
-    if cited in body:
-        return True
-    bodies = (body, _dedent(body))
-    variants = [_strip_line_prefix(cited), _dedent(cited), _dedent(_strip_line_prefix(cited))]
-    return any(v and v in b for v in variants for b in bodies)
-
-
-def _strip_line_prefix(text: str) -> str:
-    return _GREP_LINE_PREFIX.sub("", text)
-
-
-def _dedent(text: str) -> str:
-    lines = [line.strip() for line in text.replace("\r\n", "\n").split("\n")]
-    while lines and not lines[0]:
-        lines.pop(0)
-    while lines and not lines[-1]:
-        lines.pop()
-    return "\n".join(lines)
+def _matched_quote(cited: str, body: str) -> str | None:
+    """Return the live source fragment while preserving relative indentation."""
+    lines = cited.replace("\r\n", "\n").strip("\n").split("\n")
+    if not any(line.strip() for line in lines):
+        return None
+    source_lines = body.splitlines()
+    variants = [lines]
+    if all(not line.strip() or _GREP_LINE_PREFIX.match(line) for line in lines):
+        variants.append([_GREP_LINE_PREFIX.sub("", line, count=1) for line in lines])
+    for variant in variants:
+        quote = dedent("\n".join(variant)).strip("\n")
+        if not quote.strip():
+            continue
+        if len(variant) == 1:
+            for line in source_lines:
+                if quote in line:
+                    return line if line.lstrip(" \t") == quote else quote
+            continue
+        first = variant[0].lstrip(" \t")
+        for index in range(len(source_lines) - len(variant) + 1):
+            if source_lines[index].lstrip(" \t") != first:
+                continue
+            fragment = "\n".join(source_lines[index:index + len(variant)])
+            if dedent(fragment).strip("\n") == quote:
+                return fragment
+    return None
 
 
 def _resolve_candidate_file(work_dir: Path, cand: dict[str, Any]) -> Path:
@@ -1240,6 +1255,8 @@ def _persist_ticket_entry(
     resolutions: Optional[list] = None,
     previous_ledger: Optional[list] = None,
     round_ledger: Optional[list] = None,
+    keep_parent_on_failure: bool = False,
+    preserve_filled_form: bool = False,
 ) -> dict[str, Any]:
     decision=attempt.editDecision
     entry = {**entry, "attemptId": attempt.attemptId,
@@ -1264,11 +1281,16 @@ def _persist_ticket_entry(
             previous_ledger=previous_ledger,
             round_ledger=round_ledger,
         )
+        failure = resume_failure_reason(
+            coerced["outcome"], coerced.get("deliveryError"), (coerced.get("blockers") or {}).get("detail"),
+        )
         save_analysis_snapshot(
             Path(out_dir),
             attempt,
             snapshot,
             already_locked=already_locked,
+            promote=not (keep_parent_on_failure and failure is not None),
+            preserve_filled_form=preserve_filled_form,
         )
         return coerced
     except (AttemptStoreBusy, OSError, SnapshotConflict) as err:

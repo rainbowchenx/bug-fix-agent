@@ -8,6 +8,14 @@ from typing import Any
 from bugfix_contracts.analysis_report import AnalysisReport
 
 
+def resume_failure_reason(outcome: str, delivery_error: str | None, blocker_detail: str | None) -> str | None:
+    if delivery_error:
+        return delivery_error
+    if outcome == "other_blocked":
+        return blocker_detail or "retry failed"
+    return None
+
+
 def render_analysis_markdown(report: AnalysisReport) -> str:
     return render_report({"batchId": report.productLine, **report.model_dump()})
 

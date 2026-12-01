@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from shutil import copyfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -90,14 +91,14 @@ def _should_reset_form(latest_form: Path, attempt_id: str) -> bool:
     return found is None or found.group(1) != attempt_id
 
 
-def _archive_consumed_form(base: Path, defect_id: str, latest_form: Path) -> None:
+def _archive_consumed_form(base: Path, defect_id: str, latest_form: Path) -> Path:
     """保留用户填过的内容，用户可在 forms-archive 里回查。"""
     dest = base / "defects" / defect_id / "feedback" / "forms-archive"
     dest.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     temporary = dest / f"consumed-{stamp}.md.tmp"
     write_form_text(temporary, read_form_text(latest_form))
-    temporary.replace(dest / f"consumed-{stamp}.md")
+    return temporary.replace(dest / f"consumed-{stamp}.md")
 
 
 def _complete_commit(
@@ -109,6 +110,8 @@ def _complete_commit(
     form_text: str,
     *,
     update_latest: bool = True,
+    promote: bool = True,
+    preserve_filled_form: bool = False,
 ) -> AnalysisSnapshotRef:
     ref = AnalysisSnapshotRef(path=str(dest), digest=digest, attemptId=attempt.attemptId)
     bound = attempt.model_copy(update={"analysisRef": ref, "analysisDigest": digest})
@@ -127,6 +130,8 @@ def _complete_commit(
         tmp_form = form.with_suffix(".md.tmp")
         write_form_text(tmp_form, text)
         tmp_form.replace(form)
+    if not promote:
+        return ref
     from bugfix_platform.agents.analyst.attempt_store import _write_latest
     latest = base / "defects" / attempt.defectId / "latest.json"
     latest_id = None
@@ -148,11 +153,33 @@ def _complete_commit(
         or incomplete_child
     )
     latest_form = base / "defects" / attempt.defectId / "feedback-form.md"
-    if form.exists() and _should_reset_form(latest_form, attempt.attemptId):
-        if _form_has_user_text(latest_form):
+    if not advance:
+        return ref
+    keep_form = preserve_filled_form and _form_has_user_text(latest_form)
+    if not keep_form and _should_reset_form(latest_form, attempt.attemptId):
+        staged = latest_form.with_suffix(".md.tmp")
+        copyfile(form, staged)
+        old_form = latest_form.read_bytes() if latest_form.is_file() else None
+        archived = (
             _archive_consumed_form(base, attempt.defectId, latest_form)
-        write_form_text(latest_form, read_form_text(form))
-    if advance:
+            if _form_has_user_text(latest_form) else None
+        )
+        try:
+            staged.replace(latest_form)
+            try:
+                _write_latest(base, attempt.defectId, attempt.attemptId, saved)
+            except OSError:
+                if old_form is None:
+                    latest_form.unlink()
+                else:
+                    staged.write_bytes(old_form)
+                    staged.replace(latest_form)
+                raise
+        except OSError:
+            if archived is not None:
+                archived.unlink()
+            raise
+    else:
         _write_latest(base, attempt.defectId, attempt.attemptId, saved)
     return ref
 
@@ -164,8 +191,10 @@ def save_analysis_snapshot(
     *,
     already_locked: bool = False,
     form_text: str = "",
+    promote: bool = True,
+    preserve_filled_form: bool = False,
 ) -> AnalysisSnapshotRef:
-    """提交顺序：analysis → attempt → 初始表 → latest。写失败不覆盖旧 latest。同 digest 重试补齐。"""
+    """Save the immutable attempt and optionally advance its current form and pointer."""
 
     def _write(base: Path) -> AnalysisSnapshotRef:
         dest = snapshot_path(base, attempt.defectId, attempt.attemptId)
@@ -177,7 +206,8 @@ def save_analysis_snapshot(
             existing = json.loads(dest.read_text(encoding="utf-8"))
             if existing.get("digest") == digest:
                 return _complete_commit(
-                    base, attempt, dest, digest, existing, form_text, update_latest=False
+                    base, attempt, dest, digest, existing, form_text,
+                    update_latest=False, promote=promote, preserve_filled_form=preserve_filled_form,
                 )
             raise SnapshotConflict(
                 f"attempt {attempt.attemptId} already stored with a different digest"
@@ -186,7 +216,8 @@ def save_analysis_snapshot(
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(dest)
         return _complete_commit(
-            base, attempt, dest, digest, payload, form_text, update_latest=True
+            base, attempt, dest, digest, payload, form_text,
+            promote=promote, preserve_filled_form=preserve_filled_form,
         )
 
     if already_locked:

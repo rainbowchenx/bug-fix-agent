@@ -102,11 +102,13 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 | `"defect_id": "BGCM..."` | 只跑这一票 |
 | `"defect_ids": ["A", "B"]` | 只跑这两票 |
 
-每票都会带上它自己的上一轮结论（`previousAttempt`），模型只查被新反馈影响的部分，不是从零重跑。某票重跑失败（例如 `other_blocked`）时保留上一轮结果，失败原因记到 `rounds/resume-failures-*.json`，不会把可用的结论改坏。
+每票都会带上自己的上一轮结论（`previousAttempt`），模型只补查受新反馈影响的部分。Nexas 会列出本轮成功、失败和未选中的票。无效表单会给出该票的校验错误，其余有效票继续执行。某票分析阻塞、补丁验证失败或 Git 提交失败时，会保留上一轮结果和已填写的表单，失败原因记在 `rounds/resume-failures-*.json`。使用自动扫描模式重复提交同一份 JSON，即可重试仍待处理的已填票。显式点名每次都会选择指定的票。
 
-票级表单代表「当前这一轮待填」的表单：续跑产生新一轮后，过期表单会被新表单替换，用户填过的旧内容归档在 `defects/<票号>/feedback/forms-archive/`。
+票级表单支持 UTF-8（含 BOM）和 GB18030。成功推进该票时，会生成绑定新尝试的表单，已填写的旧表归档到 `defects/<票号>/feedback/forms-archive/`。
 
-`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback_file` 和 `revision_id` 只对单票续跑有效，不能与 `defect_ids` 同时使用。续跑会更新首轮目录里的汇总报告并保留逐轮结果。
+`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback`、`feedback_file` 和 `revision_id` 都要求单独指定 `defect_id`。指定 `revision_id` 时使用已导入的当前反馈版本。`defect_ids` 必须是非空数组，且与 `defect_id` 互斥。
+
+显式指定 `revision_id` 时，票级已填表单会保留供后续处理。如果成功续跑后原表绑定的尝试已过期，Nexas 会提示人工复核。把仍适用的答案转填到提示中的新尝试表单，再用填好的新表替换票级 `feedback-form.md`。
 
 设置 `repair_skill` 后，Agent3 会把该文件正文放进独立的必用指令区，直接传给分析和实际修复的 SDK 会话。同名项目 Skill 继续单独加载，用户修复指导优先。无法读取、正文为空或选择启发式模式时会报错。保持 `apply_fix: false` 可先看修复方案，设为 `true` 才能通过证据门槛后生成隔离补丁。报告的 `skillDiscovery` 用 `source: user_repair` 标记此 Skill，实际是否遵循仍可用报告和轨迹复核。
 

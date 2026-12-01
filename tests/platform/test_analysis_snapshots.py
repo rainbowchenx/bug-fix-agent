@@ -224,3 +224,33 @@ def test_run_analyst_report_only_writes_snapshot(tmp_path: Path, monkeypatch):
     loaded = load_analysis_snapshot(out, "D1", report.tickets[0].attemptId)
     assert "first round" in loaded.ticketReport.rootCause.summary
     assert snapshot_digest(loaded.model_dump()) == loaded.digest
+
+
+def test_pointer_write_failure_keeps_filled_form_for_retry(tmp_path: Path, monkeypatch):
+    from bugfix_platform.agents.analyst import attempt_store
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+
+    first = AttemptRecord(schemaVersion=REPAIR_SCHEMA_VERSION, attemptId="a1", defectId="D1")
+    second = first.model_copy(update={"attemptId": "a2", "parentAttemptId": "a1"})
+    save_analysis_snapshot(tmp_path, first, build_snapshot_from_entry(_entry()))
+    form = tmp_path / "defects" / "D1" / "feedback-form.md"
+    filled = b"attemptId: a1\r\n<!-- ANSWER:observed -->answer<!-- /ANSWER:observed -->\r\n"
+    form.write_bytes(filled)
+    snapshot = build_snapshot_from_entry({**_entry(), "attemptId": "a2"})
+
+    def write_fails(*args):
+        raise OSError("latest is temporarily unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(attempt_store, "_write_latest", write_fails)
+        with pytest.raises(OSError, match="temporarily unavailable"):
+            save_analysis_snapshot(tmp_path, second, snapshot)
+    assert load_latest_attempt(tmp_path, "D1").attemptId == "a1"
+    assert form.read_bytes() == filled
+    archive = form.parent / "feedback" / "forms-archive"
+    assert list(archive.glob("*.md")) == []
+
+    save_analysis_snapshot(tmp_path, second, snapshot)
+    assert load_latest_attempt(tmp_path, "D1").attemptId == "a2"
+    assert "attemptId: a2" in form.read_text(encoding="utf-8")
+    assert len(list(archive.glob("*.md"))) == 1

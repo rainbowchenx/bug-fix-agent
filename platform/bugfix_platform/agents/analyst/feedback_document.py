@@ -137,6 +137,14 @@ def form_fill_digest(text: str) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
+def stale_form_message(defect_id: str, bound_attempt: str, current_attempt: str) -> str:
+    template = f"defects/{defect_id}/attempts/{current_attempt}/feedback-form.md"
+    return (
+        f"stale form; current attempt={current_attempt} form={bound_attempt}。"
+        f"请人工复核，将仍适用的答案转填至 {template}，再替换票级 feedback-form.md。"
+    )
+
+
 def parse_feedback_form(text: str, *, store: Path | str | Any) -> Feedback:
     """从快照核对绑定；主报告改动忽略，只取答复区。不在锁外选择父 revision。"""
     normalized = text.replace("\r\n", "\n")
@@ -162,9 +170,7 @@ def parse_feedback_form(text: str, *, store: Path | str | Any) -> Feedback:
         )
     latest = load_latest_attempt(root, defect_id)
     if latest is not None and latest.attemptId != attempt_id:
-        raise FeedbackFormError(
-            f"stale form; current attempt={latest.attemptId} form={attempt_id}"
-        )
+        raise FeedbackFormError(stale_form_message(defect_id, attempt_id, latest.attemptId))
     if snapshot.ticketReport.defectId != defect_id:
         raise FeedbackFormError("form defectId does not match snapshot")
     known = {q.id for q in (snapshot.ticketReport.rootCause.questions or [])}

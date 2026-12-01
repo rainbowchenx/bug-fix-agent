@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence
 
 from bugfix_contracts.defect_batch import DefectBatchInput, load_defect_batch
 from bugfix_contracts import (
@@ -35,6 +35,9 @@ from bugfix_platform.workflow.graph import (
 from bugfix_platform.workflow.persist import default_artifact_dir, persist_artifact
 from bugfix_platform.workflow.state import ThreeAgentState
 
+if TYPE_CHECKING:
+    from bugfix_platform.workflow.resume import ResumeRound
+
 WorkflowUpdateFn = Callable[[dict[str, Any]], None]
 """每帧流式 state 快照的回调（stream_mode=values）。"""
 
@@ -47,6 +50,7 @@ class WorkflowArtifacts:
     defect_batch: Optional[DefectBatch] = None
     code_knowledge: Optional[CodeKnowledge] = None
     analysis_report: Optional[AnalysisReport] = None
+    resume_round: Optional[ResumeRound] = None
 
 
 @dataclass

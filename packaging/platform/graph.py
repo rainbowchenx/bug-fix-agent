@@ -361,33 +361,6 @@ def _resolve_artifact_dir(params: dict[str, Any], *, for_resume: bool) -> Path:
     return target
 
 
-def _find_ticket_feedback(artifact_dir: Path, defect_id: str) -> Optional[Path]:
-    """找某张票的 ``feedback-form.md``，并确认用户确实填了内容。
-
-    只看 ``ANSWER`` 标记之间的正文：空白表单不能当反馈导入，否则会生成
-    一份空 revision。
-    """
-    form = artifact_dir / "defects" / defect_id / "feedback-form.md"
-    if not form.is_file():
-        return None
-    try:
-        text = form.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if "BUGFIX_FEEDBACK_FORM" not in text:
-        return None
-    for match in _ANSWER_BODY_RE.finditer(text.replace("\r\n", "\n")):
-        if match.group("body").strip():
-            return form
-    return None
-
-
-_ANSWER_BODY_RE = re.compile(
-    r"<!--\s*ANSWER:(?P<key>[\w-]+)\s*-->(?P<body>.*?)<!--\s*/ANSWER:\1\s*-->",
-    re.S,
-)
-
-
 def _validate(params: dict[str, Any]) -> None:
     """启动前把明显缺的东西一次性报清楚，别让下游报一堆无关的校验错。"""
     problems: list[str] = []
@@ -405,24 +378,27 @@ def _validate(params: dict[str, Any]) -> None:
         if action == "resume" and not Path(raw_root.strip()).is_dir():
             problems.append(f"resume 的 artifact_dir 不是目录：{raw_root.strip()}")
     if action == "resume":
-        # defect_id 省略 = 续跑所有已填表单的票；给了就必须非空。
         if "defect_id" in params:
             if not isinstance(params["defect_id"], str) or not params["defect_id"].strip():
                 problems.append("resume 的 defect_id 必须是非空字符串（省略则续跑所有已填表单的票）")
-        elif "defect_ids" in params:
+        if "defect_ids" in params:
             ids = params["defect_ids"]
-            if not isinstance(ids, list) or not all(isinstance(x, str) and x.strip() for x in ids):
+            if not isinstance(ids, list) or not ids or not all(isinstance(x, str) and x.strip() for x in ids):
                 problems.append("resume 的 defect_ids 必须是非空字符串数组")
+            if "defect_id" in params:
+                problems.append("defect_id 与 defect_ids 不能同时使用")
         if "revision_id" in params:
             if not isinstance(params["revision_id"], str) or not params["revision_id"].strip():
                 problems.append("resume 的 revision_id 必须是非空字符串")
-        if "defect_ids" in params and ("feedback_file" in params or "revision_id" in params):
-            problems.append("defect_ids 与 feedback_file / revision_id 不能同时使用（逐票参数只对单票有效）")
+        if {"feedback", "feedback_file", "revision_id"} & params.keys() and (
+            "defect_id" not in params or "defect_ids" in params
+        ):
+            problems.append("feedback / feedback_file / revision_id 只允许与单个 defect_id 一起使用")
         feedback = params.get("feedback_file")
         if isinstance(feedback, str) and not Path(feedback).is_file():
             problems.append(f"feedback_file 指向的文件不存在：{feedback}")
         inline = params.get("feedback")
-        if inline is not None and not isinstance(inline, dict):
+        if "feedback" in params and not isinstance(inline, dict):
             problems.append("feedback 必须是 JSON 对象（内联反馈）")
         if inline is not None and ("feedback_file" in params or "revision_id" in params):
             problems.append("feedback 不能与 feedback_file / revision_id 同时使用")
@@ -538,39 +514,32 @@ def _execute(params: dict[str, Any]):
         "project_integrations": params.get("project_integrations", False),
     }
     if params.get("action") == "resume":
-        from bugfix_platform.workflow.resume import resume_defect, resume_defects
+        from bugfix_platform.workflow.resume import ResumeRound, resume_defect, resume_defects
         from bugfix_platform.workflow.run import ThreeAgentWorkflowResult, WorkflowArtifacts
 
         root = _resolve_artifact_dir(params, for_resume=True)
-        revision_id = params.get("revision_id")
-        feedback = _materialize_feedback(params, root)
+        rounds: list[ResumeRound] = []
+        options = {
+            **shared,
+            "execute": True,
+            "apply_fix": params.get("apply_fix", False),
+            "on_round": rounds.append,
+        }
         single = params.get("defect_id")
-        many = params.get("defect_ids")
-        if feedback is not None or revision_id is not None or single:
-            # 单票路径：兼容原参数，feedback_file / revision_id 只对它有意义。
-            target = single or (many[0] if isinstance(many, list) and many else None)
-            if target is None:
-                raise ValueError("单票续跑需要 defect_id")
-            if feedback is None and revision_id is None:
-                feedback = _find_ticket_feedback(root, target)
+        if single is not None:
             report = resume_defect(
-                root, target, revision_id,
-                execute=True,
-                apply_fix=params.get("apply_fix", False),
-                feedback_file=feedback,
-                **shared,
+                root, single, params.get("revision_id"),
+                feedback_file=_materialize_feedback(params, root),
+                **options,
             )
         else:
             # 批量：扫全部已填表单，没填的票保留上一轮结果。
-            report = resume_defects(
-                root,
-                many if isinstance(many, list) and many else None,
-                execute=True,
-                apply_fix=params.get("apply_fix", False),
-                **shared,
-            )
+            report = resume_defects(root, params.get("defect_ids"), **options)
+        round_result = rounds[0] if rounds else None
+        ok = round_result is None or bool(round_result.succeeded) or not round_result.failed
         return ThreeAgentWorkflowResult(
-            ok=True, stage="done", artifacts=WorkflowArtifacts(analysis_report=report), artifact_dir=str(root),
+            ok=ok, stage="done", artifact_dir=str(root),
+            artifacts=WorkflowArtifacts(analysis_report=report, resume_round=round_result),
         )
 
     work_dir = params.get("work_dir") or _default_work_dir()
@@ -717,13 +686,26 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
     report = getattr(artifacts, "analysis_report", None) if artifacts else None
     knowledge = getattr(artifacts, "code_knowledge", None) if artifacts else None
     batch = getattr(artifacts, "defect_batch", None) if artifacts else None
+    resume_round = getattr(artifacts, "resume_round", None) if artifacts else None
 
     lines: list[str] = []
-    lines.append(f"状态：{'成功' if ok else '失败'}（stage={stage}）")
+    status = "成功" if ok else "失败"
+    if ok and resume_round and resume_round.failed:
+        status = "部分成功"
+    lines.append(f"状态：{status}（stage={stage}）")
     if error:
         lines.append(f"原因：{error}")
     if resumed_ticket:
         lines.append(f"Agent3 续跑票号：{resumed_ticket}")
+    if resume_round is not None:
+        lines.append(f"本轮成功：{', '.join(resume_round.succeeded) or '无'}")
+        lines.append(f"本轮未选中：{', '.join(resume_round.skipped) or '无'}")
+        if resume_round.failed:
+            lines.append("本轮失败：")
+            lines.extend(f"  - {defect_id}: {reason}" for defect_id, reason in resume_round.failed.items())
+        if resume_round.review:
+            lines.append("表单待人工复核：")
+            lines.extend(f"  - {defect_id}: {reason}" for defect_id, reason in resume_round.review.items())
     if batch is not None:
         lines.append(f"缺陷批次：{len(getattr(batch, 'tickets', []) or [])} 张票")
     if knowledge is not None:
