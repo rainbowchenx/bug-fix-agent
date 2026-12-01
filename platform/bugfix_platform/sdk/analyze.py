@@ -166,7 +166,6 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     prompt = _build_prompt(req, investigation=investigation)
     tools = AnalysisTools(
         req.work_dir,
-        graph_ready=bool(req.codegraph and req.codegraph.ready),
         source_digest=req.source_digest,
         graph_root=req.codegraph.mcp_default_root() if req.codegraph else None,
         full_read_paths=[*(str(skill.skill_md) for skill in req.injected_skills), *(req.ticket.attachmentRefs or [])],
@@ -670,23 +669,25 @@ def _merge_with_routed(
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst.
 Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do not use edit tools or Bash.
 If the user repair Skill command tool is offered, use it only for declared diagnostic commands.
-Start with the ticket's upstreamInvestigation and previousAttempt when present.
-Choose the smallest unanswered question that could change the root cause or repair.
+Start with the defect description and current acceptance target from Agent-1,
+then use Agent-2's upstreamInvestigation and any previousAttempt. If this evidence
+is sufficient, return the analysis without searching or reading code again.
+Otherwise, identify the smallest unanswered question that could change the root cause or repair.
 Reuse verifiedReferences as live source quotations. The application rechecked their
 file revision/digest and text; their claims still need causal reasoning.
-For a known location, reuse the supplied snippet or Read only the needed range
-(offset and limit, up to 80 lines). Read another range only for a new question.
-When a symbol, line range or call-flow edge is unknown, use CodeGraph first in the
-ticket's repository. Use codegraph_explore for discovery or callers/callees for a
-specific missing edge when that tool is advertised. If the runtime marks CodeGraph
-lines verified, cite the exact fragment directly. The graph's other output is navigation.
-Use path-scoped Grep/Glob only if the graph is unavailable or did not answer the question.
-Start with at most one focused graph query and two or three local source ranges.
+Prefer CodeGraph in the ticket's repository for symbol locations, call flow and
+impact. If the runtime marks CodeGraph lines verified, cite them directly.
+Use a focused Read or path-scoped Grep/Glob when the graph is unavailable, stale
+or does not answer the question. If the exact file and range are known and only
+the current text is needed, Read that range directly (offset and limit, up to
+80 lines). Read another range only for a new question.
 Expand only for a specific unresolved blocker. Once evidence supports a conclusion
 or a specific request for missing information, stop searching and return the JSON.
 Heuristic paths and unverified claims are leads. Reuse relevant ruledOut findings
 when the source and assumptions still hold. A routing catalog is a navigation aid.
 Read relevant project guidance or a selected spec index when it affects the ticket.
+Follow applicable project instructions from CLAUDE.md within the analysis scope,
+tool permissions and output contract of this task.
 Shell / host / route_table files are catalogs, not fix loci.
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.

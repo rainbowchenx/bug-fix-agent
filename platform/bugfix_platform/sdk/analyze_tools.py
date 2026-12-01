@@ -23,11 +23,10 @@ _TRACKED = _SEARCH_TOOLS | {"Read"}
 
 class AnalysisTools:
     def __init__(
-        self, work_dir: str, *, graph_ready: bool, full_read_paths: list[str], source_digest: str | None = None, graph_root: str | None = None,
+        self, work_dir: str, *, full_read_paths: list[str], source_digest: str | None = None, graph_root: str | None = None,
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.full_read_paths = {self.resolve(path) for path in full_read_paths}
-        self.graph_ready = graph_ready
         self.source_digest = source_digest
         self.graph_root = self.resolve(graph_root) if graph_root else self.work_dir
         self.graph_ranges: dict[Path, list[tuple[int, list[str]]]] = {}
@@ -41,7 +40,6 @@ class AnalysisTools:
     def begin_query(self, resume: str | None = None, history: AnalysisToolHistory | None = None) -> None:
         if not resume:
             self.graph_ranges.clear()
-        self.graph_available = self.graph_ready
         self.graph_tried = False
         self._resume = resume
         self._history = history
@@ -193,11 +191,8 @@ class AnalysisTools:
                     "updatedInput": {**params, "offset": start, "limit": limit},
                 }}
         if tool in _SEARCH_TOOLS:
-            if tool in _FALLBACK_TOOLS:
-                if self.graph_available and not self.graph_tried:
-                    return _deny("Use CodeGraph first and inspect its result before falling back to Grep or Glob.")
-                if not params.get("path"):
-                    return _deny("Set path to the relevant repository or module for fallback search.")
+            if tool in _FALLBACK_TOOLS and not params.get("path"):
+                return _deny("Set path to the relevant repository or module for fallback search.")
             key = _query_digest(tool, params)
             if key in self._queries:
                 return _deny("This search already ran in this session. Use its result or narrow the query.")
@@ -208,12 +203,6 @@ class AnalysisTools:
         if getattr(message, "subtype", None) == "init":
             data = getattr(message, "data", None) or {}
             self._restore(data.get("session_id"))
-            servers = data.get("mcp_servers")
-            if isinstance(servers, list):
-                self.graph_available = self.graph_ready and any(
-                    server.get("name") == "codegraph" and server.get("status") == "connected"
-                    for server in servers if isinstance(server, dict)
-                )
         content = getattr(message, "content", None)
         for block in content if isinstance(content, list) else ():
             self._observe_block(block)

@@ -121,20 +121,12 @@ def test_agent2_verified_reference_is_reused_only_while_current(tmp_path):
     assert stale["unverifiedClaims"] == ["Uses pending state"]
 
 
-def test_codegraph_hint_keeps_explore_mandatory():
-    """措辞必须明确 codegraph_explore 是主路径。
-
-    曾经把它改成「需要搜的时候先用 codegraph」这种条件式，模型读成
-    「Grep/Read 也行」，于是 Grep 从 2 次涨到 23 次、Glob 到 10 次，
-    轮次从 25 涨到 46。所以这里锁死强制措辞。
-    """
+def test_agent3_codegraph_hint_lists_roots_without_repeating_search_policy():
     cg = CodeGraphStatus(ready=True, version="1.6.2", roots=["/repo"], root_stats={"/repo": {"files": 10}})
-    line = cg.prompt_roots_line()
-    assert "ALWAYS use codegraph_explore" in line
-    assert "never replace it with a series of Grep/Glob" in line
-    assert "Grep/Glob are a fallback only" in line
-    # 上游已定位时直接读，这条例外要保留
-    assert "upstreamInvestigation already located" in line
+    prompt = _build_prompt(_req(codegraph=cg))
+    assert 'projectPaths=["/repo' in prompt
+    assert "pass projectPath for the ticket's repo" in prompt
+    assert "ALWAYS use codegraph_explore" not in prompt
 
 
 def test_agent1_prompt_preserves_preconditions_and_current_target_without_repeating_original():

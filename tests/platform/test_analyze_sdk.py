@@ -51,10 +51,12 @@ def test_analyze_prompt_includes_architecture_map():
     assert "src/Config" in prompt
     assert "device_web" in prompt
     assert "叠加位置交互" in prompt
-    assert "Start with the ticket's upstreamInvestigation" in _SYSTEM_PROMPT
+    assert "upstreamInvestigation and any previousAttempt" in _SYSTEM_PROMPT
+    assert "without searching or reading code again" in _SYSTEM_PROMPT
+    assert "Follow applicable project instructions from CLAUDE.md" in _SYSTEM_PROMPT
     assert ANALYZE_TOOLS == ["Read", "Glob", "Grep"]
     assert "Reuse verifiedReferences as live source quotations" in _SYSTEM_PROMPT
-    assert "Read only the needed range" in _SYSTEM_PROMPT
+    assert "Read that range directly" in _SYSTEM_PROMPT
     assert "newEvidenceRefs" in _SYSTEM_PROMPT
     assert "candidate:1" in _SYSTEM_PROMPT
 
@@ -146,11 +148,10 @@ def test_analyze_tools_include_codegraph_only_when_ready():
     assert "codegraph_callers" in ready
 
 
-def test_analyze_system_prompt_uses_codegraph_first():
+def test_analyze_system_prompt_prefers_codegraph_for_structural_questions():
     text = _SYSTEM_PROMPT.lower()
-    assert "codegraph_explore" in text
-    assert "grep" in text
-    assert "spec" in text
+    assert text.index("upstreaminvestigation") < text.index("prefer codegraph")
+    assert text.index("prefer codegraph") < text.index("path-scoped grep/glob")
 
 
 def test_parse_analyze_payload_fence():
@@ -889,14 +890,15 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
             return
 
         fallback = {"path": "src", "pattern": "save"}
-        assert (await use("Grep", fallback, "grep-denied"))["permissionDecision"] == "deny"
+        assert (await use("Grep", {"pattern": "save"}, "grep-unscoped"))["permissionDecision"] == "deny"
+        assert await use("Grep", fallback, "grep") == {}
+        yield event(tool_use_id="grep", is_error=False, content="src/a.py")
         search = {"task": "Locate save"}
         assert await use(graph_tool, search, "g") == {}
         yield event(name=graph_tool, id="g", input=search)
         yield event(tool_use_id="g", is_error=False, content="No match")
         assert (await use(graph_tool, search, "g-duplicate"))["permissionDecision"] == "deny"
-        assert await use("Grep", fallback, "grep") == {}
-        yield event(tool_use_id="grep", is_error=False, content="src/a.py")
+        assert (await use("Grep", fallback, "grep-duplicate"))["permissionDecision"] == "deny"
 
         effective = (await use("Read", read, "r"))["updatedInput"]
         assert effective == {**read, "limit": 80}
@@ -923,14 +925,14 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
     assert usage.duplicateReadsBlocked == 1
     assert (usage.readRequests, usage.readBlocked, usage.readCalls) == (4, 2, 1)
     assert (usage.codeGraphRequests, usage.codeGraphBlocked, usage.codeGraphCalls) == (2, 1, 1)
-    assert (usage.grepGlobRequests, usage.grepGlobBlocked, usage.grepGlobCalls) == (2, 1, 1)
+    assert (usage.grepGlobRequests, usage.grepGlobBlocked, usage.grepGlobCalls) == (3, 2, 1)
 
 
 def test_disconnected_codegraph_allows_scoped_search(tmp_path):
     from types import SimpleNamespace
     from bugfix_platform.sdk.analyze_tools import AnalysisTools
 
-    tools = AnalysisTools(str(tmp_path), graph_ready=True, full_read_paths=["attachment.png"])
+    tools = AnalysisTools(str(tmp_path), full_read_paths=["attachment.png"])
     tools.observe(SimpleNamespace(subtype="init", data={"mcp_servers": [{"name": "codegraph", "status": "failed"}]}))
     assert tools.before_tool({"tool_name": "Glob", "tool_input": {"path": "src", "pattern": "*.py"}}) == {}
     assert tools.before_tool({"tool_name": "Read", "tool_input": {"file_path": "attachment.png"}}) == {}
