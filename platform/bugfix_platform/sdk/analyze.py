@@ -191,7 +191,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
     budget = req.turn_budget or TicketTurnBudget()
-    max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req, investigation))
+    max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req))
     if not budget.can_start:
         return _blocked_analyze(req, "ticket SDK turn budget exhausted")
 
@@ -794,20 +794,11 @@ def _select_investigation(req: AnalyzeRequest) -> dict[str, Any]:
     return select_investigation(req.work_dir, req.investigation or {}, req.routed)
 
 
-def _analysis_turns(req: AnalyzeRequest, investigation: dict[str, Any]) -> int:
+def _analysis_turns(req: AnalyzeRequest) -> int:
     if (req.previous_attempt or {}).get("closingPass"):
         return 2
     if req.ticket.pool == "needs_info":
         return 5
-    candidates = investigation.get("candidates") or []
-    references = investigation.get("verifiedReferences") or []
-    repos = {item.get("repoPath", ".") for item in [*candidates, *references]}
-    if len(repos) > 1:
-        return 22
-    if references and req.ticket.expectQuality == "explicit" and req.ticket.inputQuality.expectedRelevance != "conflicting":
-        return 6
-    if any(item.get("symbol") and item.get("source") in {"codegraph", "grep"} for item in candidates):
-        return 12
     return 18
 
 

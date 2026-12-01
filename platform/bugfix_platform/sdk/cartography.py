@@ -721,7 +721,14 @@ Do not change cartographyProfile. Do not add keys that are not listed above: an
 entry that does not fit that shape is dropped before delivery, losing the whole
 ticket. ``gap`` is not yours to write.
 candidate source must be one of: codegraph, grep, heuristic, claude_md, model_reported.
-facts is a list of objects {claim, reference?, validity?, source?}; a non-empty string is stored as an unverified claim. Never set source=tool_observed or validity=reference_verified.
+facts is a list of objects {claim, reference?}. Attach a reference to every
+observation based on source code: {repoId, path, snippet, startLine?, endLine?}.
+repoId uses the same repo root as candidate.repoPath. path is relative to that
+root. Copy 1–8 contiguous lines verbatim into snippet, preserving indentation
+and omitting tool line-number prefixes and Markdown fences. If you cannot quote
+the source, omit reference and keep the observation unverified. If it is only
+a hypothesis, put it in hypotheses. Leave validity, source and contentDigest
+to the program, which checks the quotation against the live file.
 repoPath = the repo root as listed in repoRoots; use "." for a single-repo workDir.
 path = the file path relative to that root. Never put the file path in both fields:
 a candidate whose repoPath/path cannot be resolved is dropped before delivery.

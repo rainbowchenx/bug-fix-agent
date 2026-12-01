@@ -503,6 +503,36 @@ def _install_fake_sdk(monkeypatch, options_cls, query_fn, result_message_cls):
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
 
 
+@pytest.mark.parametrize("investigation", [
+    {},
+    {"candidates": [{"repoPath": "app", "path": "boot.py", "source": "grep", "symbol": "boot"}]},
+    {"verifiedReferences": [{"repoPath": "app", "path": "boot.py", "snippet": "pass"}]},
+    {"candidates": [{"repoPath": "web", "path": "web.py"}, {"repoPath": "api", "path": "api.py"}]},
+])
+@pytest.mark.parametrize("apply_fix", [False, True])
+def test_analysis_offers_same_turns_for_all_standard_tickets(tmp_path, monkeypatch, investigation, apply_fix):
+    from claude_agent_sdk import ResultMessage
+    from bugfix_platform.sdk import analyze
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(analyze, "_select_investigation", lambda _req: investigation)
+    offered = []
+
+    async def query(*, prompt, options):
+        offered.append(options["max_turns"])
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=14, session_id="session", structured_output=_sdk_routed(),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(), apply_fix=apply_fix,
+    ))
+    assert result.ok
+    assert offered == [18]
+
+
 def test_analyze_success_prints_final_trace_summary(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("BUGFIX_TRACE", "1")

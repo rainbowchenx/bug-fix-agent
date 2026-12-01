@@ -81,19 +81,28 @@ def test_previous_attempt_block_only_when_present():
 
 
 def test_agent2_verified_reference_is_reused_only_while_current(tmp_path):
+    from bugfix_contracts.code_knowledge import DefectCodeMatch
+    from bugfix_platform.agents.cartographer.match_payload import verify_fact_references
+
     repo = tmp_path / "app"
     repo.mkdir()
     path = repo / "store.py"
     snippet = "return state.pending"
     path.write_text(snippet, encoding="utf-8")
+    match = DefectCodeMatch.model_validate({
+        "defectId": "D1", "candidates": [], "confidence": "low",
+        "facts": [{"claim": "Uses pending state", "reference": {
+            "repoId": "app", "path": "store.py", "snippet": snippet,
+        }}],
+    })
+    verified, = verify_fact_references(str(tmp_path), [match])
+    assert verified.facts[0].validity == "reference_verified"
+    assert verified.facts[0].reference.contentDigest == sha256(path.read_bytes()).hexdigest()
     req = _req(work_dir=str(tmp_path), investigation={
         "candidates": [
             {"path": f"heuristic{i}.py", "source": "heuristic"} for i in range(4)
         ] + [{"repoPath": "app", "path": "store.py", "symbol": "save", "source": "codegraph"}],
-        "facts": [{"claim": "Uses pending state", "validity": "reference_verified", "reference": {
-            "repoId": "app", "path": "store.py", "snippet": snippet,
-            "contentDigest": sha256(path.read_bytes()).hexdigest(),
-        }}],
+        "facts": [fact.model_dump() for fact in verified.facts],
         "nextChecks": ["Check who calls save"],
         "ruledOut": ["CSS"],
     }, architecture={"entryPoints": ["unrelated-entry.py"]}, spec_atlas={"bindings": ["unrelated-binding"]})
@@ -191,16 +200,11 @@ def test_agent2_later_live_reference_survives_stale_prefix(tmp_path):
     assert len(packet["unverifiedClaims"]) == 3
 
 
-def test_analysis_turn_offer_matches_ticket_evidence():
+def test_analysis_turn_offer_preserves_short_passes():
     from bugfix_platform.sdk.analyze import _analysis_turns
 
     req = _req()
-    strong = {"verifiedReferences": [{"repoPath": "desktop"}]}
-    located = {"candidates": [{"repoPath": "desktop", "source": "grep", "symbol": "boot"}]}
-    assert _analysis_turns(req, strong) == 6
-    assert _analysis_turns(req, located) == 12
-    assert _analysis_turns(req, {}) == 18
-    strong["candidates"] = [{"repoPath": "backend"}]
-    assert _analysis_turns(req, strong) == 22
     req.ticket = req.ticket.model_copy(update={"pool": "needs_info"})
-    assert _analysis_turns(req, strong) == 5
+    assert _analysis_turns(req) == 5
+    req.previous_attempt = {"closingPass": True}
+    assert _analysis_turns(req) == 2

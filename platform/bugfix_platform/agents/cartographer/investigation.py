@@ -20,7 +20,7 @@ from bugfix_platform.agents.cartographer.investigation_store import (
     save_group_progress,
 )
 
-INVESTIGATION_PROTOCOL = "investigation-v5"
+INVESTIGATION_PROTOCOL = "investigation-v6"
 
 
 def plan_groups(ticket_ids: list[str], group_size: int = 8) -> list[list[str]]:
