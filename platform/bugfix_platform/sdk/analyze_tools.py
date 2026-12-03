@@ -30,6 +30,8 @@ class AnalysisTools:
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.full_read_paths = {self.resolve(path) for path in full_read_paths}
+        self.skill_dir: Path | None = None
+        self.native_skill = False
         self.source_digest = source_digest
         self.graph_root = self.resolve(graph_root) if graph_root else self.work_dir
         self.prefer_codegraph = prefer_codegraph
@@ -201,7 +203,9 @@ class AnalysisTools:
             return _deny("Return the structured analysis using evidence already collected.")
         if tool == "Read" and isinstance(path := params.get("file_path"), str):
             resolved = self.resolve(path)
-            if resolved in self.full_read_paths:
+            if (resolved in self.full_read_paths
+                    or self.skill_dir and resolved.is_relative_to(self.skill_dir)
+                    or self.native_skill and not resolved.is_relative_to(self.work_dir)):
                 return {}
             start, limit = _read_window(params)
             reason, upstream = self._covered_read(resolved, start, limit)

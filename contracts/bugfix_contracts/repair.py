@@ -247,7 +247,7 @@ class VerificationRun(BaseModel):
     command: list[str] = Field(default_factory=list)
     cwd: str = "."
     backend: str = "host"
-    timeoutSeconds: int = 120
+    timeoutSeconds: Optional[int] = 120
     exitCode: Optional[int] = None
     logRef: Optional[str] = None
     result: CheckResult = "not_run"

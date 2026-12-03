@@ -22,10 +22,6 @@ def validate_edit_decision(context: TaskContext, decision: EditDecision) -> list
         errors.append("missing codeAssociation")
     if not (decision.mechanism or "").strip():
         errors.append("missing mechanism")
-    if _PLACEHOLDER.search(decision.mechanism or "") or _PLACEHOLDER.search(
-        decision.editRationale or ""
-    ):
-        errors.append("placeholder analysis")
     resolved_ids = {
         r.questionId
         for r in (getattr(context, "questionResolutions", None) or [])
@@ -60,3 +56,9 @@ def validate_edit_decision(context: TaskContext, decision: EditDecision) -> list
     if context.unreadAttachments and "screenshot" in (decision.mechanism or "").lower():
         errors.append("unread attachment cannot support visual claim")
     return errors
+
+
+def placeholder_warning(decision: EditDecision) -> str | None:
+    if any(_PLACEHOLDER.search(text or "") for text in (decision.mechanism, decision.editRationale)):
+        return "Review the cited behavior and mechanism for unfinished analysis."
+    return None

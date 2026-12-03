@@ -125,8 +125,7 @@ def run_analyst(
     with lock_cm:
         batch = BatchWorktree.open(
             Path(work_dir), Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
-            create=want_fix, resume=parent_attempt_ids is not None,
-            branch_name=_branch_name(defect_batch, wanted),
+            create=False, resume=parent_attempt_ids is not None,
         )
         active_work_dir = str(batch.root) if batch else work_dir
         if batch and not out_dir:
@@ -142,15 +141,17 @@ def run_analyst(
             work_dir=active_work_dir, out_dir=out_dir, locked=locked,
             revisions=rev_map, sessions=sess_map, parents=parent_map,
             matches=match_by_id, knowledge=code_knowledge, runner=runner,
-            injected=injected, codegraph=cg_status, want_fix=want_fix,
+            injected=injected, codegraphs={(Path(active_work_dir).resolve(), batch.repos if batch else ()): cg_status},
+            want_fix=want_fix,
             project_mcp=project_mcp,
             repair_skill=repair_skill,
-            fixer=fixer, fix_fn=fix_fn, fix_skills=fix_skills, remaining=remaining,
+            fixer=fixer, fix_skills=fix_skills, remaining=remaining,
             analyze_sources=analyze_sources, skill_reads=skill_reads,
             batch=batch,
             source_dir=work_dir,
             preserve_filled_form=preserve_filled_form,
             agent3_max_turns=agent3_max_turns,
+            branch_name=_branch_name(defect_batch, wanted),
         )
 
         for t in defect_batch.tickets:
@@ -162,7 +163,7 @@ def run_analyst(
                 raise
             except Exception as err:  # noqa: BLE001
                 failed = _exception_entry(_ticket_with_revision(t, rev_map.get(t.defectId)), err)
-                bases = batch.heads() if batch else None
+                bases = inputs.batch.heads() if inputs.batch else None
                 parent_id = parent_map.get(t.defectId)
                 failed["baselineShas"] = bases
                 tickets.append(
@@ -193,11 +194,12 @@ def run_analyst(
         for tr in tickets:
             by_outcome[tr["outcome"]] = by_outcome.get(tr["outcome"], 0) + 1
 
+        batch = inputs.batch
         skill_details = skill_discovery(work_dir, code_knowledge.repoRoots, injected, skill_reads)
         if repair_skill is not None:
             skill_details.append({
                 "source": "user_repair", "name": repair_skill.name,
-                "path": str(repair_skill.skill_md), "selected": True,
+                "path": str(repair_skill.skill_md) if repair_skill.skill_md else None, "selected": True,
                 "applied": False, "reason": "required in SDK prompts; application not independently verified",
             })
         profile = runtime_profile().model_dump()

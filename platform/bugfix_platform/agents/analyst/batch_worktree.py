@@ -18,6 +18,9 @@ from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_contracts.repair import PatchSet
 from bugfix_platform.workspace_fingerprint import _SKIP_COPY, _SKIP_FILES
 
+# Standard JS/TS verification output from c8, Jest, and Playwright.
+_TEST_OUTPUT_DIRS = frozenset({"coverage", "test-results", "playwright-report"})
+
 
 class BatchStateError(RuntimeError):
     """The next ticket cannot safely reuse this checkout."""
@@ -96,13 +99,12 @@ def batch_branch(product_line: str, tickets: int, *, now: datetime | None = None
     return "bugfix/" + "-".join(parts)
 
 
-def _unique_branch(repo: Path, base: str) -> str:
-    """同一票反复修复时追加序号，避免 ``worktree add -b`` 撞名。"""
-    if not _git(repo, "rev-parse", "--verify", f"refs/heads/{base}", check=False).strip():
-        return base
-    for index in range(2, 1000):
-        candidate = f"{base}-{index}"
-        if not _git(repo, "rev-parse", "--verify", f"refs/heads/{candidate}", check=False).strip():
+def _unique_branch(repos: tuple[Path, ...], base: str) -> str:
+    """Choose a branch name that's available in every selected repository."""
+    for index in range(1, 1000):
+        candidate = base if index == 1 else f"{base}-{index}"
+        if not any(_git(repo, "rev-parse", "--verify", f"refs/heads/{candidate}", check=False).strip()
+                   for repo in repos):
             return candidate
     raise RuntimeError(f"cannot allocate a branch name for {base}")
 
@@ -118,10 +120,11 @@ class BatchWorktree:
     def open(
         cls, source: Path, artifact: Path | None, roots: list[RepoRoot], *,
         create: bool, resume: bool, branch_name: str | None = None,
+        targets: tuple[Path, ...] | None = None, existing: BatchWorktree | None = None,
     ) -> BatchWorktree | None:
         source = source.resolve()
         manifest = artifact.resolve() / ".bugfix" / "batch-worktree.json" if artifact else None
-        if resume and manifest and manifest.is_file():
+        if existing is None and resume and manifest and manifest.is_file():
             data = json.loads(manifest.read_text(encoding="utf-8"))
             if Path(data["source"]) != source:
                 raise ValueError("batch worktree belongs to a different source directory")
@@ -152,31 +155,52 @@ class BatchWorktree:
             # Normal platform runs discover Git repositories before reaching Agent3.
             return None
 
+        existing_heads = existing.check_ready() if existing else {}
         locations: dict[Path, str] = {}
 
+        def wanted(relative: Path) -> bool:
+            return targets is None or any(path.is_relative_to(relative) for path in targets)
+
         def register(relative: Path, head: str) -> None:
+            if not wanted(relative):
+                return
             repo = source / relative
-            if not repo.resolve().is_relative_to(source) or not _repo_root(repo):
+            if relative.as_posix() in existing_heads:
+                head = existing_heads[relative.as_posix()]
+            elif not repo.resolve().is_relative_to(source) or not _repo_root(repo):
                 raise ValueError(f"Initialize the local Git submodule before running Agent3: {relative}")
-            if _git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").strip():
+            elif _git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").strip():
                 raise ValueError(f"Commit or set aside tracked changes before applying fixes: {relative}")
             locations[relative] = head
             for child, commit in _gitlinks(repo, head).items():
                 register(relative / child, commit)
 
         for relative in dict.fromkeys(top_repos):
-            register(relative, _git(source / relative, "rev-parse", "HEAD").strip())
+            if wanted(relative):
+                register(relative, _git(source / relative, "rev-parse", "HEAD").strip())
+        if not locations:
+            raise ValueError("No Git repository owns the proposed repair paths")
+        added = {relative: head for relative, head in locations.items() if relative.as_posix() not in existing_heads}
+        if not added:
+            return existing
 
-        batch_id = uuid4().hex
+        batch_id = existing.root.parent.name if existing else uuid4().hex
         # batchId 只用于 worktree 路径；分支名按批次命名，见 batch_branch()。
         base_branch = branch_name or f"bugfix/batch-{batch_id}"
-        branch = _unique_branch(source / next(iter(locations)), base_branch)
-        root = _checkout_root(source, manifest, batch_id)
-        batch = cls(source, root, branch, tuple(locations))
+        branch = existing.branch if existing else _unique_branch(tuple(source / repo for repo in locations), base_branch)
+        root = existing.root if existing else _checkout_root(source, manifest, batch_id)
+        all_repos = dict.fromkeys([*(existing.repos if existing else ()), *locations])
+        # Parent repos must be processed before their submodules.
+        batch = cls(source, root, branch, tuple(sorted(all_repos, key=lambda path: len(path.parts))))
         created: list[Path] = []
+        created_parents: list[Path] = []
         try:
-            for relative, head in locations.items():
+            for relative, head in added.items():
                 destination = root / relative
+                parent = destination.parent
+                while not parent.exists():
+                    created_parents.append(parent)
+                    parent = parent.parent
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 _git(source / relative, "worktree", "add", "--no-track", "-b", branch, str(destination), head)
                 created.append(relative)
@@ -193,6 +217,11 @@ class BatchWorktree:
             for relative in reversed(created):
                 _git(source / relative, "worktree", "remove", "--force", str(root / relative), check=False)
                 _git(source / relative, "branch", "-D", branch, check=False)
+            for parent in created_parents:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
             raise
         return batch
 
@@ -223,8 +252,11 @@ class BatchWorktree:
             if _git(repo, "diff", "--cached", "--name-only", "-z", "--ignore-submodules=none", head):
                 raise RuntimeError(f"Batch worktree has an unfinished index: {repo}")
             for child, sha in _gitlinks(repo, head).items():
-                if heads.get((relative / child).as_posix()) != sha:
+                key = (relative / child).as_posix()
+                if key in heads and heads[key] != sha:
                     raise RuntimeError(f"Batch submodule is out of sync: {relative / child}")
+                if key not in heads and _repo_root(repo / child):
+                    raise RuntimeError(f"Unexpected checkout of unselected submodule: {relative / child}")
         return heads
 
     def changes(self) -> dict[str, tuple[Path, str]]:
@@ -234,11 +266,24 @@ class BatchWorktree:
             changed = _git(repo, "diff", "HEAD", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
             new = _git(repo, "ls-files", "-z", "--others", "--exclude-standard")
             inputs = [path for path in new.split("\0") if Path(path).name not in _SKIP_FILES
-                      and not _SKIP_COPY.intersection(Path(path).parts)]
+                      and not (_SKIP_COPY | _TEST_OUTPUT_DIRS).intersection(Path(path).parts[:-1])]
             for path in dict.fromkeys([*changed.split("\0"), *inputs]):
                 if path:
                     paths[(relative / path).as_posix()] = (relative, path)
         return paths
+
+    def candidate_digest(self) -> str | None:
+        digest = hashlib.sha256()
+        try:
+            for path in sorted(self.changes()):
+                file = self.root / path
+                if file.is_symlink() or not file.resolve().is_relative_to(self.root):
+                    return None
+                content = hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else "-"
+                digest.update(f"{path}\0{content}\0".encode())
+        except (OSError, RuntimeError, UnicodeError):
+            return None
+        return digest.hexdigest()
 
     def commit(self, bases: dict[str, str], patch: PatchSet, message: str) -> dict[str, str]:
         if self.heads() != bases:

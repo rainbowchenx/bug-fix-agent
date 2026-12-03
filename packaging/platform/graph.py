@@ -98,7 +98,7 @@ SUMMARY_MAX = 200
 RESULT_MAX = 20000
 
 # 参数文件里允许出现的键。未知字段报错。
-_PATH_KEYS = ("defect_batch", "work_dir", "artifact_dir", "feedback_file", "repair_skill")
+_PATH_KEYS = ("defect_batch", "work_dir", "artifact_dir", "feedback_file")
 _COMMON_KEYS = {
     "action", "artifact_dir", "trace_mode", "analyze_mode", "agent3_max_turns",
     "apply_fix", "repair_skill", "project_integrations",
@@ -282,6 +282,11 @@ def _resolve_paths(params: dict[str, Any], base: Path) -> dict[str, Any]:
         if not p.is_absolute():
             p = base / p
         out[key] = str(p.resolve())
+    if isinstance(raw := out.get("repair_skill"), str) and raw.strip():
+        from bugfix_platform.sdk.skill_inject import load_repair_skill
+
+        skill = load_repair_skill(raw, base=base)
+        out["repair_skill"] = str(skill.skill_md) if skill.skill_md else skill.name
     return out
 
 

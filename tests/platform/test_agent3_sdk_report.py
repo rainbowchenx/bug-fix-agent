@@ -212,7 +212,7 @@ def test_sdk_without_credentials_is_other_blocked(tmp_path: Path, monkeypatch: p
     assert result.payload["blockers"]["kind"] == "other_blocked"
 
 
-def test_merge_drops_missing_and_catalog_paths(tmp_path: Path):
+def test_merge_drops_missing_but_retains_route_table_candidates(tmp_path: Path):
     work = _mini_repo(tmp_path)
     routed = {
         "outcome": "plan_only",
@@ -251,7 +251,8 @@ def test_merge_drops_missing_and_catalog_paths(tmp_path: Path):
         routed, parsed, work_dir=str(work), architecture=architecture, apply_fix=False
     )
     paths = [c["path"] for c in merged["localization"]["candidates"]]
-    assert paths == ["src/preview-player.ts"]
+    assert paths == ["src/Router/device/mobile.js", "src/preview-player.ts"]
+    assert "Confirm evidence" in merged["localization"]["candidates"][0]["why"]
     assert merged["outcome"] == "plan_only"
 
 

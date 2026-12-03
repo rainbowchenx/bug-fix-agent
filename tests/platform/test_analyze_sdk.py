@@ -1153,3 +1153,56 @@ def test_json_schema_retries_do_not_drain_the_salvage_reserve():
     budget = TicketTurnBudget()
     budget.charge(18, 500)
     assert budget.remaining == TicketTurnBudget().remaining - 19
+
+
+@pytest.mark.parametrize("failure", ["schema_retries", "schema_support", "mcp_startup"])
+def test_analyze_recovers_from_schema_or_optional_startup_failure(tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    from bugfix_platform.sdk.project_mcp import ProjectMcp
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    (tmp_path / "route.ts").write_text("export const route = 404;\n", encoding="utf-8")
+    payload = {
+        "outcome": "plan_only",
+        "rootCause": {"summary": "bad route", "claims": [], "questions": []},
+        "proposedFix": {"summary": "correct route", "targetFiles": ["route.ts"]},
+        "localization": {"candidates": [{"path": "route.ts", "snippet": "export const route = 404;"}]},
+    }
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        if len(calls) == 1:
+            assert options["output_format"]["type"] == "json_schema"
+            if failure == "schema_support":
+                raise ValueError("JSON schema is not supported")
+            if failure == "mcp_startup":
+                raise RuntimeError("Cannot load optional MCP configuration")
+            yield SimpleNamespace(
+                session_id="session", subtype="error_max_structured_output_retries",
+                is_error=True, num_turns=35, result="", structured_output=None,
+            )
+            return
+        if failure == "schema_retries":
+            assert options["resume"] == "session"
+            assert options["max_turns"] <= 2
+            assert "Stop exploring" in prompt
+        if failure == "mcp_startup":
+            assert options["strict_mcp_config"] is True
+        else:
+            assert "output_format" not in options
+        yield SimpleNamespace(
+            session_id="session", subtype="success", is_error=False, num_turns=1,
+            result=json.dumps(payload), structured_output=None,
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    budget = TicketTurnBudget()
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(), turn_budget=budget,
+        project_mcp=ProjectMcp(full_access=failure == "mcp_startup"),
+    ))
+    assert result.source == "sdk", result.detail
+    assert len(calls) == 2 and budget.used <= 24
+    assert result.payload["localization"]["candidates"][0]["path"] == "route.ts"

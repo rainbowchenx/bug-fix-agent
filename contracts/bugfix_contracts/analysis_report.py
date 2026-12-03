@@ -162,7 +162,7 @@ class TicketReport(BaseModel):
     blockers: Optional[TicketBlockers] = None
     suggestedVerify: SuggestedVerify = Field(default_factory=SuggestedVerify)
     confidence: Confidence = "low"
-    verifyStatus: Literal["passed", "failed", "skipped"] = "skipped"
+    verifyStatus: Literal["passed", "failed", "blocked", "skipped"] = "skipped"
 
     @model_validator(mode="after")
     def _outcome_body(self) -> TicketReport:

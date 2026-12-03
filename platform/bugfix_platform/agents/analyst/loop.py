@@ -221,13 +221,6 @@ def run_ticket(
             )
             produced = False
             break
-        issues = semantic_review(last_diff, context, decision)
-        if issues:
-            decision = EditDecision.model_validate(
-                {**decision.model_dump(), "allowed": False, "reason": "; ".join(issues)}
-            )
-            produced = False
-            continue
         if check is not None:
             raw = check(context, decision, last_patch)
             runs = _as_checks(raw)

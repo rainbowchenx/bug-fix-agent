@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -393,9 +395,31 @@ def test_run_analyst_uses_revision_observed(tmp_path: Path):
 
 def _declare_commands(tmp_path: Path, *commands: tuple[str, ...]) -> Path:
     skill = tmp_path / "SKILL.md"
-    declarations = "\n".join(json.dumps(command) for command in commands)
-    skill.write_text(f"Run when useful.\n\n```repair-commands\n{declarations}\n```\n", encoding="utf-8")
+    declarations = "\n".join(shlex.join(command) for command in commands)
+    skill.write_text(f"Run when useful.\n\n```sh\n{declarations}\n```\n", encoding="utf-8")
     return skill
+
+
+async def _emit_bash(checks, command):
+    """Stub the SDK hooks around a real fixture process."""
+    assert checks is not None
+    identifier = f"toolu_{len(checks.receipts) + 1}"
+    tool_input = {"command": shlex.join(command)}
+    await checks.before({"tool_input": tool_input}, identifier, None)
+    proc = subprocess.run(command, cwd=checks.cwd, capture_output=True, text=True, check=False)
+    output = proc.stdout + proc.stderr
+    if proc.returncode:
+        event = {"hook_event_name": "PostToolUseFailure", "error": f"Exit code {proc.returncode}\n{output}"}
+    else:
+        event = {"hook_event_name": "PostToolUse", "tool_response": output}
+    await checks.after(event, identifier, None)
+    return identifier
+
+
+def _native_bash(req, command):
+    import anyio
+
+    return anyio.run(_emit_bash, req.shell_checks, command)
 
 
 def _real_mechanism_payload(req: AnalyzeRequest, probe: Path) -> dict:
@@ -456,12 +480,8 @@ def test_skill_checks_are_optional_and_use_candidate_copy(tmp_path: Path, choose
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function preview() { AFTER }\n", encoding="utf-8"
         )
-        assert req.execute_skill_command is not None
-        with pytest.raises(PermissionError):
-            req.execute_skill_command((*command, "extra argument"))
-        if choose_to_run:
-            req.execute_skill_command(command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
+        ids = [_native_bash(req, command)] if choose_to_run else []
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
     report = run_analyst(
         work_dir=work,
         defect_batch=_batch(),
@@ -1463,10 +1483,8 @@ def test_check_log_survives_second_round(tmp_path: Path):
             f"function handleFail() {{ throw e; /* {n['fix']} */ }}\n",
             encoding="utf-8",
         )
-        assert req.execute_skill_command is not None
-        if n["fix"] == 1:
-            req.execute_skill_command(command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
+        ids = [_native_bash(req, command)] if n["fix"] == 1 else []
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
 
     run_analyst(
         work_dir=work,
@@ -1666,9 +1684,8 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
-        assert req.execute_skill_command is not None
-        req.execute_skill_command(command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
+        identifier = _native_bash(req, command)
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": [identifier]})
 
     report = run_analyst(
         work_dir=work,
@@ -1693,12 +1710,16 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
 
 
 @pytest.mark.parametrize("recheck", [False, True])
-def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: bool):
+@pytest.mark.parametrize("initial_result", ["passed", "failed"])
+def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: bool, initial_result: str):
     work = tmp_path / "repo"
     (work / "src").mkdir(parents=True)
     (work / "src" / "a.ts").write_text("function preview() { BEFORE }\n", encoding="utf-8")
     probe = tmp_path / "probe.py"
-    probe.write_text("print('checked contents')\n", encoding="utf-8")
+    script = "print('checked contents')\n"
+    if initial_result == "failed":
+        script += "from pathlib import Path\nraise SystemExit(int('BEFORE' in Path('src/a.ts').read_text()))\n"
+    probe.write_text(script, encoding="utf-8")
     command = (sys.executable, str(probe))
     skill = _declare_commands(tmp_path, command)
 
@@ -1706,13 +1727,12 @@ def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: 
         return AnalyzeResult(ok=True, source="sdk", payload=_real_mechanism_payload(req, probe))
 
     def fake_fix(req: FixRequest) -> FixResult:
-        assert req.execute_skill_command is not None
         source = Path(req.worktree_path, "src", "a.ts")
-        assert req.execute_skill_command(command).result == "passed"
+        ids = [_native_bash(req, command)]
         source.write_text("function preview() { AFTER }\n", encoding="utf-8")
         if recheck:
-            assert req.execute_skill_command(command).result == "passed"
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
+            ids.append(_native_bash(req, command))
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
 
     report = run_analyst(
         work_dir=work,
@@ -1729,7 +1749,7 @@ def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: 
     assert ticket.verifyStatus == ("passed" if recheck else "skipped")
     commands = ticket.suggestedVerify.commands or []
     assert len(commands) == (2 if recheck else 1)
-    assert commands[0]["result"] == "passed"
+    assert commands[0]["result"] == initial_result
     assert commands[0].get("candidateDigest") is None
     if recheck:
         assert commands[1]["candidateDigest"]
@@ -1817,9 +1837,8 @@ def test_check_log_uses_saved_attempt_id(tmp_path: Path):
         Path(req.worktree_path, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
-        assert req.execute_skill_command is not None
-        req.execute_skill_command(command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready"})
+        identifier = _native_bash(req, command)
+        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": [identifier]})
 
     run_analyst(
         work_dir=work,

@@ -18,7 +18,6 @@ Profile 过滤（frontmatter 顶层或 ``metadata.profiles``）：
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -56,7 +55,7 @@ PACKAGE_FIX_SKILLS = (
     "monorepo-workspace",
 )
 _SOURCE_RANK = {"explicit": 0, "bugfix": 1, "claude_dir": 2, "package": 3}
-SkillSource = Literal["package", "claude_dir", "bugfix", "explicit", "user_repair"]
+SkillSource = Literal["package", "claude_dir", "bugfix", "explicit"]
 
 
 @dataclass(frozen=True)
@@ -122,66 +121,51 @@ def discover_fix_skills(
     )
 
 
-def load_repair_skill(path: str | Path) -> InjectedSkill:
-    """Load the single user-selected repair instruction without repository merging."""
-    source = Path(path)
-    if source.is_dir():
-        source /= "SKILL.md"
-    try:
-        skill = _load_skill(source, source="user_repair", repo_id="user")
-    except UnicodeError as err:
-        raise ValueError(f"repair_skill must be UTF-8: {source}") from err
-    if skill is None or not skill.body.strip():
-        raise ValueError(f"repair_skill must be a readable, non-empty Skill: {source}")
-    repair_skill_commands(skill)
-    return skill
+@dataclass(frozen=True)
+class RepairSkill:
+    """User selection resolved by Claude Code, independently of overlay discovery."""
+
+    name: str
+    skill_md: Path | None = None
 
 
-def repair_skill_commands(skill: InjectedSkill | None) -> tuple[tuple[str, ...], ...]:
-    """Read explicitly declared argv arrays from the user Skill's Markdown fences."""
-    if skill is None or skill.source != "user_repair":
-        return ()
-    commands: list[tuple[str, ...]] = []
-    fence = ""
-    declaring = False
-    for number, line in enumerate(skill.body.splitlines(), 1):
-        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if not fence:
-            if match:
-                fence = match[1]
-                declaring = match[2].strip() == "repair-commands"
-            continue
-        if match and match[1].startswith(fence) and not match[2].strip():
-            fence = ""
-            declaring = False
-            continue
-        if not declaring or not line.strip():
-            continue
-        try:
-            argv = json.loads(line)
-        except ValueError:
-            argv = None
-        if not (
-            isinstance(argv, list) and argv
-            and all(isinstance(arg, str) and "\0" not in arg for arg in argv)
-            and argv[0].strip()
-        ):
-            raise ValueError(f"repair_skill {skill.skill_md}: expected a JSON argv array on body line {number}")
-        commands.append(tuple(argv))
-    if declaring:
-        raise ValueError(f"repair_skill {skill.skill_md}: unclosed repair-commands block")
-    return tuple(commands)
+def load_repair_skill(reference: str | Path, *, base: Path | None = None) -> RepairSkill:
+    name = str(reference).strip()
+    if not name:
+        raise ValueError("repair_skill must be a Skill name or path")
+    path = Path(name).expanduser()
+    if base is not None and not path.is_absolute():
+        path = base / path
+    if path.is_dir() or isinstance(reference, Path) or path.is_file() or "/" in name or chr(92) in name or name.endswith(".md"):
+        if path.is_dir():
+            path /= "SKILL.md"
+        if not path.is_file():
+            raise ValueError(f"repair_skill file does not exist: {path}")
+        return RepairSkill(path.parent.name if path.name == "SKILL.md" else path.stem, path.resolve())
+    return RepairSkill(name)
 
 
-def repair_skill_addon(skill: InjectedSkill | None) -> str:
+def repair_skill_addon(skill: RepairSkill | None, *, shell: bool = False) -> str:
     if skill is None:
         return ""
+    if skill.skill_md is not None:
+        load = (
+            f"Use Read to load the selected Skill at {str(skill.skill_md)!r}. "
+            "Resolve its references and supporting files relative to the Skill file."
+        )
+    else:
+        load = f"Invoke the native Claude Code Skill tool with {skill.name!r}."
+    commands = (
+        " Use Bash for scripts and commands directed by this Skill when useful. "
+        "Keep the project working directory as the base for project commands."
+        if shell else ""
+    )
     return (
-        f"\n\n## Required user repair Skill — {skill.name}\n"
-        "Apply these user instructions to planning and repair whenever relevant. "
-        "They take precedence over project and package Skills, within this Agent's phase, "
-        "evidence and output requirements. Explain any material instruction that cannot be applied.\n\n"
-        + skill.body.strip()
+        "\n\n## Required user repair Skill\n"
+        + load + " Load it before investigating or editing. Its applicable business "
+        "instructions take priority over project and built-in Skills. Follow its references "
+        "and verification guidance. Report any obstacle to loading or following it."
+        + commands
     )
 
 

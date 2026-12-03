@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bugfix_contracts.repair import EditDecision, Evidence, TaskContext
-from bugfix_platform.agents.analyst.evidence import validate_edit_decision
+from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 
 
 def _ctx(**kw) -> TaskContext:
@@ -38,8 +38,10 @@ def _decision(**kw) -> EditDecision:
     return EditDecision.model_validate(data)
 
 
-def test_placeholder_or_invalid_evidence_cannot_edit():
-    assert validate_edit_decision(_ctx(), _decision(mechanism="pending analysis"))
+def test_js_status_keyword_is_a_warning_and_invalid_evidence_cannot_edit():
+    decision = _decision(mechanism="Status.PENDING skips the preview retry")
+    assert not validate_edit_decision(_ctx(), decision)
+    assert placeholder_warning(decision)
     assert validate_edit_decision(
         _ctx(evidence=[{"evidenceId": "e1", "category": "tool_result", "validity": "invalid", "summary": "x"}]),
         _decision(),

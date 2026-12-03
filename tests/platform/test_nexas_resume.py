@@ -11,7 +11,7 @@ from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
 from tests.platform.test_batch_worktree import git, init_repo
 
 
-@pytest.mark.parametrize("feedback_format", ["json", "md"])
+@pytest.mark.parametrize("feedback_format", ["json", "md", "named"])
 def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format):
     import claude_agent_sdk
 
@@ -70,9 +70,16 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
             }
         if resumed:
             assert "Project preview convention." in system
-            assert "## Required user repair Skill — preview" in system
-            assert "User requires a retry guard." in system
-            assert system.index("Project preview convention.") < system.index("User requires a retry guard.")
+            assert "## Required user repair Skill" in system
+            if feedback_format == "named":
+                assert "'work:preview'" in system
+            else:
+                assert "SKILL.md" in system
+                assert str(repair_skill.parent) in options.add_dirs
+            assert "User requires a retry guard." not in system
+            assert "Skill" in options.allowed_tools
+            assert ("Bash" in options.allowed_tools) == (phases[-1] == "fix")
+            assert ("Bash" in options.disallowed_tools) == (phases[-1] != "fix")
             assert options.strict_mcp_config is False
             assert {"docs"} <= set(options.mcp_servers)
             assert options.setting_sources == ["user", "project", "local"]
@@ -102,8 +109,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     assert first["ok"], first["result"]
     latest = output / "defects" / "D1" / "latest.json"
     parent = json.loads(latest.read_text(encoding="utf-8"))["attemptId"]
-    feedback = tmp_path / f"feedback.{feedback_format}"
-    if feedback_format == "json":
+    feedback = tmp_path / ("feedback.md" if feedback_format == "md" else "feedback.json")
+    if feedback_format != "md":
         feedback.write_text(json.dumps({
             "defectId": "D1", "feedbackId": "f1", "kind": "supplement_fact",
             "observed": "Only fails after switching devices", "attemptId": parent,
@@ -116,7 +123,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
         ), encoding="utf-8")
     params = {
         "action": "resume", "artifact_dir": "round-1", "defect_id": "D1",
-        "feedback_file": feedback.name, "repair_skill": "user-skill",
+        "feedback_file": feedback.name, "repair_skill": "work:preview" if feedback_format == "named" else "user-skill",
         "project_integrations": True, "apply_fix": True, "analyze_mode": "sdk",
     }
     invalid = invoke({**params, "repair_skill": "missing/SKILL.md"})

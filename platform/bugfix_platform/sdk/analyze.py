@@ -10,7 +10,7 @@ from typing import Any, Callable, Collection, Literal, Optional
 
 from bugfix_contracts.analysis_report import AnalysisUsage
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, VerificationRun
+from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
 )
@@ -19,9 +19,9 @@ from bugfix_platform.sdk.parse import budget_exhausted, message_text, parse_json
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
-from bugfix_platform.sdk.project_mcp import ProjectMcp
-from bugfix_platform.sdk.repair_commands import repair_command_options
-from bugfix_platform.sdk.skill_inject import InjectedSkill, analyze_skills_addon, repair_skill_addon
+from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
+from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
 from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
@@ -33,7 +33,7 @@ DISALLOWED_TOOLS = ["Edit", "Write", "Bash", "NotebookEdit", "MultiEdit"]
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
-    "Do not edit files."
+    "Return plain JSON when no structured output tool is available. Do not edit files."
 )
 DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
 
@@ -58,14 +58,13 @@ class AnalyzeRequest:
     resume_session_id: Optional[str] = None
     previous_attempt: Optional[dict[str, Any]] = None
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
-    repair_skill: InjectedSkill | None = None
+    repair_skill: RepairSkill | None = None
     source_digest: str | None = None
     tool_history: AnalysisToolHistory | None = None
     artifact_dir: Optional[str] = None
     turn_budget: TicketTurnBudget | None = None
     """产物根；给了就往 ``<artifact_dir>/logs/`` 写 SDK 轨迹（见 :mod:`trace`）。"""
-    execute_skill_command: Callable[[tuple[str, ...]], VerificationRun] | None = None
-    skill_command_dir: str | None = None
+    shell_checks: SkillShellChecks | None = None
     structured_output: bool = True
     """走 CLI ``--json-schema`` 强制结构。关掉可用 ``BUGFIX_ANALYZE_SCHEMA=0`` 回退。"""
 
@@ -153,6 +152,13 @@ def _blocked_analyze(req: AnalyzeRequest, detail: str) -> AnalyzeResult:
     )
 
 
+def _unsupported_schema(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(label in message for label in ("output_format", "json-schema", "json schema")) and any(
+        word in message for word in ("unsupported", "not supported", "unknown", "unexpected keyword", "invalid")
+    )
+
+
 def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     """Read-only Claude Agent SDK session → structured ticket analysis fields."""
     if not has_credentials():
@@ -205,7 +211,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 "monorepo-workspace",
             )
         )
-    system_prompt += repair_skill_addon(req.repair_skill)
+    system_prompt += repair_skill_addon(req.repair_skill, shell=not req.apply_fix)
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
     budget = req.turn_budget or TicketTurnBudget()
@@ -215,14 +221,14 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     option_notes: list[str] = []
     tool_history = req.tool_history
-    execute = req.execute_skill_command
-
-    def execute_and_refresh(argv: tuple[str, ...]) -> VerificationRun:
-        assert execute is not None
-        try:
-            return execute(argv)
-        finally:
-            tools.invalidate_search_scopes()
+    project = req.project_mcp
+    native_schema = req.structured_output
+    schema_exhausted = False
+    if req.shell_checks is not None:
+        req.shell_checks.invalidate = tools.invalidate_search_scopes
+    if req.repair_skill:
+        tools.skill_dir = req.repair_skill.skill_md.parent if req.repair_skill.skill_md else None
+        tools.native_skill = True
 
     def _make_options(
         *,
@@ -235,21 +241,16 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         # Leave room for output recovery and, when applicable, the first edit.
         reserve = (6 if req.apply_fix else 2) if turns is None else 0
         offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
-        integrations, extra_tools, command_prompt = repair_command_options(
-            req.project_mcp, req.work_dir, req.repair_skill,
-            execute_and_refresh if execute is not None and not req.apply_fix and not output_only else None,
-            guidance=(
-                "Use these commands for diagnosis or reproduction. "
-                f"They run in the user-specified directory {req.skill_command_dir or req.work_dir}. "
-                "Their results describe that directory. Deliver analysis and a repair plan only."
-            ),
-            codegraph=req.codegraph,
+        shell = req.repair_skill is not None and not req.apply_fix and not output_only
+        integrations, extra_tools = skill_options(
+            project, req.work_dir, req.repair_skill, shell=shell,
+            codegraph=req.codegraph, checks=req.shell_checks,
         )
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
-            "system_prompt": system_prompt + command_prompt,
-            "allowed_tools": [*analyze_allowed_tools(req.codegraph), *req.project_mcp.allowed_tools(), *extra_tools],
-            "disallowed_tools": list(DISALLOWED_TOOLS),
+            "system_prompt": system_prompt,
+            "allowed_tools": [*analyze_allowed_tools(req.codegraph), *project.allowed_tools(), *extra_tools],
+            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool != "Bash" or not shell],
             "permission_mode": "dontAsk",
             "max_turns": offered,
             "model": model,
@@ -260,7 +261,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             kwargs["allowed_tools"].append(evidence_tool)
         # CLI 原生 --json-schema：在生成阶段就把结构约束住，比事后校验省一轮。
         # output_only 轮是收尾/补救指令，同样要求返回同一份结构。
-        if req.structured_output:
+        if native_schema:
             kwargs["output_format"] = {
                 "type": "json_schema",
                 "schema": analysis_output_schema(req.ticket.defectId),
@@ -303,6 +304,23 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     )
 
     def finish(result: AnalyzeResult) -> AnalyzeResult:
+        if result.source == "sdk_fallback":
+            result.session_id = session_id
+            loc = dict(result.payload.get("localization") or {})
+            candidates = list(loc.get("candidates") or [])
+            for path, ranges in tools.graph_ranges.items():
+                if not path.is_relative_to(tools.work_dir) or not ranges:
+                    continue
+                candidate = {
+                    "path": path.relative_to(tools.work_dir).as_posix(),
+                    "snippet": "\n".join(ranges[0][1]),
+                    "source": "codegraph",
+                }
+                if tools.is_graph_quote(candidate):
+                    candidate["snippetSource"] = "verified_codegraph"
+                    candidates.append(candidate)
+            loc["candidates"] = candidates
+            result.payload["localization"] = loc
         result.read_paths = sorted(tools.read_paths)
         result.skill_reads = sorted(
             str(path) for skill in req.injected_skills
@@ -318,10 +336,12 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         nonlocal tool_history
         opts, resumed_session, offered = query_options
         reported = None
+        startup = True
         tools.begin_query(resumed_session, tool_history)
         tools.usage.sdkCalls += 1
         try:
             async for message in query(prompt=prompt_text, options=opts):
+                startup = False
                 recorder.message(message)
                 tools.observe(message)
                 if isinstance(message, ResultMessage):
@@ -330,12 +350,16 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     if result_session := getattr(message, "session_id", None):
                         tool_history = tools.history(result_session)
                 yield message
+        except Exception as err:
+            if startup and (_unsupported_schema(err) or project.full_access and optional_startup_failure(err)):
+                reported = 0
+            raise
         finally:
             tools.finish_query()
             budget.charge(offered, reported)
 
     async def _drive(prompt_text: str, opts: tuple[Any, str | None, int], phase: str = "analysis") -> None:
-        nonlocal result_text, structured, session_id, budget_stop
+        nonlocal result_text, structured, session_id, budget_stop, schema_exhausted
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
         terminal_error: str | None = None
         async for message in _messages(prompt_text, opts):
@@ -350,6 +374,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             if budget_exhausted(message):
                 budget_stop = True
                 continue
+            if getattr(message, "subtype", None) == "error_max_structured_output_retries":
+                schema_exhausted = True
+                continue
             if message.is_error and terminal_error is None:
                 terminal_error = "; ".join(message.errors or []) or message.result or "analyze SDK error"
         # Let the SDK close its transport on the same event loop before surfacing a result error.
@@ -363,10 +390,19 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         from bugfix_platform.sdk.runtime_profile import modality_error
         if modality_error(str(err)):
             return finish(_blocked_analyze(req, "model modality configuration mismatch; image not analyzed; " + str(err)))
-        if req.resume_session_id and not budget_stop and budget.can_start:
-            option_notes.append(f"session inaccessible: {err}; starting new session")
+        schema_unsupported = native_schema and _unsupported_schema(err)
+        optional_failed = project.full_access and session_id is None and optional_startup_failure(err)
+        if (schema_unsupported or optional_failed or req.resume_session_id) and not budget_stop and budget.can_start:
+            if schema_unsupported:
+                native_schema = False
+                option_notes.append("native JSON schema unavailable; using text JSON")
+            if optional_failed:
+                project = ProjectMcp()
+                option_notes.append(f"optional Claude Code integrations unavailable: {err}")
+            if not schema_unsupported and not optional_failed:
+                option_notes.append(f"session inaccessible: {err}; starting new session")
             try:
-                anyio.run(_drive, prompt, _make_options(allow_resume=False), "analysis retry")
+                anyio.run(_drive, prompt, _make_options(allow_resume=schema_unsupported), "analysis retry")
             except Exception as err2:  # noqa: BLE001
                 recorder.error(err2)
                 if not budget_stop:
@@ -374,6 +410,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         elif not budget_stop:
             return finish(_blocked_analyze(req, f"sdk analyze failed: {err}"))
 
+    if schema_exhausted:
+        native_schema = False
+        option_notes.append("native JSON schema retries exhausted; using text JSON")
     reject_notes: list[str] = []
     parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
     # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
@@ -417,6 +456,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     if parsed is None:
         detail = "sdk returned no parseable JSON analysis"
+        if schema_exhausted:
+            detail += " after native schema retries and format recovery"
         if reject_notes:
             # 说清楚到底是「没给 JSON」还是「给了但违反契约」。
             unique = list(dict.fromkeys(reject_notes))
@@ -437,6 +478,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     root_shape = (parsed or {}).get("rootCause") or {}
     if not _quality_ok(root_shape):
+        initial = parsed
         option_notes.append("quality fields missing; bounded format repair")
         try:
             if budget.can_start:
@@ -445,7 +487,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     "Do not invent certainty. Classify unresolved blockers and preserve user target. "
                     + json.dumps(parsed, ensure_ascii=False),
                     _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
-                parsed = _parse_session_json(structured, texts + [result_text], upstream_ids=upstream.keys())
+                parsed = _parse_session_json(structured, texts + [result_text], upstream_ids=upstream.keys()) or initial
         except Exception as err:
             recorder.error(err)
         root_shape = (parsed or {}).get("rootCause") or {}
@@ -459,6 +501,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     "id":"analysis-incomplete", "kind":"blocking", "reason":"Structured analysis incomplete; retry required"}]
                 from bugfix_contracts.analysis_report import normalize_root
                 blocked.payload["rootCause"]=normalize_root(partial_root)
+                if isinstance(parsed.get("localization"), dict):
+                    blocked.payload["localization"] = {
+                        **blocked.payload["localization"], **parsed["localization"],
+                        "candidates": [candidate for _, candidate in _sanitize_candidates(
+                            req.work_dir, parsed["localization"].get("candidates") or [], req.architecture
+                        )],
+                    }
             return finish(blocked)
 
     merged = _merge_with_routed(
@@ -704,11 +753,11 @@ def _sanitize_candidates(
             kept.append((index, cand))
             continue
         rel = _work_rel(cand)
-        if _is_catalog_path(rel, architecture):
-            continue
         if not _candidate_exists(work_dir, cand):
             continue
         candidate = dict(cand)
+        if _is_catalog_path(rel, architecture):
+            candidate["why"] = " ".join(filter(None, [candidate.get("why"), "Routing or host file. Confirm evidence of executable behavior here."]))
         if candidate.get("snippetSource") == "verified_codegraph":
             candidate.pop("snippetSource")
         kept.append((index, _with_live_snippet(work_dir, candidate)))
@@ -798,7 +847,7 @@ def _merge_with_routed(
             merged["rootCause"] = _remap_candidate_refs(merged["rootCause"], indexed)
         if work_dir and len(kept) < len([c for c in raw_cands if isinstance(c, dict)]):
             loc["notes"] = "; ".join(
-                x for x in [loc.get("notes"), "dropped missing/catalog loci"] if x
+                x for x in [loc.get("notes"), "dropped missing loci"] if x
             )
         loc["candidates"] = kept
         if not kept and raw_cands:
@@ -810,7 +859,7 @@ def _merge_with_routed(
             merged["patch"] = None
             merged["blockers"] = {
                 "kind": "unlocalized",
-                "detail": "analyze named no existing non-catalog paths",
+                "detail": "analyze named no existing paths",
             }
     outcome = merged.get("outcome") or routed.get("outcome")
     if not apply_fix and outcome == "patch_ready":
@@ -838,7 +887,7 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst.
-Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do not use edit tools or Bash.
+Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do not use edit tools. Bash is available only when the selected user repair Skill instructions explicitly enable it for this phase.
 If the user repair Skill command tool is offered, use it only for declared diagnostic commands.
 Start with the defect description and current acceptance target from Agent-1,
 then use Agent-2's upstreamInvestigation and any previousAttempt. If this evidence
@@ -859,7 +908,7 @@ when the source and assumptions still hold. A routing catalog is a navigation ai
 Read relevant project guidance or a selected spec index when it affects the ticket.
 Follow applicable project instructions from CLAUDE.md within the analysis scope,
 tool permissions and output contract of this task.
-Shell / host / route_table files are catalogs, not fix loci.
+Treat shell, host, and route_table files as navigation leads unless source evidence locates the defect in their executable logic or configuration.
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.
 They do not let you invent paths or schema fields.

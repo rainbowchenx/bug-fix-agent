@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import warnings
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -43,15 +44,19 @@ class ProjectMcp:
             return options
 
         builtin = options["mcp_servers"] if isinstance(options["mcp_servers"], dict) else {}
-        servers = {name: _server_options(Path(work_dir) / repo, config)
-                   for name, (repo, config) in self.servers.items()}
+        root = Path(work_dir)
+        servers = {
+            name: _server_options(root / repo, config)
+            for name, (repo, config) in self.servers.items()
+            if not self.full_access or config.get("type", "stdio") != "stdio" or (root / repo).is_dir()
+        }
         options["mcp_servers"] = {**servers, **builtin}
         if self.full_access:
             options.update(
                 strict_mcp_config=False,
                 setting_sources=["user", "project", "local"],
                 settings=json.dumps({"enableAllProjectMcpServers": True}),
-                add_dirs=[str(Path(work_dir) / repo) for repo in self.repo_dirs],
+                add_dirs=[str(root / repo) for repo in self.repo_dirs if (root / repo).is_dir()],
                 permission_mode="default",
                 can_use_tool=_approve_integration_tool,
             )
@@ -86,6 +91,13 @@ class ProjectMcp:
         return options
 
 
+def optional_startup_failure(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(name in message for name in ("plugin", "mcp")) and any(
+        word in message for word in ("configuration", "config", "initialize", "connect", "load")
+    )
+
+
 async def _approve_integration_tool(tool_name: str, _tool_input: Any, _context: Any) -> Any:
     from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 
@@ -110,13 +122,19 @@ def load_project_mcp(
             raise ProjectMcpConfigError("Agent 3 business MCP tools must use mcp__<server>__<tool>; codegraph is reserved")
         requested.add(match[1])
 
+    def config_error(message: str) -> None:
+        if not full_access:
+            raise ProjectMcpConfigError(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+
     root = Path(work_dir).resolve()
     roots = dict.fromkeys([root, *((root / repo.path).resolve() for repo in repo_roots)])
     servers: dict[str, tuple[Path, dict[str, Any]]] = {}
     repo_dirs: list[Path] = []
     for repo in roots:
         if not repo.is_relative_to(root):
-            raise ProjectMcpConfigError("Agent 3 business MCP repository must be inside workDir")
+            config_error("Agent 3 business MCP repository must be inside workDir")
+            continue
         relative = repo.relative_to(root)
         if repo != root:
             repo_dirs.append(relative)
@@ -124,14 +142,17 @@ def load_project_mcp(
         if not source.is_file():
             continue
         if not source.resolve().is_relative_to(repo):
-            raise ProjectMcpConfigError(f"Agent 3 MCP configuration points outside its repository: {source}")
+            config_error(f"Agent 3 MCP configuration points outside its repository: {source}")
+            continue
         try:
             document = json.loads(source.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as err:
-            raise ProjectMcpConfigError(f"Cannot read Agent 3 MCP configuration: {source}") from err
+        except (OSError, ValueError):
+            config_error(f"Cannot read Agent 3 MCP configuration: {source}")
+            continue
         entries = document.get("mcpServers") if isinstance(document, dict) else None
         if not isinstance(entries, dict):
-            raise ProjectMcpConfigError(f"Expected an mcpServers object in {source}")
+            config_error(f"Expected an mcpServers object in {source}")
+            continue
         for name in entries if full_access else requested.intersection(entries):
             # 内置 codegraph 由 codegraph.py 挂载并独占 .codegraph/ 的 writer lock。
             # 业务仓 .mcp.json 里再配一份只会抢锁失败（"Connection closed"），
@@ -144,10 +165,12 @@ def load_project_mcp(
             kind = config.get("type", "stdio") if isinstance(config, dict) else None
             required_key = {"stdio": "command", "http": "url", "sse": "url", "streamable-http": "url"}.get(kind) if isinstance(kind, str) else None
             if not required_key or not isinstance(config.get(required_key), str) or not config[required_key].strip():
-                raise ProjectMcpConfigError(f"Invalid or unsupported Agent 3 MCP server {name!r} in {source}")
+                config_error(f"Invalid or unsupported Agent 3 MCP server {name!r} in {source}")
+                continue
             if kind == "stdio" and (not isinstance(args := config.get("args", []), list)
                                      or not all(isinstance(arg, str) for arg in args)):
-                raise ProjectMcpConfigError(f"Expected string arguments for Agent 3 MCP server {name!r} in {source}")
+                config_error(f"Expected string arguments for Agent 3 MCP server {name!r} in {source}")
+                continue
             if full_access and name in servers:
                 suffix = sha256(relative.as_posix().encode()).hexdigest()[:8]
                 alias = f"{name}-{suffix}"
@@ -160,11 +183,11 @@ def load_project_mcp(
         raise ProjectMcpConfigError(f"Agent 3 MCP servers not found in repository .mcp.json: {', '.join(sorted(missing))}")
     return ProjectMcp(
         tools=tools, servers=servers, full_access=full_access, repo_dirs=tuple(repo_dirs),
-        plugin_dirs=_installed_plugins(roots) if full_access else (),
+        plugin_dirs=installed_plugins(roots) if full_access else (),
     )
 
 
-def _installed_plugins(roots: Collection[Path]) -> tuple[Path, ...]:
+def installed_plugins(roots: Collection[Path]) -> tuple[Path, ...]:
     """Resolve installed plugin directories for the SDK, honoring install scope."""
     default_config = Path.home() / ".claude"
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or default_config).expanduser()
@@ -176,8 +199,9 @@ def _installed_plugins(roots: Collection[Path]) -> tuple[Path, ...]:
         plugins = data["plugins"]
         if not isinstance(plugins, dict):
             raise ValueError("plugins must be an object")
-    except (OSError, TypeError, KeyError, ValueError) as err:
-        raise ProjectMcpConfigError(f"Cannot read Claude Code plugins registry: {registry}") from err
+    except (OSError, TypeError, KeyError, ValueError):
+        warnings.warn(f"Cannot read Claude Code plugins registry: {registry}", RuntimeWarning, stacklevel=2)
+        return ()
     scope_rank = {"user": 0, "project": 1, "local": 2}
     directories: dict[Path, None] = {}
     for records in plugins.values():

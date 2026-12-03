@@ -12,13 +12,12 @@ from typing import Any, Callable, Literal, Optional
 
 from bugfix_contracts.analysis_report import SdkUsage
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
-from bugfix_platform.sdk.parse import parse_json_payload
-from bugfix_platform.sdk.project_mcp import ProjectMcp
-from bugfix_platform.sdk.repair_commands import repair_command_options
-from bugfix_platform.sdk.skill_inject import InjectedSkill, fix_skills_addon, repair_skill_addon
+from bugfix_platform.sdk.parse import message_text, parse_json_payload
+from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
+from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
@@ -39,9 +38,10 @@ class FixRequest:
     model: Optional[str] = None
     injected_skills: tuple[InjectedSkill, ...] = ()
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
-    repair_skill: InjectedSkill | None = None
+    repair_skill: RepairSkill | None = None
     turn_budget: TicketTurnBudget | None = None
-    execute_skill_command: Callable[[tuple[str, ...]], VerificationRun] | None = None
+    shell_checks: SkillShellChecks | None = None
+    source_dir: str | None = None
 
 
 @dataclass
@@ -141,7 +141,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         system_prompt = _FIX_SYSTEM_PROMPT + skills_system_addon(
             ("hierarchical-localization", "systematic-debugging")
         )
-    system_prompt += repair_skill_addon(req.repair_skill)
+    system_prompt += repair_skill_addon(req.repair_skill, shell=True)
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. Keep repairs in the supplied isolated worktree."
     texts: list[str] = []
@@ -153,42 +153,50 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         tag="[agent3-fix]",
     )
 
-    async def _run() -> None:
-        trace.begin("repair", prompt, tickets=[req.ticket.defectId])
+    session: str | None = None
+    started = False
+
+    async def _run(text: str, options: Any, turns: int | None, phase: str) -> None:
+        nonlocal session, started
+        trace.begin(phase, text, tickets=[req.ticket.defectId])
         usage.sdkCalls += 1
         terminal_error: str | None = None
         reported = None
         try:
-            async for message in query(prompt=prompt, options=options):
+            async for message in query(prompt=text, options=options):
+                started = True
                 trace.message(message)
                 if isinstance(message, ResultMessage):
                     record_sdk_usage(usage, message)
                     reported = getattr(message, "num_turns", None)
+                    session = getattr(message, "session_id", None) or session
                     if message.is_error:
                         if terminal_error is None:
                             terminal_error = "; ".join(message.errors or []) or message.result or "fix SDK error"
                         continue
-                    if isinstance(message.result, str) and message.result.strip():
-                        texts.append(message.result)
+                if isinstance(message, ResultMessage) or type(message).__name__ == "AssistantMessage":
+                    if body := message_text(message).strip():
+                        texts.append(body)
+        except Exception as err:
+            if not started and req.project_mcp.full_access and optional_startup_failure(err):
+                reported = 0
+            raise
         finally:
-            if offered is not None:
-                budget.charge(offered, reported)
+            if turns is not None:
+                budget.charge(turns, reported)
         if terminal_error is not None:
             raise RuntimeError(terminal_error)
 
-    try:
-        integrations, extra_tools, command_prompt = repair_command_options(
-            req.project_mcp, req.worktree_path, req.repair_skill, req.execute_skill_command,
-            guidance=(
-                "Use a declared command to reproduce the defect, prepare the environment, or verify the fix. "
-                "A check of an earlier edit does not verify later edits."
-            ),
+    def repair_options(project: ProjectMcp) -> Any:
+        integrations, extra_tools = skill_options(
+            project, req.worktree_path, req.repair_skill,
+            shell=req.repair_skill is not None, checks=req.shell_checks, project_source=req.source_dir,
         )
         options_kwargs = {
             "cwd": req.worktree_path,
-            "system_prompt": system_prompt + command_prompt,
-            "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools(), *extra_tools],
-            "disallowed_tools": list(DISALLOWED_TOOLS),
+            "system_prompt": system_prompt,
+            "allowed_tools": [*FIX_TOOLS, *project.allowed_tools(), *extra_tools],
+            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in extra_tools],
             "permission_mode": "dontAsk",
             "model": model,
             **integrations,
@@ -196,16 +204,45 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         }
         if offered is not None:
             options_kwargs["max_turns"] = offered
-        options = ClaudeAgentOptions(**sdk_options_env(options_kwargs))
-        anyio.run(_run)
+        return ClaudeAgentOptions(**sdk_options_env(options_kwargs))
+
+    detail = None
+    try:
+        try:
+            anyio.run(_run, prompt, repair_options(req.project_mcp), offered, "repair")
+        except Exception as err:
+            if started or not req.project_mcp.full_access or not optional_startup_failure(err):
+                raise
+            trace.error(err)
+            detail = f"optional Claude Code integrations unavailable: {err}"
+            anyio.run(_run, prompt, repair_options(ProjectMcp()), offered, "repair without optional integrations")
+        if session and not _has_fix_report(texts) and (remaining := budget.offer(2)) > 0:
+            try:
+                options = ClaudeAgentOptions(**sdk_options_env({
+                    "cwd": req.worktree_path,
+                    "resume": session,
+                    "model": model,
+                    "tools": [],
+                    "disallowed_tools": [*FIX_TOOLS, *DISALLOWED_TOOLS, "Skill", "Agent", "ToolSearch"],
+                    "permission_mode": "dontAsk",
+                    "max_turns": remaining,
+                    **ProjectMcp().sdk_options(req.worktree_path),
+                    **trace.sdk_options(ClaudeAgentOptions),
+                }))
+                anyio.run(
+                    _run, "Return the final repair report as plain JSON with semanticReviewStatus, "
+                    "semanticReviewExecuted, semanticReview, commitMessage and verificationToolIds. "
+                    "Use the edits and checks already performed.", options, remaining, "repair report recovery",
+                )
+            except Exception as err:
+                trace.error(err)
+        if session and not _has_fix_report(texts):
+            raise ValueError("repair session returned no valid semantic review report")
     except Exception as err:  # noqa: BLE001
         trace.error(err)
         return FixResult(
-            ok=False,
-            source="sdk_fallback",
-            detail=f"sdk fix failed: {err}",
-            payload={},
-            usage=usage,
+            ok=False, source="sdk_fallback", detail=f"sdk fix failed: {err}",
+            payload={}, usage=usage,
         )
     finally:
         trace.close()
@@ -217,6 +254,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         "semanticReviewStatus": review["status"],
         "semanticReviewExecuted": review["status"] != "not_executed",
     }
+    if review.get("verificationToolIds"):
+        payload["verificationToolIds"] = review["verificationToolIds"]
     if review.get("commitMessage"):
         payload["commitMessage"] = review["commitMessage"]
     return FixResult(
@@ -224,6 +263,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         source="sdk",
         payload=payload,
         usage=usage,
+        detail=detail,
     )
 
 
@@ -231,11 +271,13 @@ _FIX_SYSTEM_PROMPT = """You are Agent-3 fix editor.
 Apply the proposed fix already written in the analysis JSON.
 Use Edit/Write for file changes. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
-Do not commit, push, or use Bash. Run commands only through the provided user repair Skill command tool, if available. Do not invent extra features.
+Do not commit or push. Use Bash only for commands directed by the selected user repair Skill when available. Do not invent extra features.
 IRON LAW: if the analysis has no real root cause, make no edits.
 After editing, Read the files you changed. End with a JSON object:
 commitMessage: a concise Git subject describing the actual fix, with an optional body.
 Include the defect ID. Omit it when no files changed.
+verificationToolIds: list of recorded Bash tool IDs for checks of the final
+edited files, including failed and blocked checks. Omit setup and checks of earlier edits.
 semanticReviewStatus: passed | failed | not_executed
 semanticReviewExecuted: true only if you judged the actual edited lines
 semanticReview: how THIS diff restores expected behavior, whether success /
@@ -255,13 +297,22 @@ def _annotate_review(review: str, reason: str) -> str:
     return reason
 
 
-def _parse_semantic_review(texts: list[str]) -> dict[str, str]:
+def _has_fix_report(texts: list[str]) -> bool:
+    return any(
+        str(parsed.get("semanticReviewStatus") or parsed.get("reviewStatus")).lower() in _REVIEW_STATUSES
+        for text in texts if (parsed := parse_json_payload(text)) is not None
+    )
+
+
+def _parse_semantic_review(texts: list[str]) -> dict[str, Any]:
     for text in reversed(texts):
         parsed = parse_json_payload(text)
         if not isinstance(parsed, dict):
             continue
         raw_message = parsed.get("commitMessage")
-        message_fields = {}
+        message_fields: dict[str, Any] = {}
+        if isinstance(ids := parsed.get("verificationToolIds"), list):
+            message_fields["verificationToolIds"] = [identifier for identifier in ids if isinstance(identifier, str)]
         if isinstance(raw_message, str) and raw_message.strip():
             message_fields["commitMessage"] = raw_message.strip()
         review = str(parsed.get("semanticReview") or parsed.get("reviewConclusion") or "").strip()

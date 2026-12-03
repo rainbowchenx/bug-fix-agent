@@ -51,6 +51,7 @@ def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path,
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     project = load_project_mcp(work, [RepoRoot(path="nested")], full_access=True)
     isolated = tmp_path / "isolated"
+    (isolated / "nested").mkdir(parents=True)
     options = project.sdk_options(str(isolated))
     assert options["strict_mcp_config"] is False
     assert options["setting_sources"] == ["user", "project", "local"]
@@ -65,6 +66,9 @@ def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path,
     assert anyio.run(approve, "mcp__a-native-plugin__new-tool", {}, None).behavior == "allow"
     assert anyio.run(approve, "Skill", {}, None).behavior == "allow"
     assert anyio.run(approve, "Bash", {}, None).behavior == "deny"
+    unmounted = project.sdk_options(str(tmp_path / "no-submodule"))
+    assert unmounted["add_dirs"] == []
+    assert set(unmounted["mcp_servers"]) == {"docs"}
 
 
 def test_agent2_sdk_receives_full_integrations(tmp_path, monkeypatch):
@@ -252,3 +256,24 @@ def test_resume_cli_forwards_new_run_approval(monkeypatch):
         "--agent3-mcp-tool", TOOL,
     ]) == 0
     assert captured == [TOOL]
+
+
+def test_optional_mcp_config_and_plugin_errors_keep_healthy_services(tmp_path, monkeypatch):
+    from bugfix_contracts.code_knowledge import RepoRoot
+
+    missing = tmp_path / "broken"
+    missing.mkdir()
+    (missing / ".mcp.json").write_text("invalid JSON", encoding="utf-8")
+    write_mcp(tmp_path, {
+        "broken": {"type": "stdio", "command": "node", "args": [3]},
+        "docs": {"type": "http", "url": "http://localhost:1/mcp"},
+    })
+    registry = tmp_path / "claude" / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(registry.parent.parent))
+    with pytest.warns(RuntimeWarning) as logged:
+        mcp = load_project_mcp(tmp_path, [RepoRoot(path="broken")], full_access=True)
+    assert set(mcp.servers) == {"docs"}
+    assert not mcp.plugin_dirs
+    assert len(logged) == 3

@@ -16,7 +16,7 @@ from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
-from bugfix_platform.sdk.project_mcp import ProjectMcp
+from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_inject import InjectedSkill, cartography_skills_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
@@ -354,23 +354,25 @@ def query_cartography(
     cg = req.codegraph
     searches = SearchObservations(req.work_dir, cg.mcp_default_root() if cg else None)
 
+    project = req.project_mcp
+
     def _make_options(*, resume: str | None = None, turns: Optional[int] = None) -> Any:
-        hooks = None if req.project_mcp.full_access else _cartography_hooks()
+        hooks = None if project.full_access else _cartography_hooks()
         tools = cartography_allowed_tools()
         if not hooks:
             tools = [name for name in tools if name != "Bash"]
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
             "system_prompt": system_prompt,
-            "allowed_tools": [*tools, *req.project_mcp.allowed_tools()],
-            "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if req.project_mcp.full_access else list(DISALLOWED_TOOLS),
+            "allowed_tools": [*tools, *project.allowed_tools()],
+            "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if project.full_access else list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
             "max_turns": turns if turns is not None else max_turns,
             "model": model,
             "can_use_tool": _can_use_cartography_tool,
             "hooks": hooks,
         }
-        kwargs.update(req.project_mcp.sdk_options(req.work_dir, cg))
+        kwargs.update(project.sdk_options(req.work_dir, cg))
         kwargs.update(trace.sdk_options(ClaudeAgentOptions))
         if resume:
             kwargs["resume"] = resume
@@ -379,7 +381,7 @@ def query_cartography(
         try:
             return ClaudeAgentOptions(**kwargs)
         except TypeError:
-            if req.project_mcp.full_access:
+            if project.full_access:
                 raise
             kwargs.pop("resume", None)
             kwargs.pop("hooks", None)
@@ -500,7 +502,14 @@ def query_cartography(
                 )
 
     try:
-        anyio.run(_drive, prompt, _make_options())
+        try:
+            anyio.run(_drive, prompt, _make_options())
+        except Exception as err:
+            if not project.full_access or session_id or texts or not optional_startup_failure(err):
+                raise
+            trace.error(err)
+            project = ProjectMcp()
+            anyio.run(_drive, prompt, _make_options())
     except Exception as err:  # noqa: BLE001
         trace.error(err)
         if recorder is not None:
@@ -715,7 +724,7 @@ How to work:
    link, including dependencies outside the candidate list. Record the scope, the
    alternatives you checked and the smallest remaining check. Keep hypotheses tentative.
    Investigate the relevant execution path in depth; avoid unrelated modules.
-   Route tables, shells, hosts and entryPoints are not fix loci. If the ticket
+   Route tables, shells, hosts and entryPoints are secondary leads unless source evidence locates the defect in them. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
 4) Leave a turn to emit JSON. Incomplete is OK; set partial=true.
 

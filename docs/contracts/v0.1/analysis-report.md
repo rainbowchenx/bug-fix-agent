@@ -45,7 +45,7 @@
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
 | `suggestedVerify` | steps + executed（默认 false） |
 | `confidence` | high/medium/low |
-| `verifyStatus` | passed/failed/**skipped**（默认 skipped；非 GREEN 门禁） |
+| `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。blocked 表示环境阻塞。 |
 
 ## 0.3.0 主张、问题及反馈
 

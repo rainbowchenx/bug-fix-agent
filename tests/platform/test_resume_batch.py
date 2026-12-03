@@ -428,8 +428,11 @@ def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, mo
     assert filled_ticket_ids(root) == []
 
 
-@pytest.mark.parametrize("failure_mode", ["analysis", "verification", "commit", "turn_budget"])
-def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode):
+@pytest.mark.parametrize(("failure_mode", "omit_tool_ids"), [
+    ("analysis", False), ("verification", False), ("environment", False),
+    ("verification", True), ("environment", True), ("commit", False), ("turn_budget", False),
+])
+def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode, omit_tool_ids):
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
     from bugfix_platform.agents.analyst.feedback_document import _meta
     from bugfix_platform.agents.analyst.report_store import load_or_rebuild_analysis_report
@@ -438,7 +441,7 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     from bugfix_platform.sdk.analyze import AnalyzeResult, heuristic_analyze
     from bugfix_platform.sdk.fix import FixResult
     from tests.platform.test_batch_worktree import git, init_repo
-    from tests.platform.test_repair_entry import _declare_commands
+    from tests.platform.test_repair_entry import _declare_commands, _native_bash
 
     repo = tmp_path / "repo"
     target = "src/preview.js"
@@ -510,7 +513,11 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             "localization": {"candidates": [{"path": target, "why": "stale state", "snippet": current}]},
         })
 
-    check = (sys.executable, "-c", "import sys; print('verification failed'); sys.exit(1)")
+    script = (
+        "import sys; print('sh: vite: not found'); sys.exit(127)" if failure_mode == "environment"
+        else "import sys; print('verification failed'); sys.exit(1)"
+    )
+    check = (sys.executable, "-c", script)
 
     def fix(req):
         source = Path(req.worktree_path) / target
@@ -534,10 +541,10 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             req.turn_budget.charge(offered, 3)
         else:
             assert req.max_turns is None
-        if failure_mode == "verification" and calls == ["D1", "D2"]:
-            assert req.execute_skill_command(check).result == "failed"
+        ids = [_native_bash(req, check)] if failure_mode in {"verification", "environment"} and calls == ["D1", "D2"] else []
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": f"fix: apply {ticket}",
+            **({"verificationToolIds": ids} if not omit_tool_ids else {}),
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
             "semanticReview": "preview now returns the intended state",
         })
@@ -567,7 +574,8 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     assert "本轮成功：D1" in first["result"] and "本轮未选中：D3" in first["result"]
     reason = {
         "analysis": "RuntimeError: temporary analysis error",
-        "verification": "Verification of the final candidate failed or was blocked",
+        "verification": "Verification of the final candidate failed",
+        "environment": "Verification of the final candidate was blocked by the environment",
         "commit": "temporary commit failure",
         "turn_budget": "Ticket SDK turn budget exhausted before delivering a candidate",
     }[failure_mode]
@@ -588,6 +596,10 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     if apply_fix:
         assert failed.outcome == "plan_only" and failed.deliveryError == reason
         assert failed.diagnosticPatch and not failed.repairShas
+        if failure_mode in {"verification", "environment"}:
+            assert failed.verifyStatus == ("failed" if failure_mode == "verification" else "blocked")
+            receipt, = failed.suggestedVerify.commands
+            assert receipt["candidateDigest"] and receipt["logRef"]
         first_report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
         if failure_mode == "turn_budget":
             assert first_report["runtimeProfile"]["budgets"]["agent3MaxTurns"] == "34"
