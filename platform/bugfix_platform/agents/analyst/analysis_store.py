@@ -27,10 +27,21 @@ class SnapshotConflict(ValueError):
 def snapshot_digest(payload: dict[str, Any]) -> str:
     body = {k: v for k, v in payload.items() if k != "digest"}
     if isinstance(ticket := body.get("ticketReport"), dict):
-        optional_delivery = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError"}
-        body["ticketReport"] = {
-            key: value for key, value in ticket.items() if key not in optional_delivery or value is not None
+        added_optional = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage"}
+        ticket = {
+            key: value for key, value in ticket.items() if key not in added_optional or value is not None
         }
+        if isinstance(usage := ticket.get("analysisUsage"), dict):
+            added_counts = {
+                "duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed",
+            }
+            ticket["analysisUsage"] = {key: value for key, value in usage.items() if key not in added_counts or value}
+        if isinstance(loc := ticket.get("localization"), dict) and isinstance(loc.get("candidates"), list):
+            ticket["localization"] = {**loc, "candidates": [
+                {key: value for key, value in candidate.items() if key != "evidenceId" or value is not None}
+                for candidate in loc["candidates"]
+            ]}
+        body["ticketReport"] = ticket
     blob = json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 

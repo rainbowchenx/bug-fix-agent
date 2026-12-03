@@ -18,7 +18,9 @@ from bugfix_contracts.code_knowledge import (
 )
 from bugfix_contracts.common import Confidence
 
-from bugfix_platform.sdk.match_payload import git_head, normalize_observed_path, verify_code_reference
+from bugfix_platform.sdk.match_payload import (
+    git_head, normalize_observed_path, reference_evidence_id, verify_code_reference,
+)
 
 _ALLOWED_SOURCE = {"codegraph", "grep", "heuristic", "claude_md", "model_reported"}
 _ALLOWED_CONF: set[str] = {"high", "medium", "low"}
@@ -427,7 +429,11 @@ def verify_fact_references(
                     ref = checked
             if ref is not None and validity == "unverified" and on_unverified is not None:
                 on_unverified(match.defectId, index)
-            facts.append(fact.model_copy(update={"validity": validity, "reference": ref, "source": "model_reported"}))
+            facts.append(fact.model_copy(update={
+                "validity": validity, "reference": ref, "source": "model_reported",
+                "evidenceId": reference_evidence_id(match.defectId, ref)
+                if ref is not None and validity == "reference_verified" else None,
+            }))
         scopes = []
         for cand in match.candidates or []:
             rel = _candidate_rel(cand.repoPath if hasattr(cand, "repoPath") else ".", cand.path)

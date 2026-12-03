@@ -5,6 +5,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
+from bugfix_contracts.repair import AnalysisSearchRecord
 
 CODE_KNOWLEDGE_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 
@@ -52,6 +53,7 @@ class InvestigationFact(BaseModel):
     reference: Optional[CodeReference] = None
     validity: FactValidity = "unverified"
     source: FactSource = "model_reported"
+    evidenceId: Optional[str] = None
 
 
 class ParseIssue(BaseModel):
@@ -161,6 +163,7 @@ class CodeKnowledge(BaseModel):
     workDir: str = Field(min_length=1)
     investigationRuns: list[dict[str, Any]] = Field(default_factory=list)
     investigationProgress: dict[str, Any] = Field(default_factory=dict)
+    investigationSearches: list[AnalysisSearchRecord] = Field(default_factory=list)
     partial: bool = False
     generatedAt: str = Field(min_length=1)
     repoRoots: list[RepoRoot] = Field(default_factory=list)

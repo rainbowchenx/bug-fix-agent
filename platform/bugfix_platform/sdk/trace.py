@@ -13,6 +13,8 @@ from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any, Iterator, Literal, Optional
 
+from bugfix_contracts.analysis_report import SdkUsage
+
 # 单行摘要上限：stdout 总共 64 KB，按 20-30 轮估算，每行控在 150 字符内很安全。
 _SUMMARY_LINE_MAX = 150
 
@@ -122,6 +124,21 @@ def format_usage(usage: Any, cost: Any = None) -> str:
     """``tok in=90.9k out=23.7k cache=693.8k cost=$1.43`` —— 一行说明这次花了多少。"""
     totals = usage_totals(usage)
     return _format_totals(totals, cost)
+
+
+def record_sdk_usage(usage: SdkUsage, message: Any) -> None:
+    usage.sdkResults += 1
+    if type(turns := getattr(message, "num_turns", None)) is int and turns >= 0:
+        usage.turnReports += 1
+        usage.turns += turns
+    raw = getattr(message, "usage", None)
+    totals = usage_totals(raw)
+    if totals:
+        usage.usageReports += 1
+    usage.inputTokens += totals.get("input", 0)
+    usage.outputTokens += totals.get("output", 0)
+    usage.cacheReadTokens += totals.get("cache_read", 0)
+    usage.cacheWriteTokens += totals.get("cache_write", 0)
 
 
 def _format_totals(totals: dict[str, int], cost: Any = None) -> str:

@@ -49,6 +49,12 @@ def test_inline_json_allows_line_comments(nx):
     assert nx["_inline_json"](text)[0] == {"defect_batch": "x.json"}
 
 
+@pytest.mark.parametrize("turns", [True, 1, 0, -1, 2.5, "48", None])
+def test_rejects_invalid_agent3_max_turns(nx, turns):
+    with pytest.raises(ValueError, match="agent3_max_turns"):
+        nx["_validate"]({"action": "resume", "agent3_max_turns": turns})
+
+
 @pytest.mark.parametrize("text", ["", r"E:\work\task-params.json", '{"a": 1', "not json at all"])
 def test_inline_json_returns_none_when_not_json(nx, text):
     assert nx["_inline_json"](text) is None

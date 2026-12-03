@@ -73,6 +73,7 @@ def test_artifact_error_cannot_be_complete():
 
 def test_resume_skips_complete_journal_not_partial(tmp_path):
     from bugfix_platform.agents.cartographer.investigation import investigate_groups
+    from bugfix_contracts.repair import AnalysisSearchRecord
     from tests.platform.test_investigation_batches import request, complete
 
     req = request(tmp_path / "repo", 17)
@@ -80,7 +81,11 @@ def test_resume_skips_complete_journal_not_partial(tmp_path):
 
     def runner(r):
         calls.append([t.defectId for t in r.defect_batch.tickets])
-        return complete(r)
+        result = complete(r)
+        result.knowledge.investigationSearches = [
+            AnalysisSearchRecord(key=calls[-1][0], scope="src", digest="d", result="searched src"),
+        ]
+        return result
 
     artifacts = tmp_path / "art"
     first = investigate_groups(req, runner, max_groups=1, artifact_dir=artifacts, resume_dir=artifacts)
@@ -89,6 +94,7 @@ def test_resume_skips_complete_journal_not_partial(tmp_path):
     assert len(calls) == 2
     assert calls[1][0] == "8"
     assert sum(m.investigationStatus == "complete" for m in second.knowledge.defectCodeMatches) == 16
+    assert [record.key for record in second.knowledge.investigationSearches] == ["0", "8"]
     journal = (artifacts / "agent2" / "progress.json").read_text(encoding="utf-8")
     assert "complete" in journal
     assert "cacheKey" in journal

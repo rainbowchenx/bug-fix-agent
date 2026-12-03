@@ -32,6 +32,7 @@ def run_analyst(
     open_mr: bool = False,
     apply_fix: Optional[bool] = None,
     analyze_mode: Optional[str] = None,
+    agent3_max_turns: int | None = None,
     extra_skill_dirs: Optional[Sequence[str | Path]] = None,
     agent3_mcp_tools: Sequence[str] = (),
     project_integrations: bool = False,
@@ -68,6 +69,7 @@ def run_analyst(
         open_mr: 只改报告 ``integrateMode`` 标志。
         apply_fix: 是否跑第二段改码；``None`` 时看 ``BUGFIX_APPLY_FIX``。
         analyze_mode: ``heuristic`` / ``sdk``；``None`` 时看环境变量。
+        agent3_max_turns: 显式设置时，分析与改码共享的逐票 SDK 轮次预算。
         extra_skill_dirs: 与 Agent-2 相同的仓特异性 skill 根目录。
         agent3_mcp_tools: 本次允许的业务 MCP 工具全名，按仓内 .mcp.json 查找服务器。
         analyze_fn: 可注入的 ``AnalyzeRunner``（测试用）。
@@ -83,6 +85,8 @@ def run_analyst(
         通过 ``validate_analysis_report`` 的 ``AnalysisReport``。
     """
     from bugfix_platform.sdk.runtime_profile import runtime_profile, skill_discovery
+    if agent3_max_turns is not None and (type(agent3_max_turns) is not int or agent3_max_turns < 2):
+        raise ValueError("agent3_max_turns must be an integer >= 2")
     work_dir = str(work_dir)
     want_fix = apply_fix_from_env(apply_fix)
     project_mcp = load_project_mcp(work_dir, code_knowledge.repoRoots, agent3_mcp_tools, full_access=project_integrations)
@@ -146,6 +150,7 @@ def run_analyst(
             batch=batch,
             source_dir=work_dir,
             preserve_filled_form=preserve_filled_form,
+            agent3_max_turns=agent3_max_turns,
         )
 
         for t in defect_batch.tickets:
@@ -195,8 +200,11 @@ def run_analyst(
                 "path": str(repair_skill.skill_md), "selected": True,
                 "applied": False, "reason": "required in SDK prompts; application not independently verified",
             })
+        profile = runtime_profile().model_dump()
+        if agent3_max_turns is not None:
+            profile["budgets"]["agent3MaxTurns"] = str(agent3_max_turns)
         report = {
-            "runtimeProfile": runtime_profile().model_dump(),
+            "runtimeProfile": profile,
             "skillDiscovery": skill_details,
             "schemaVersion": ANALYSIS_REPORT_SCHEMA_VERSION,
             "productLine": defect_batch.productLine,

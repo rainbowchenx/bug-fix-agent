@@ -6,12 +6,14 @@ import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Callable, Collection, Literal, Optional
 
 from bugfix_contracts.analysis_report import AnalysisUsage
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.repair import AnalysisToolHistory, VerificationRun
-from bugfix_platform.sdk.analyze_evidence import select_investigation
+from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, VerificationRun
+from bugfix_platform.sdk.analyze_evidence import (
+    bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
+)
 from bugfix_platform.sdk.analyze_tools import AnalysisTools
 from bugfix_platform.sdk.parse import budget_exhausted, message_text, parse_json_payload
 from bugfix_platform.sdk.credentials import has_credentials
@@ -51,6 +53,8 @@ class AnalyzeRequest:
     spec_atlas: Optional[dict[str, Any]] = None
     codegraph: Optional[CodeGraphStatus] = None
     investigation: Optional[dict[str, Any]] = None
+    investigation_packet: Optional[dict[str, Any]] = None
+    upstream_searches: tuple[AnalysisSearchRecord, ...] = ()
     resume_session_id: Optional[str] = None
     previous_attempt: Optional[dict[str, Any]] = None
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
@@ -167,12 +171,23 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         return _blocked_analyze(req, f"claude-agent-sdk not installed ({err})")
 
     investigation = _select_investigation(req)
-    prompt = _build_prompt(req, investigation=investigation)
+    upstream = {ref["evidenceId"]: ref for ref in investigation.get("verifiedReferences", [])}
+    prompt_packet, deferred = prompt_investigation(investigation)
+    prompt = _build_prompt(req, investigation=prompt_packet)
+    evidence_name = "bugfix-evidence"
+    while evidence_name in req.project_mcp.servers:
+        evidence_name += "-internal"
+    evidence_tool = f"mcp__{evidence_name}__get"
+    if deferred:
+        prompt += f"Use {evidence_tool} by evidence ID to retrieve only a needed deferred quotation.\n"
     tools = AnalysisTools(
         req.work_dir,
         source_digest=req.source_digest,
         graph_root=req.codegraph.mcp_default_root() if req.codegraph else None,
         full_read_paths=[*(str(skill.skill_md) for skill in req.injected_skills), *(req.ticket.attachmentRefs or [])],
+        upstream_references=list(upstream.values()),
+        upstream_searches=req.upstream_searches,
+        prefer_codegraph=bool(req.codegraph and req.codegraph.ready),
     )
     tools.usage.reusedReferences = len(investigation.get("verifiedReferences", []))
     model = model_from_env(req.model)
@@ -200,6 +215,14 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     option_notes: list[str] = []
     tool_history = req.tool_history
+    execute = req.execute_skill_command
+
+    def execute_and_refresh(argv: tuple[str, ...]) -> VerificationRun:
+        assert execute is not None
+        try:
+            return execute(argv)
+        finally:
+            tools.invalidate_search_scopes()
 
     def _make_options(
         *,
@@ -214,7 +237,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
         integrations, extra_tools, command_prompt = repair_command_options(
             req.project_mcp, req.work_dir, req.repair_skill,
-            req.execute_skill_command if not req.apply_fix and not output_only else None,
+            execute_and_refresh if execute is not None and not req.apply_fix and not output_only else None,
             guidance=(
                 "Use these commands for diagnosis or reproduction. "
                 f"They run in the user-specified directory {req.skill_command_dir or req.work_dir}. "
@@ -232,6 +255,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             "model": model,
         }
         kwargs.update(integrations)
+        if deferred and not output_only:
+            kwargs["mcp_servers"] = {**kwargs["mcp_servers"], evidence_name: evidence_server(evidence_name, upstream)}
+            kwargs["allowed_tools"].append(evidence_tool)
         # CLI 原生 --json-schema：在生成阶段就把结构约束住，比事后校验省一轮。
         # output_only 轮是收尾/补救指令，同样要求返回同一份结构。
         if req.structured_output:
@@ -349,7 +375,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             return finish(_blocked_analyze(req, f"sdk analyze failed: {err}"))
 
     reject_notes: list[str] = []
-    parsed = _parse_session_json(structured, texts + [result_text], reject_notes)
+    parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
     # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
     # 不合契约」的分析（典型是 duplicate claimId）同样值得再问一次 —— 那是一次
     # 已经付过费的会话，直接判死太浪费。
@@ -382,7 +408,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             recorder.error(err)
         retry_notes: list[str] = []
         parsed = _parse_session_json(
-            structured, texts + salvage_texts + [result_text], retry_notes
+            structured, texts + salvage_texts + [result_text], retry_notes, upstream_ids=upstream.keys(),
         )
         reject_notes = retry_notes or reject_notes
         if parsed is not None:
@@ -419,7 +445,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     "Do not invent certainty. Classify unresolved blockers and preserve user target. "
                     + json.dumps(parsed, ensure_ascii=False),
                     _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
-                parsed = _parse_session_json(structured, texts + [result_text])
+                parsed = _parse_session_json(structured, texts + [result_text], upstream_ids=upstream.keys())
         except Exception as err:
             recorder.error(err)
         root_shape = (parsed or {}).get("rootCause") or {}
@@ -441,6 +467,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         work_dir=req.work_dir,
         architecture=req.architecture,
         apply_fix=req.apply_fix,
+        upstream=upstream,
     )
     # 结构由 CLI --json-schema 在生成阶段保证；这里只做程序侧填充后的最终核对，
     # 留痕便于发现「schema 放行但契约仍拒绝」的偏差，不再回灌模型。
@@ -549,7 +576,9 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
     }
 
 
-def parse_analyze_payload(raw: Any, notes: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
+def parse_analyze_payload(
+    raw: Any, notes: Optional[list[str]] = None, *, upstream_ids: Collection[str] = (),
+) -> Optional[dict[str, Any]]:
     """解析一份模型输出；失败返回 ``None``，并把原因追加到 ``notes``。
 
     失败分两类，**必须区分开**，否则日志会误导：
@@ -566,7 +595,7 @@ def parse_analyze_payload(raw: Any, notes: Optional[list[str]] = None) -> Option
     if parsed is None:
         return None
     try:
-        return _normalize_payload(parsed)
+        return _normalize_payload(parsed, upstream_ids)
     except (ValueError, TypeError) as err:
         if notes is not None:
             reason = f"{type(err).__name__}: {err}"
@@ -576,19 +605,19 @@ def parse_analyze_payload(raw: Any, notes: Optional[list[str]] = None) -> Option
 
 
 def _parse_session_json(
-    structured: Any, texts: list[str], notes: Optional[list[str]] = None
+    structured: Any, texts: list[str], notes: Optional[list[str]] = None, *, upstream_ids: Collection[str] = (),
 ) -> Optional[dict[str, Any]]:
-    parsed = parse_analyze_payload(structured, notes)
+    parsed = parse_analyze_payload(structured, notes, upstream_ids=upstream_ids)
     if parsed is not None:
         return parsed
     for text in reversed(texts):
-        parsed = parse_analyze_payload(text, notes)
+        parsed = parse_analyze_payload(text, notes, upstream_ids=upstream_ids)
         if parsed is not None:
             return parsed
     return None
 
 
-def _normalize_payload(data: dict[str, Any]) -> dict[str, Any]:
+def _normalize_payload(data: dict[str, Any], upstream_ids: Collection[str] = ()) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "outcome" in data and isinstance(data["outcome"], str):
         out["outcome"] = data["outcome"]
@@ -597,6 +626,7 @@ def _normalize_payload(data: dict[str, Any]) -> dict[str, Any]:
         root = dict(data["rootCause"])
         candidates = (data.get("localization") or {}).get("candidates") or []
         allowed_refs = {f"candidate:{i}" for i in range(1, len(candidates)+1)}
+        allowed_refs.update(upstream_ids)
         allowed_refs.update(str(c.get("path")) for c in candidates if c.get("path"))
         claims=[]
         for original in root.get("claims") or []:
@@ -665,12 +695,13 @@ def _sanitize_candidates(
     work_dir: Optional[str],
     candidates: list[Any],
     architecture: Optional[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    kept: list[dict[str, Any]] = []
-    if not work_dir:
-        return [c for c in candidates if isinstance(c, dict) and c.get("path")]
-    for cand in candidates:
+) -> list[tuple[int, dict[str, Any]]]:
+    kept: list[tuple[int, dict[str, Any]]] = []
+    for index, cand in enumerate(candidates, 1):
         if not isinstance(cand, dict) or not cand.get("path"):
+            continue
+        if not work_dir:
+            kept.append((index, cand))
             continue
         rel = _work_rel(cand)
         if _is_catalog_path(rel, architecture):
@@ -680,12 +711,32 @@ def _sanitize_candidates(
         candidate = dict(cand)
         if candidate.get("snippetSource") == "verified_codegraph":
             candidate.pop("snippetSource")
-        kept.append(_with_live_snippet(work_dir, candidate))
+        kept.append((index, _with_live_snippet(work_dir, candidate)))
     return kept
+
+
+def _remap_candidate_refs(
+    root: dict[str, Any], kept: list[tuple[int, dict[str, Any]]],
+) -> dict[str, Any]:
+    positions = {f"candidate:{original}": f"candidate:{new}" for new, (original, _) in enumerate(kept, 1)}
+    updated = dict(root)
+    for field, refs in (("claims", "evidenceRefs"), ("questions", "newEvidenceRefs")):
+        if isinstance(items := updated.get(field), list):
+            updated[field] = [
+                {**item, refs: [
+                    positions.get(ref, "removed-" + ref)
+                    if isinstance(ref, str) and ref.startswith("candidate:") else ref
+                    for ref in item.get(refs) or []
+                ]}
+                for item in items if isinstance(item, dict)
+            ]
+    return updated
 
 
 def _with_live_snippet(work_dir: str, cand: dict[str, Any]) -> dict[str, Any]:
     out = dict(cand)
+    if out.get("snippetSource") == "verified_agent2":
+        return out
     cited = str(out.get("snippet") or out.get("excerpt") or "").strip()
     if cited:
         out["snippet"] = cited
@@ -731,15 +782,20 @@ def _merge_with_routed(
     work_dir: Optional[str] = None,
     architecture: Optional[dict[str, Any]] = None,
     apply_fix: bool = False,
+    upstream: Optional[dict[str, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     merged = dict(routed)
     merged.update(parsed)
     if "localization" not in parsed and routed.get("localization"):
         merged["localization"] = routed["localization"]
+    bind_upstream_locations(merged, upstream or {})
     loc = dict(merged.get("localization") or {})
     raw_cands = loc.get("candidates") or []
     if isinstance(raw_cands, list):
-        kept = _sanitize_candidates(work_dir, raw_cands, architecture)
+        indexed = _sanitize_candidates(work_dir, raw_cands, architecture)
+        kept = [candidate for _, candidate in indexed]
+        if len(kept) != len(raw_cands) and isinstance(merged.get("rootCause"), dict):
+            merged["rootCause"] = _remap_candidate_refs(merged["rootCause"], indexed)
         if work_dir and len(kept) < len([c for c in raw_cands if isinstance(c, dict)]):
             loc["notes"] = "; ".join(
                 x for x in [loc.get("notes"), "dropped missing/catalog loci"] if x
@@ -813,7 +869,11 @@ localization{candidates,notes}, blockers, confidence, suggestedVerify{steps,exec
 The response schema is enforced by the runtime; follow it exactly and do not add fields.
 rootCause.claims is an array of {claimId,statement,role:fact|hypothesis|conclusion,
 status:supported|conditional|unverified|refuted,evidenceRefs,assumptions}.
-Use evidenceRefs candidate:1, candidate:2, etc. pointing to localization candidates, or their exact path. A reference identifies supporting material; it does not by itself prove runtime causation.
+Use the exact evidenceId from verifiedReferences in evidenceRefs and newEvidenceRefs.
+For evidence you collect in this session, use candidate:1, candidate:2, etc. or
+the exact localization path. When a file has more than one candidate, use the
+candidate index or evidence ID. A reference identifies supporting material; it does not
+by itself prove runtime causation.
 rootCause.questions is an array (possibly empty) of {id,kind:blocking|choice|verification|follow_up,
 reason,relatedClaimIds,requestedEvidence,category:product|fact|implementation,status:open|answered|resolved,
 newEvidenceRefs}. openQuestions is its human-readable projection.
@@ -832,8 +892,10 @@ Respect the current expected behavior, especially user-confirmed changes. Do not
 replace a confirmed removal requirement by fixing a different behavior. Separate
 incidental robustness findings from this ticket's causal claims. If requirements
 conflict, explain the conflict rather than changing the target.
-Each localization.candidates[] item MUST include path and a verbatim 1–8 line snippet
-from a verifiedReference, a runtime-verified CodeGraph block,
+For an upstream location, include path and the verifiedReference evidenceId. The
+application supplies the quotation. If you cite the ID in a claim, you may omit
+its location entirely. Other localization candidates must include path and a
+verbatim 1–8 line snippet from a runtime-verified CodeGraph block,
 an applicable prior verified quotation on unchanged source,
 or a live range you Read. Explain why the fragment matters to the reported failure.
 Optional: symbol, excerpt. Omitting snippet is a locator only
@@ -908,7 +970,9 @@ def select_ticket_spec_dirs(
 
 
 def _select_investigation(req: AnalyzeRequest) -> dict[str, Any]:
-    return select_investigation(req.work_dir, req.investigation or {}, req.routed)
+    if req.investigation_packet is not None:
+        return req.investigation_packet
+    return select_investigation(req.work_dir, req.investigation or {}, req.routed, defect_id=req.ticket.defectId)
 
 
 def _analysis_turns(req: AnalyzeRequest) -> int:
@@ -916,6 +980,8 @@ def _analysis_turns(req: AnalyzeRequest) -> int:
         return 2
     if req.ticket.pool == "needs_info":
         return 5
+    if not req.apply_fix and req.turn_budget and req.turn_budget.configured_limit is not None:
+        return req.turn_budget.configured_limit
     return 18
 
 

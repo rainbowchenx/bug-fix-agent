@@ -77,6 +77,7 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 | `cartography_profile` | 否 | `device_web` / `micro_frontend` / `electron_node`；**不给会明显降质** |
 | `cartography_mode` | 否 | `sdk` / `heuristic` |
 | `analyze_mode` | 否 | `sdk` / `heuristic` |
+| `agent3_max_turns` | 否 | 例如 `48`，首跑和续跑都可指定，每张票单独计数 |
 | `ticket_ids` | 否 | 字符串数组，只跑这些票 |
 | `apply_fix` | 否 | 默认关（只出方案，不改码） |
 | `artifact_dir` | 否 | 缺省 `run` 落 `<work_dir>/.bugfix-runs/<时间戳>`，成功后更新 `LATEST` 指针；`resume` 缺省读该指针 |
@@ -146,11 +147,17 @@ Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，�
 产物本身（`analysis-report.json` / `code-knowledge.json` / 逐票快照）落在
 `artifact_dir`。
 
-Agent3 SDK 分析优先使用在当前工作树重新核对过的 Agent2 源码引用。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。内置 `Read` 对普通源码每次最多返回 80 行。恢复同一个 SDK 会话后，文件摘要一致的已读范围可以复用。搜索按查询范围核对源码摘要，范围内的源码有变化时允许重新搜索。未指定 CodeGraph 项目目录时使用工作区摘要。 Agent3 会逐行核对 CodeGraph 返回的带行号源码，匹配当前工作树的片段可直接引用。
+Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已验证的源码证据、已查范围和剩余问题。Agent3 按稳定证据 ID 引用源码，程序填入原始片段并在当前工作树核对文件摘要。较长证据集按 ID 提供完整片段。现有证据足够时可直接完成分析。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。普通源码每次 `Read` 最多返回 80 行。
 
-Agent3 每票每次执行共用最多 24 个 SDK 轮次，覆盖分析、恢复失败后的重试、结果补救、反馈收尾和改码重试。首轮分析按票面信息和已有证据分配轮次。报告的 `sdkTurnBudgetUsed` 包含 SDK 未上报轮数时按获准上限加一轮保守计入的额度。为覆盖 Claude CLI 工具调用后的终止轮，剩余不足两轮时结束本次执行。
+首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
-`analysis-report.json` 每票的 `analysisUsage` 记录本轮 Agent3 分析的 SDK 轮次、输入/输出及缓存 token，以及 `Read`、CodeGraph、Grep/Glob 的请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错；中断而未返回结果的请求仍保留在请求数中。报告还记录 `Read` 成功返回的文本行数和 UTF-8 字节数。统计包含分析补救与收尾轮，`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
+在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮预算。参数接收大于等于 2 的整数。分析、会话恢复重试、结果补救、反馈收尾以及改码和重试共用该预算。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算，改码会话沿用 Claude CLI 默认轮次设置。
+
+只出方案时，普通票的首轮分析可使用所设预算，并为补救预留轮次。启用改码时，普通票首轮分析最多分配 18 轮，余量可用于补救和改码。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
+
+`analysis-report.json` 每票的 `analysisUsage` 记录分析、补救和收尾的 SDK 轮次、输入/输出及缓存 token。 `reusedReferences` 是可引用的 Agent2 证据数，`upstreamReferencesUsed` 是当轮结论、问题或定位实际引用的有效证据数，按证据 ID 去重。 `duplicateReadsBlocked` 和 `duplicateSearchesBlocked` 记录重复拦截，`upstreamReadsBlocked` 和 `upstreamSearchesReused` 记录来自 Agent2 的子集。
+
+`Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次和 token。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
 
 #### 进 `output_files` 的三份产物
 

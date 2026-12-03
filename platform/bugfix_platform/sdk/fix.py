@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
+from bugfix_contracts.analysis_report import SdkUsage
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.sdk.credentials import has_credentials
@@ -19,7 +20,7 @@ from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.repair_commands import repair_command_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
-from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
@@ -49,6 +50,7 @@ class FixResult:
     payload: dict[str, Any]
     source: Literal["sdk", "sdk_fallback", "skipped"] = "skipped"
     detail: Optional[str] = None
+    usage: SdkUsage | None = None
 
 
 FixRunner = Callable[[FixRequest], FixResult]
@@ -124,8 +126,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         )
 
     budget = req.turn_budget or TicketTurnBudget()
-    # 修复阶段不设轮次上限：待改文件数由方案决定，改 35 个 i18n 文件用了 79 轮。
-    # 分析阶段的预算仍然生效，这里只在预算耗尽时拒绝启动，不预先截断单次会话。
+    # 只有提供上限的调用才从剩余的逐票预算分配轮次。
     if req.max_turns is None:
         offered = None
     else:
@@ -144,6 +145,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. Keep repairs in the supplied isolated worktree."
     texts: list[str] = []
+    usage = SdkUsage()
 
     trace = open_recorder(
         req.artifact_dir,
@@ -153,12 +155,14 @@ def run_claude_fix(req: FixRequest) -> FixResult:
 
     async def _run() -> None:
         trace.begin("repair", prompt, tickets=[req.ticket.defectId])
+        usage.sdkCalls += 1
         terminal_error: str | None = None
         reported = None
         try:
             async for message in query(prompt=prompt, options=options):
                 trace.message(message)
                 if isinstance(message, ResultMessage):
+                    record_sdk_usage(usage, message)
                     reported = getattr(message, "num_turns", None)
                     if message.is_error:
                         if terminal_error is None:
@@ -201,6 +205,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             source="sdk_fallback",
             detail=f"sdk fix failed: {err}",
             payload={},
+            usage=usage,
         )
     finally:
         trace.close()
@@ -218,6 +223,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         ok=True,
         source="sdk",
         payload=payload,
+        usage=usage,
     )
 
 
@@ -300,8 +306,7 @@ def _build_fix_prompt(req: FixRequest) -> str:
         f"defectId: {t.defectId}\n"
         f"title: {t.title}\n"
         f"expected: {expected}\n"
-        f"analysis: {req.analysis}\n"
-        f"previousAttempt: {json.dumps((req.analysis or {}).get('previousAttempt') or {}, ensure_ascii=False)}\n"
+        f"analysis: {json.dumps(req.analysis, ensure_ascii=False)}\n"
         "After the edits, Read the changed files and return JSON with "
         "commitMessage, semanticReviewStatus and semanticReview based on those exact lines.\n"
     )

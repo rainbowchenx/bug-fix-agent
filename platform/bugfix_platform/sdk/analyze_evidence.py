@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from bugfix_contracts.code_knowledge import InvestigationFact
-from bugfix_platform.sdk.match_payload import verify_code_reference
+from bugfix_platform.sdk.match_payload import reference_evidence_id, verify_code_reference
 
 _LIMIT = 3
 _VERIFIED = "reference_verified"
+_INLINE_QUOTE_CHARS = 6000
 
 
 def select_investigation(
-    work_dir: str, investigation: dict[str, Any], routed: dict[str, Any],
+    work_dir: str, investigation: dict[str, Any], routed: dict[str, Any], *, defect_id: str = "",
 ) -> dict[str, Any]:
     candidates = investigation.get("candidates") or (routed.get("localization") or {}).get("candidates") or []
     facts = [item for item in investigation.get("facts", []) if isinstance(item, dict) and item.get("claim")]
     root = Path(work_dir).resolve()
-    verified = []
+    verified: dict[str, dict[str, Any]] = {}
+    verified_claims = set()
     for item in facts:
         reference = item.get("reference") or {}
         if item.get("validity") != _VERIFIED or not isinstance(reference, dict) or not reference.get("contentDigest"):
@@ -31,16 +34,27 @@ def select_investigation(
             continue
         if fact.reference is None or len(fact.reference.contentDigest or "") != 64:
             continue
-        checked = verify_code_reference(root, fact.reference)
+        # A batch worktree can advance in unrelated files after the preceding ticket.
+        # The verified file digest still identifies the exact source being cited.
+        checked = verify_code_reference(root, fact.reference.model_copy(update={"revision": None}))
         if checked is not None:
-            verified.append(fact.model_copy(update={"reference": checked}))
-        if len(verified) == _LIMIT:
-            break
+            evidence_id = reference_evidence_id(defect_id, checked)
+            verified_claims.add(fact.claim)
+            if evidence_id in verified:
+                prior = verified[evidence_id]
+                if fact.claim != prior["claim"] and fact.claim not in prior.get("relatedClaims", []):
+                    prior.setdefault("relatedClaims", []).append(fact.claim)
+                continue
+            verified[evidence_id] = {
+                "evidenceId": evidence_id, "claim": fact.claim,
+                "repoPath": checked.repoId, "path": checked.path, "snippet": checked.snippet,
+                "startLine": checked.startLine, "endLine": checked.endLine,
+                "contentDigest": checked.contentDigest, "revision": fact.reference.revision,
+            }
 
+    matched_paths = {(ref["repoPath"], ref["path"]) for ref in verified.values()}
     def candidate_rank(item: dict[str, Any]) -> tuple[bool, bool, bool]:
-        repo = item.get("repoPath", ".")
-        path = item.get("path")
-        matching = any(fact.reference.repoId == repo and fact.reference.path == path for fact in verified)
+        matching = (item.get("repoPath", "."), item.get("path")) in matched_paths
         return (not matching, item.get("source") in {None, "heuristic"}, not item.get("symbol"))
 
     ranked = sorted((item for item in candidates if isinstance(item, dict) and item.get("path")), key=candidate_rank)
@@ -54,20 +68,115 @@ def select_investigation(
             for item in ranked[:_LIMIT]
         ]
     if verified:
-        packet["verifiedReferences"] = [
-            {
-                "claim": fact.claim[:400],
-                "repoPath": fact.reference.repoId,
-                "path": fact.reference.path,
-                "snippet": "\n".join((fact.reference.snippet or "").splitlines()[:8])[:1000],
-            }
-            for fact in verified
-        ]
-    claims = {fact.claim for fact in verified}
-    hypotheses = [item["claim"] for item in facts if item["claim"] not in claims and item.get("validity") != "rejected"]
+        packet["verifiedReferences"] = list(verified.values())
+    hypotheses = [item["claim"] for item in facts
+                  if item["claim"] not in verified_claims and item.get("validity") != "rejected"]
     if hypotheses:
         packet["unverifiedClaims"] = [str(claim)[:400] for claim in hypotheses[:_LIMIT]]
     for key in ("ruledOut", "nextChecks", "openQuestions", "hypotheses"):
         if values := investigation.get(key):
             packet[key] = [str(value)[:400] for value in values[:_LIMIT]]
+    for key in ("searchedScopes", "observedScopes"):
+        if values := investigation.get(key):
+            packet[key] = list(dict.fromkeys(values))
     return packet
+
+
+def prompt_investigation(packet: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Keep the complete citation index in the prompt and page larger quotations by ID."""
+    refs = packet.get("verifiedReferences") or []
+    if not refs:
+        return packet, False
+    remaining = _INLINE_QUOTE_CHARS
+    compact = []
+    deferred = False
+    for ref in refs:
+        item = {key: value for key, value in ref.items()
+                if key not in {"contentDigest", "revision", "snippet"} and value is not None}
+        snippet = ref.get("snippet") or ""
+        if len(snippet) <= remaining:
+            item["snippet"] = snippet
+            remaining -= len(snippet)
+        else:
+            item["quotationAvailableById"] = True
+            deferred = True
+        compact.append(item)
+    return {**packet, "verifiedReferences": compact}, deferred
+
+
+def evidence_server(name: str, references: dict[str, dict[str, Any]]) -> Any:
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    @tool("get", "Return an Agent2 verified quotation by its evidence ID.", {"evidence_id": str})
+    async def get(args: dict[str, Any]) -> dict[str, Any]:
+        evidence_id = args.get("evidence_id")
+        reference = references.get(evidence_id) if isinstance(evidence_id, str) else None
+        if reference is None:
+            return {"content": [{"type": "text", "text": "Choose an evidence ID from this ticket."}], "is_error": True}
+        return {"content": [{"type": "text", "text": json.dumps(reference, ensure_ascii=False)}]}
+
+    return create_sdk_mcp_server(name=name, tools=[get])
+
+
+def upstream_reference_ids(payload: dict[str, Any]) -> set[str]:
+    """Collect the upstream IDs actually cited in the result."""
+    root = payload.get("rootCause") or {}
+    referenced = {
+        ref
+        for field, key in (("claims", "evidenceRefs"), ("questions", "newEvidenceRefs"))
+        for item in root.get(field) or []
+        if isinstance(item, dict)
+        for ref in item.get(key) or []
+        if isinstance(ref, str)
+    }
+    referenced.update(candidate["evidenceId"] for candidate in
+                      (payload.get("localization") or {}).get("candidates") or []
+                      if isinstance(candidate, dict) and isinstance(candidate.get("evidenceId"), str))
+    return referenced
+
+
+def bind_upstream_locations(
+    payload: dict[str, Any], references: dict[str, dict[str, Any]],
+) -> None:
+    """Materialize stable citations without relying on model-copied source text."""
+    if not references and not payload.get("localization"):
+        return
+    loc = dict(payload.get("localization") or {})
+    candidates = []
+    used = upstream_reference_ids({"rootCause": payload.get("rootCause")})
+    present: set[str] = set()
+    for raw in loc.get("candidates") or []:
+        if not isinstance(raw, dict):
+            candidates.append(raw)
+            continue
+        candidate = dict(raw)
+        evidence_id = candidate.pop("evidenceId", None)
+        if candidate.get("snippetSource") == "verified_agent2":
+            candidate.pop("snippetSource")
+        if candidate.get("source") == "agent2":
+            candidate.pop("source")
+        reference = references.get(evidence_id) if isinstance(evidence_id, str) else None
+        snippet = candidate.get("snippet") or candidate.get("excerpt")
+        if reference and (
+            candidate.get("path") in (None, "", reference["path"])
+            and candidate.get("repoPath") in (None, "", reference["repoPath"])
+            and (not snippet or str(snippet).replace("\r\n", "\n").strip("\n")
+                 == reference["snippet"].replace("\r\n", "\n").strip("\n"))
+        ):
+            candidate.update(_upstream_location(reference))
+            present.add(reference["evidenceId"])
+        candidates.append(candidate)
+    if payload.get("outcome") in {"plan_only", "patch_ready"}:
+        for evidence_id, reference in references.items():
+            if evidence_id in used and evidence_id not in present:
+                candidates.append(_upstream_location(reference))
+    loc["candidates"] = candidates
+    payload["localization"] = loc
+
+
+def _upstream_location(reference: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "repoPath": reference["repoPath"], "path": reference["path"],
+        "snippet": reference["snippet"], "snippetSource": "verified_agent2",
+        "source": "agent2", "why": reference["claim"], "evidenceId": reference["evidenceId"],
+    }

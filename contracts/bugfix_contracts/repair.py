@@ -340,6 +340,8 @@ class AnalysisReadRange(BaseModel):
     digest: str
     offset: int = Field(ge=1)
     limit: int = Field(ge=1)
+    result: Optional[str] = None
+    sessionId: Optional[str] = None
 
 
 class AnalysisSearchRecord(BaseModel):
@@ -347,6 +349,12 @@ class AnalysisSearchRecord(BaseModel):
     scope: str
     digest: str
     codeGraph: bool = False
+    result: Optional[str] = None
+    sessionId: Optional[str] = None
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return self.key, self.scope
 
 
 class AnalysisToolHistory(BaseModel):

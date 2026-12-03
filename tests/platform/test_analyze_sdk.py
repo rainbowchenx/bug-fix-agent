@@ -6,6 +6,7 @@ from bugfix_platform.agents.analyst import run_analyst
 from bugfix_contracts import CodeKnowledge, DefectBatch
 from bugfix_platform.sdk.analyze import (
     ANALYZE_TOOLS,
+    DEFAULT_ANALYZE_MAX_TURNS,
     AnalyzeRequest,
     AnalyzeResult,
     _SYSTEM_PROMPT,
@@ -507,7 +508,7 @@ def _install_fake_sdk(monkeypatch, options_cls, query_fn, result_message_cls):
 @pytest.mark.parametrize("investigation", [
     {},
     {"candidates": [{"repoPath": "app", "path": "boot.py", "source": "grep", "symbol": "boot"}]},
-    {"verifiedReferences": [{"repoPath": "app", "path": "boot.py", "snippet": "pass"}]},
+    {"verifiedReferences": [{"evidenceId": "a2:boot", "repoPath": "app", "path": "boot.py", "snippet": "pass"}]},
     {"candidates": [{"repoPath": "web", "path": "web.py"}, {"repoPath": "api", "path": "api.py"}]},
 ])
 @pytest.mark.parametrize("apply_fix", [False, True])
@@ -856,6 +857,7 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
     from bugfix_platform.sdk.codegraph import CodeGraphStatus
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    (tmp_path / "src").mkdir()
     graph_tool = "mcp__codegraph__codegraph_explore"
     attempts = []
 
@@ -938,6 +940,78 @@ def test_disconnected_codegraph_allows_scoped_search(tmp_path):
     assert tools.before_tool({"tool_name": "Read", "tool_input": {"file_path": "attachment.png"}}) == {}
 
 
+def test_connected_codegraph_precedes_fallback_for_a_search_gap(tmp_path):
+    from types import SimpleNamespace
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+
+    tools = AnalysisTools(str(tmp_path), full_read_paths=[], prefer_codegraph=True)
+    tools.observe(SimpleNamespace(subtype="init", data={"mcp_servers": [{"name": "codegraph", "status": "connected"}]}))
+    grep = {"tool_name": "Grep", "tool_input": {"path": "src", "pattern": "transition"}}
+    assert tools.before_tool(grep)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    graph = "mcp__codegraph__codegraph_explore"
+    params = {"task": "Find callers of transition"}
+    assert tools.before_tool({"tool_name": graph, "tool_input": params}) == {}
+    tools.observe(SimpleNamespace(content=[SimpleNamespace(name=graph, id="g", input=params)]))
+    tools.observe(SimpleNamespace(content=[SimpleNamespace(tool_use_id="g", is_error=False, content="No matches")]))
+    assert tools.before_tool(grep) == {}
+
+
+@pytest.mark.parametrize("scope", ["src", "."])
+def test_search_replays_only_until_a_build_directory_source_changes(tmp_path, scope):
+    from types import SimpleNamespace
+
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+    from bugfix_platform.sdk.source_search import SearchObservations
+    from bugfix_platform.workspace_fingerprint import workspace_digest
+
+    source = tmp_path / "src" / "build" / "config.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text("export const timeout = 5;\n", encoding="utf-8")
+    snapshot_digest = workspace_digest(tmp_path)
+    params = {"path": scope, "pattern": "timeout"}
+    request = {"tool_name": "Grep", "tool_input": params}
+    observations = SearchObservations(str(tmp_path))
+    observations.observe({"name": "Grep", "id": "a2", "input": params})
+    observations.observe({"tool_use_id": "a2", "content": "timeout = 5"})
+    tools = AnalysisTools(
+        str(tmp_path), full_read_paths=[], source_digest=snapshot_digest,
+        upstream_searches=list(observations.records.values()),
+    )
+    assert "timeout = 5" in tools.before_tool(request)["hookSpecificOutput"]["permissionDecisionReason"]
+    source.write_text("export const timeout = 9;\n", encoding="utf-8")
+    assert workspace_digest(tmp_path) == snapshot_digest
+    assert tools.before_tool(request) == {}
+    tools.observe(SimpleNamespace(content=[
+        SimpleNamespace(name="Grep", id="live", input=params),
+        SimpleNamespace(tool_use_id="live", is_error=False, content="timeout = 9"),
+    ]))
+    assert tools.before_tool(request)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    source.write_text("export const timeout = 3;\n", encoding="utf-8")
+    assert tools.before_tool(request) == {}
+
+
+def test_default_read_of_a_short_file_deduplicates_only_fully_covered_current_lines(tmp_path):
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+    from bugfix_platform.sdk.source_search import file_digest
+
+    source = tmp_path / "short.ts"
+    source.write_bytes(b"const a = 1;\r\nconst b = 2;\r\n")
+    refs = [
+        {"repoPath": ".", "path": source.name, "evidenceId": f"a2:{line}",
+         "startLine": line, "endLine": line, "contentDigest": file_digest(source)}
+        for line in (1, 2)
+    ]
+    read = {"tool_name": "Read", "tool_input": {"file_path": source.name}}
+    partial = AnalysisTools(str(tmp_path), full_read_paths=[], upstream_references=refs[:1])
+    assert partial.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 80
+    complete = AnalysisTools(str(tmp_path), full_read_paths=[], upstream_references=refs)
+    denied = complete.before_tool(read)["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny"
+    assert "a2:1, a2:2" in denied["permissionDecisionReason"]
+    assert complete.usage.upstreamReadsBlocked == complete.usage.duplicateReadsBlocked == 1
+    source.write_bytes(b"const a = 1;\r\nconst b = 3;\r\n")
+    assert complete.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 80
+
 def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
     from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
 
@@ -953,13 +1027,14 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
     assert verified_graph_ranges(payload, work, work) == {source: [(1, ["alpha"]), (3, ["gamma"])]}
 
 
-def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit,retry_turns,fix_turns", [(None, 10, 3), (28, 14, 7)])
+def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkeypatch, limit, retry_turns, fix_turns):
     from claude_agent_sdk import ResultMessage
     from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    budget = TicketTurnBudget()
+    budget = TicketTurnBudget(configured_limit=limit)
     attempts = []
 
     async def query(*, prompt, options):
@@ -967,7 +1042,7 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkey
         call = len(attempts)
         result = ResultMessage(
             subtype="error_max_turns" if call == 2 else "success", duration_ms=1, duration_api_ms=1,
-            is_error=call == 1, num_turns=(8, 10, 2, 4)[call-1], session_id="session",
+            is_error=call == 1, num_turns=(8, 10, 2, fix_turns + 1)[call-1], session_id="session",
             errors=["session unavailable"] if call == 1 else None,
             structured_output=_sdk_routed() if call == 3 else None,
             result='{"semanticReviewStatus":"passed","semanticReviewExecuted":true}' if call == 4 else None,
@@ -983,8 +1058,8 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkey
     req = FixRequest(str(tmp_path), _sdk_ticket(), result.payload, str(tmp_path), turn_budget=budget)
     assert run_claude_fix(req).ok
     assert run_claude_fix(req).source == "skipped"
-    assert attempts == [18, 10, 2, 3]
-    assert budget.used == 24 and budget.remaining == 0
+    assert attempts == [18, retry_turns, 2, fix_turns]
+    assert budget.used == (limit or 24) and budget.remaining == 0
 
 
 def test_unknown_sdk_turn_count_charges_all_offered_turns():
@@ -1013,8 +1088,11 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit,offered", [(None, 18), (40, 38)])
+def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, offered):
     """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     payload = {
         "outcome": "plan_only",
@@ -1042,13 +1120,17 @@ def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, mo
         num_turns = 5
 
     async def query(*, prompt, options):
-        calls.append(prompt)
+        calls.append(options["max_turns"])
         yield Result()
 
     _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
-    result = run_claude_analyze(AnalyzeRequest(str(tmp_path), _sdk_ticket(), _sdk_routed()))
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(),
+        max_turns=limit or DEFAULT_ANALYZE_MAX_TURNS,
+        turn_budget=TicketTurnBudget(configured_limit=limit),
+    ))
 
-    assert len(calls) == 1
+    assert calls == [offered]
     assert result.payload["outcome"] != "other_blocked"
     assert "incomplete" not in (result.detail or "")
 

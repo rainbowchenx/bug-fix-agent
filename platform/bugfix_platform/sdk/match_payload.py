@@ -171,10 +171,39 @@ def verify_code_reference(
         content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         if _quoted(ref.snippet, content) and _version_matches(ref, digest, heads or {}, root=root):
-            return ref.model_copy(update={"contentDigest": digest})
+            start, end = _quote_lines(ref, content)
+            return ref.model_copy(update={"contentDigest": digest, "startLine": start, "endLine": end})
     except OSError:
         pass
     return None
+
+
+def reference_evidence_id(defect_id: str, ref: CodeReference) -> str:
+    parts = [defect_id, ref.repoId, ref.path, ref.contentDigest, ref.startLine,
+             (ref.snippet or "").replace("\r\n", "\n")]
+    digest = hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+    return f"a2:{digest[:24]}"
+
+
+def _quote_lines(ref: CodeReference, content: bytes) -> tuple[int | None, int | None]:
+    """Only deduplicate Read when the actual full source lines are known."""
+    lines = content.decode("utf-8", errors="replace").splitlines()
+    quote = (ref.snippet or "").splitlines()
+    if not quote:
+        return None, None
+    starts = (idx + 1 for idx, line in enumerate(lines)
+              if line == quote[0] and lines[idx:idx + len(quote)] == quote)
+    first = next(starts, None)
+    if first is None:
+        return None, None
+    if first != ref.startLine:
+        second = next(starts, None)
+        if second is not None:
+            if ref.startLine == second or ref.startLine in starts:
+                first = ref.startLine
+            else:
+                return None, None
+    return first, first + len(quote) - 1
 
 
 def _quoted(snippet: str, content: bytes) -> bool:

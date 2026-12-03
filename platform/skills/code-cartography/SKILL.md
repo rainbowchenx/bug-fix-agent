@@ -18,7 +18,7 @@ SOP for building `code-knowledge`. Prefer the Python entrypoint; use this skill 
 | Call `run_cartographer` with caller `cartography_profile` | Dump full ticket observed/expected/steps into matching queries; do not guess the profile |
 | Cap candidates at **3** per defect; **0 is valid (do not pad)** | Exceed cap, pad to 3, cite route tables/shells, or invent paths |
 | Follow profile biases (electron / micro_frontend / device_web) | Write `CODEBASE_MAP.md` or edit target repo by default |
-| SDK: CodeGraph MCP first, then shallow-pass all match-pool tickets | Follow imports/call-flow per ticket (that is Agent-3); mutate the repo; skip heuristic medium; ignore local `.codegraph/` |
+| SDK: start with CodeGraph and trace the relevant execution path for every match-pool ticket | Mutate the repo, skip tickets with strong heuristic matches, or search unrelated modules |
 
 ## Input contract
 
@@ -37,8 +37,9 @@ workDir + defect-batch + cartographyProfile
   → optional SDK enrich (CodeGraph MCP + Read/Glob/Grep; no Bash —
      `cartography_allowed_tools()` strips it from allowed_tools and `dontAsk`
      denies unapproved calls;
-     prefer codegraph_explore; prompt all match-pool tickets, weak first, cap 16;
+     prefer codegraph_explore; investigate all match-pool tickets in groups of up to 16;
      heuristic medium marked unverified / demoted;
+     quote the decisive source links, record alternatives and remaining gaps;
      max_turns = base + per_ticket × n, default 6+7×n)
   → on max_turns: salvage JSON from the stream / up to 2 resume turns; keep baseline
   → validate_code_knowledge → code-knowledge.json
@@ -77,6 +78,11 @@ knowledge = run_cartographer(
 ## Output contract
 
 See `docs/contracts/v0.1/code-knowledge.md` (Pydantic SSOT: `contracts/bugfix_contracts/code_knowledge.py`). Input artifact: `docs/contracts/v0.1/defect-batch-guide.md`.
+
+For each source-backed observation, include repository, path, and a verbatim source
+fragment in `facts`. Quote decisive links across files even when they fall outside
+the three navigation candidates. The runtime verifies the quotation and assigns
+the evidence ID that Agent-3 cites.
 
 ## Injected repo skills
 

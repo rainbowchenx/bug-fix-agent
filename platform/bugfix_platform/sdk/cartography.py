@@ -11,6 +11,7 @@ from pathlib import Path
 
 from bugfix_contracts import CodeKnowledge, DefectBatch
 from bugfix_contracts.code_knowledge import DefectCodeMatch
+from bugfix_contracts.repair import AnalysisSearchRecord
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
@@ -19,10 +20,11 @@ from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, cartography_skills_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.source_search import SearchObservations
 
 CartographyMode = Literal["heuristic", "sdk"]
 
-# 提示词里带给模型的匹配池票上限。启发式 medium 也会进（需 SDK 浅确认）。
+# 单组提示词的匹配池票上限。启发式命中的票同样接受 SDK 调查。
 MAX_PROMPT_TICKETS = 16
 _MATCH_POOL = frozenset({"strict", "locatable_only", "needs_info"})
 # 无票数上下文时的兜底（兼容旧调用）；正常路径按票数预算。
@@ -310,6 +312,7 @@ class CartographyResponse:
     repair_ids: list[str] = field(default_factory=list)
     repair_status: str | None = None
     launched_ids: list[str] = field(default_factory=list)
+    searches: list[AnalysisSearchRecord] = field(default_factory=list)
 
 
 def query_cartography(
@@ -349,6 +352,7 @@ def query_cartography(
     )
 
     cg = req.codegraph
+    searches = SearchObservations(req.work_dir, cg.mcp_default_root() if cg else None)
 
     def _make_options(*, resume: str | None = None, turns: Optional[int] = None) -> Any:
         hooks = None if req.project_mcp.full_access else _cartography_hooks()
@@ -440,6 +444,7 @@ def query_cartography(
         from bugfix_platform.sdk.match_payload import apply_tool_observation
         for block in getattr(message, "content", []) or []:
             apply_tool_observation(pending_observe, observed_paths, block, req.work_dir)
+            searches.observe(block)
             name = getattr(block, "name", None) or (block.get("name") if isinstance(block, dict) else None)
             params = getattr(block, "input", None) or (block.get("input") if isinstance(block, dict) else {}) or {}
             if name == "Read":
@@ -633,6 +638,7 @@ def query_cartography(
         recorder=recorder, artifact_error=artifact_error, parsed_ref=parsed_ref,
         repair_parsed=repair_parsed, repair_ref=repair_ref, repair_ids=missing,
         repair_status=repair_status, launched_ids=launched_ids,
+        searches=list(searches.records.values()),
     )
 
 
@@ -675,9 +681,9 @@ def profile_reading_playbook(profile: str | None) -> str:
 
 
 _SYSTEM_PROMPT = """You are Agent-2 Code Cartographer for an automated bugfix pipeline.
-Your job is to thicken the architecture map and SHALLOW-PASS every listed match-pool
-ticket (confirm or replace heuristic candidates). Agent-3 follows imports and names
-the fix locus. You do not.
+Investigate every listed match-pool ticket. Trace the relevant execution path from
+the reported trigger through its callers, state changes and dependencies. Hand Agent-3
+the source observations, competing explanations and the remaining gaps.
 
 Tools: CodeGraph MCP (preferred), Read, Glob, and Grep. Bash is disabled.
 When CodeGraph is ready (codegraph_explore / codegraph_node), the first structural,
@@ -705,8 +711,10 @@ How to work:
    Heuristic medium/high candidates are
    UNVERIFIED path-token hits: confirm with CodeGraph (or Grep/Read), replace
    if wrong, or clear them. Do not copy them blindly.
-   candidate.why = why the path resembles the title/module — not a root cause,
-   facts must cite actual code; hypotheses remain tentative. Use bounded investigation of imports/callers; do not exhaust the repository per ticket.
+   Explain the role of each candidate on the execution path. Quote each decisive
+   link, including dependencies outside the candidate list. Record the scope, the
+   alternatives you checked and the smallest remaining check. Keep hypotheses tentative.
+   Investigate the relevant execution path in depth; avoid unrelated modules.
    Route tables, shells, hosts and entryPoints are not fix loci. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
 4) Leave a turn to emit JSON. Incomplete is OK; set partial=true.
@@ -815,7 +823,7 @@ def select_prompt_tickets(
 ) -> list[tuple[Any, Any]]:
     """匹配池票选取：空/弱 → 并列假 medium → 其余启发式 medium；最多 ``MAX_PROMPT_TICKETS``。
 
-    启发式「强」命中也进 prompt（需浅确认）；名额不够时弱票优先。
+    启发式「强」命中也进入逐票调查；名额不够时弱票优先。
     返回 ``[(ticket, match), ...]``，与进 prompt / turn 预算共用。
     """
     entries = list(req.baseline.architecture.entryPoints)
@@ -897,7 +905,7 @@ def _build_prompt(
         "match-pool ticket (max 3 paths each; 0 is valid, do not pad). "
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
         "candidates are untrusted — confirm, replace, or clear. Catalog files "
-        "are usually navigation; follow a bounded relevant call chain when supported. Return the "
+        "are usually navigation; trace the relevant call chain and quote its decisive links. Return the "
         "JSON enrich object before you run out of turns.\n\n"
         f"productLine: {req.defect_batch.productLine}\n"
         f"workDir: {req.work_dir}\n"

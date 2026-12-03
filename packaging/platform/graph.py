@@ -40,6 +40,7 @@ posture              否          提供时须和 defect_batch.posture 一致
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
 cartography_mode     否          sdk / heuristic
 analyze_mode         否          sdk / heuristic
+agent3_max_turns     否          每票 SDK 轮次预算，整数且至少为 2
 ticket_ids           否          字符串数组，只跑这些票
 apply_fix            否          默认关（只出方案不改码）
 artifact_dir         否          产物目录；缺省 <work_dir>/.bugfix-runs/<时间戳>
@@ -98,7 +99,10 @@ RESULT_MAX = 20000
 
 # 参数文件里允许出现的键。未知字段报错。
 _PATH_KEYS = ("defect_batch", "work_dir", "artifact_dir", "feedback_file", "repair_skill")
-_COMMON_KEYS = {"action", "artifact_dir", "trace_mode", "analyze_mode", "apply_fix", "repair_skill", "project_integrations"}
+_COMMON_KEYS = {
+    "action", "artifact_dir", "trace_mode", "analyze_mode", "agent3_max_turns",
+    "apply_fix", "repair_skill", "project_integrations",
+}
 _RUN_KEYS = _COMMON_KEYS | frozenset(
     {
         "defect_batch",
@@ -422,6 +426,10 @@ def _validate(params: dict[str, Any]) -> None:
             problems.append(f"{key} 必须是布尔值")
     if "analyze_mode" in params and params["analyze_mode"] not in ("sdk", "heuristic"):
         problems.append("analyze_mode 必须是 sdk 或 heuristic")
+    if "agent3_max_turns" in params:
+        turns = params["agent3_max_turns"]
+        if type(turns) is not int or turns < 2:
+            problems.append("agent3_max_turns 必须是大于等于 2 的整数")
     if params.get("repair_skill") and params.get("analyze_mode") == "heuristic":
         problems.append("repair_skill 需要 Agent3 SDK 模式")
 
@@ -513,6 +521,8 @@ def _execute(params: dict[str, Any]):
         "repair_skill_path": params.get("repair_skill"),
         "project_integrations": params.get("project_integrations", False),
     }
+    if "agent3_max_turns" in params:
+        shared["agent3_max_turns"] = params["agent3_max_turns"]
     if params.get("action") == "resume":
         from bugfix_platform.workflow.resume import ResumeRound, resume_defect, resume_defects
         from bugfix_platform.workflow.run import ThreeAgentWorkflowResult, WorkflowArtifacts

@@ -3,32 +3,42 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from bugfix_contracts.analysis_report import AnalysisUsage
 from bugfix_contracts.repair import AnalysisReadRange, AnalysisSearchRecord, AnalysisToolHistory
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS
-from bugfix_platform.sdk.trace import usage_totals
+from bugfix_platform.sdk.trace import record_sdk_usage
 from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
-from bugfix_platform.workspace_fingerprint import workspace_digest
+from bugfix_platform.sdk.source_search import (
+    FALLBACK_TOOLS as _FALLBACK_TOOLS, GRAPH_TOOLS as _GRAPH_TOOLS,
+    SEARCH_TOOLS as _SEARCH_TOOLS, file_digest as _file_digest,
+    reusable_text, scope_digest, search_identity,
+)
 
-_FALLBACK_TOOLS = {"Grep", "Glob"}
 _MAX_READ_LINES = 80
-_GRAPH_TOOLS = frozenset(CODEGRAPH_MCP_TOOLS)
-_SEARCH_TOOLS = _FALLBACK_TOOLS | _GRAPH_TOOLS
 _TRACKED = _SEARCH_TOOLS | {"Read"}
 
 
 class AnalysisTools:
     def __init__(
         self, work_dir: str, *, full_read_paths: list[str], source_digest: str | None = None, graph_root: str | None = None,
+        upstream_references: Sequence[dict[str, Any]] = (), upstream_searches: Sequence[AnalysisSearchRecord] = (),
+        prefer_codegraph: bool = False,
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.full_read_paths = {self.resolve(path) for path in full_read_paths}
         self.source_digest = source_digest
         self.graph_root = self.resolve(graph_root) if graph_root else self.work_dir
+        self.prefer_codegraph = prefer_codegraph
+        self.upstream_ranges: dict[Path, list[dict[str, Any]]] = {}
+        for ref in upstream_references:
+            if ref.get("startLine") is not None and ref.get("endLine") is not None:
+                path = self.resolve(str(Path(ref["repoPath"]) / ref["path"]))
+                self.upstream_ranges.setdefault(path, []).append(ref)
+        self.upstream_searches = {record.identity: record for record in upstream_searches if record.result}
         self.graph_ranges: dict[Path, list[tuple[int, list[str]]]] = {}
         self.usage = AnalysisUsage()
         self.read_paths: set[str] = set()
@@ -41,12 +51,21 @@ class AnalysisTools:
         if not resume:
             self.graph_ranges.clear()
         self.graph_tried = False
+        self._graph_connected = False
         self._resume = resume
         self._history = history
-        self._queries: set[str] = set()
-        self._completed_queries: dict[str, AnalysisSearchRecord] = {}
-        self._scope_digests: dict[Path, str | None] = {}
+        self._queries: set[tuple[str, str]] = set()
+        self._completed_queries: dict[tuple[str, str], AnalysisSearchRecord] = {}
         self._read_ranges: dict[tuple[Path, int, int], str | None] = {}
+        self._read_results: dict[tuple[Path, int, int], str] = {}
+        self._previous_reads = {
+            (path, item.offset, item.limit): item
+            for item in (history.reads if history else [])
+            if item.result and (path := self.resolve(item.path)).is_relative_to(self.work_dir)
+        }
+        self._previous_searches = {
+            record.identity: record for record in (history.queries if history else []) if record.result
+        }
         self._requests: dict[str, tuple[str, dict[str, Any]]] = {}
         self._blocked: set[str] = set()
         self._results: dict[str, Any] = {}
@@ -59,47 +78,55 @@ class AnalysisTools:
             return
         for item in history.reads:
             path = self.resolve(item.path)
-            if path.is_relative_to(self.work_dir):
+            if path.is_relative_to(self.work_dir) and _seen_in_session(item, session_id):
                 self._read_ranges[path, item.offset, item.limit] = item.digest
+                if item.result:
+                    self._read_results[path, item.offset, item.limit] = item.result
         if self.source_digest and history.sourceDigest == self.source_digest:
             self.graph_tried = history.graphTried
         for record in history.queries:
-            if record.digest == self._scope_digest(self.resolve(record.scope)):
-                self._queries.add(record.key)
-                self._completed_queries[record.key] = record
-                self.graph_tried |= record.codeGraph
+            if _seen_in_session(record, session_id):
+                self._completed_queries[record.identity] = record
 
     def history(self, session_id: str) -> AnalysisToolHistory:
+        reads = dict(self._previous_reads)
+        reads.update({
+            (path, offset, limit): AnalysisReadRange(
+                path=path.relative_to(self.work_dir).as_posix(), digest=digest, offset=offset, limit=limit,
+                result=self._read_results.get((path, offset, limit)), sessionId=session_id,
+            )
+            for (path, offset, limit), digest in self._read_ranges.items()
+            if digest and path.is_relative_to(self.work_dir)
+        })
         return AnalysisToolHistory(
             sessionId=session_id, workDir=str(self.work_dir), sourceDigest=self.source_digest,
-            reads=[
-                AnalysisReadRange(path=path.relative_to(self.work_dir).as_posix(), digest=digest, offset=offset, limit=limit)
-                for (path, offset, limit), digest in self._read_ranges.items()
-                if digest and path.is_relative_to(self.work_dir)
-            ],
-            queries=list(self._completed_queries.values()), graphTried=self.graph_tried,
+            reads=list(reads.values()),
+            queries=list({
+                **self._previous_searches,
+                **{identity: record.model_copy(update={"sessionId": session_id})
+                   for identity, record in self._completed_queries.items()},
+            }.values()),
+            graphTried=self.graph_tried,
         )
 
-    def _scope_digest(self, path: Path) -> str | None:
-        if not path.is_relative_to(self.work_dir):
-            return None
-        if path == self.work_dir:
-            return self.source_digest
-        if path not in self._scope_digests:
-            try:
-                self._scope_digests[path] = workspace_digest(path) if path.is_dir() else _file_digest(path)
-            except OSError:
-                return None
-        return self._scope_digests[path]
+    def _record_search(self, tool: str, params: dict[str, Any], content: Any) -> None:
+        if identity := search_identity(self.work_dir, self.graph_root, tool, params):
+            key, scope = identity
+            if digest := scope_digest(self.work_dir, scope):
+                self._completed_queries[identity] = AnalysisSearchRecord(
+                    key=key, scope=scope, digest=digest, codeGraph=tool in _GRAPH_TOOLS,
+                    result=reusable_text(content, self.work_dir),
+                )
 
-    def _record_search(self, tool: str, params: dict[str, Any]) -> None:
-        graph = tool in _GRAPH_TOOLS
-        path = self.resolve(str(params.get("projectPath" if graph else "path") or "."))
-        if digest := self._scope_digest(path):
-            key = _query_digest(tool, params)
-            self._completed_queries[key] = AnalysisSearchRecord(
-                key=key, scope=path.relative_to(self.work_dir).as_posix(), digest=digest, codeGraph=graph,
-            )
+    def invalidate_search_scopes(self) -> None:
+        self._previous_searches.update(
+            (identity, record) for identity, record in self._completed_queries.items() if record.result
+        )
+        self._queries.clear()
+        self._completed_queries.clear()
+        self.source_digest = None
+        self.graph_ranges.clear()
+        self.graph_tried = False
 
     def hooks(self, *, output_only: bool) -> list[Any]:
         try:
@@ -177,11 +204,12 @@ class AnalysisTools:
             if resolved in self.full_read_paths:
                 return {}
             start, limit = _read_window(params)
-            if any(first <= start and start + limit <= first + len(lines)
-                   for first, lines in self.graph_ranges.get(resolved, ())):
+            reason, upstream = self._covered_read(resolved, start, limit)
+            if reason:
                 if tool_id not in self._blocked:
                     self.usage.duplicateReadsBlocked += 1
-                return _deny("CodeGraph already returned and verified this source range. Cite it directly.")
+                    self.usage.upstreamReadsBlocked += int(upstream)
+                return _deny(reason)
             key = (resolved, start, limit)
             if key in self._read_ranges:
                 digest = self._read_ranges[key]
@@ -190,6 +218,11 @@ class AnalysisTools:
                         self.usage.duplicateReadsBlocked += 1
                     return _deny("This source range was already returned. Use it or request a different range.")
                 del self._read_ranges[key]
+                self._read_results.pop(key, None)
+            if (previous := self._previous_reads.get(key)) and previous.digest == _file_digest(resolved):
+                if tool_id not in self._blocked:
+                    self.usage.duplicateReadsBlocked += 1
+                return _deny("Previous Agent3 Read result on unchanged source:\n" + previous.result)
             if params.get("offset") != start or params.get("limit") != limit:
                 return {"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -198,16 +231,82 @@ class AnalysisTools:
         if tool in _SEARCH_TOOLS:
             if tool in _FALLBACK_TOOLS and not params.get("path"):
                 return _deny("Set path to the relevant repository or module for fallback search.")
-            key = _query_digest(tool, params)
-            if key in self._queries:
-                return _deny("This search already ran in this session. Use its result or narrow the query.")
-            self._queries.add(key)
+            identity = search_identity(self.work_dir, self.graph_root, tool, params)
+            if identity in self._queries:
+                if tool_id not in self._blocked:
+                    self.usage.duplicateSearchesBlocked += 1
+                return _deny("This search is already pending. Use its result or narrow the query.")
+            records = (
+                (self._completed_queries.get(identity), None),
+                (self.upstream_searches.get(identity), "Agent2"),
+                (self._previous_searches.get(identity), "previous Agent3"),
+            )
+            digest = scope_digest(self.work_dir, identity[1]) if identity and any(r for r, _ in records) else None
+            for record, stage in records:
+                if record and record.digest == digest:
+                    if tool_id not in self._blocked:
+                        self.usage.duplicateSearchesBlocked += 1
+                        self.usage.upstreamSearchesReused += int(stage == "Agent2")
+                    self.graph_tried |= record.codeGraph
+                    if stage is None:
+                        return _deny("This search already ran in this session. Use its result or narrow the query.")
+                    if record.codeGraph:
+                        ranges = verified_graph_ranges(record.result, self.work_dir, self.resolve(record.scope))
+                        for path, blocks in ranges.items():
+                            self.graph_ranges.setdefault(path, []).extend(blocks)
+                    return _deny(f"Reused {stage} search result on unchanged source:\n{record.result}")
+            if self._graph_connected and not self.graph_tried and tool in _FALLBACK_TOOLS:
+                return _deny("Use the connected CodeGraph server first for structural search.")
+            if identity:
+                self._completed_queries.pop(identity, None)
+                self._queries.add(identity)
         return {}
+
+    def _covered_read(self, path: Path, start: int, limit: int) -> tuple[str | None, bool]:
+        upstream = self.upstream_ranges.get(path, ())
+        graph = self.graph_ranges.get(path, ())
+        if not upstream and not graph:
+            return None, False
+        try:
+            content = path.read_bytes()
+        except OSError:
+            return None, False
+        lines = content.decode("utf-8", errors="replace").splitlines()
+        end = min(start + limit - 1, len(lines))
+        if end < start:
+            return None, False
+        digest = hashlib.sha256(content).hexdigest() if upstream else None
+        ranges = [
+            (ref["startLine"], ref["endLine"], ref["evidenceId"])
+            for ref in upstream if ref["contentDigest"] == digest
+        ]
+        ranges.extend((first, first + len(block) - 1, None)
+                      for first, block in graph if lines[first - 1:first - 1 + len(block)] == block)
+        covered = start - 1
+        cited = []
+        for first, last, evidence_id in sorted(ranges, key=lambda item: (item[0], -item[1])):
+            if first > covered + 1:
+                break
+            if last <= covered:
+                continue
+            covered = last
+            if evidence_id:
+                cited.append(evidence_id)
+            if covered >= end:
+                if cited:
+                    return ("These verified source lines were already supplied. Reuse CodeGraph excerpts and "
+                            f"cite Agent2 evidence: {', '.join(cited)}."), True
+                return "CodeGraph already returned and verified this source range. Cite it directly.", False
+        return None, False
 
     def observe(self, message: Any) -> None:
         if getattr(message, "subtype", None) == "init":
             data = getattr(message, "data", None) or {}
             self._restore(data.get("session_id"))
+            self._graph_connected = self.prefer_codegraph and any(
+                server.get("name") == "codegraph" and server.get("status") == "connected"
+                for server in data.get("mcp_servers") or [] if isinstance(server, dict)
+            )
         content = getattr(message, "content", None)
         for block in content if isinstance(content, list) else ():
             self._observe_block(block)
@@ -224,10 +323,13 @@ class AnalysisTools:
         tool, params = self._requests[tool_id]
         if tool in _GRAPH_TOOLS:
             self.graph_tried = True
+        if tool in _SEARCH_TOOLS:
+            identity = search_identity(self.work_dir, self.graph_root, tool, params)
+            self._queries.discard(identity)
         if getattr(block, "is_error", False):
             return
         if tool in _SEARCH_TOOLS:
-            self._record_search(tool, params)
+            self._record_search(tool, params, getattr(block, "content", None))
             return
         if not getattr(block, "content", None) or not params.get("file_path"):
             return
@@ -235,6 +337,8 @@ class AnalysisTools:
         if path not in self.full_read_paths:
             start, limit = _read_window(params)
             self._read_ranges[path, start, limit] = _file_digest(path) if path.is_relative_to(self.work_dir) else None
+            if result := reusable_text(block.content, self.work_dir):
+                self._read_results[path, start, limit] = result
 
     def finish_query(self) -> None:
         for tool_id, (tool, params) in self._requests.items():
@@ -271,17 +375,7 @@ class AnalysisTools:
                 tool = denial.get("tool_name")
                 if tool in _TRACKED:
                     self._requests.setdefault(tool_id, (tool, denial.get("tool_input") or {}))
-        self.usage.sdkResults += 1
-        if isinstance(turns := getattr(message, "num_turns", None), int) and turns >= 0:
-            self.usage.turnReports += 1
-            self.usage.turns += turns
-        totals = usage_totals(getattr(message, "usage", None))
-        if totals:
-            self.usage.usageReports += 1
-        self.usage.inputTokens += totals.get("input", 0)
-        self.usage.outputTokens += totals.get("output", 0)
-        self.usage.cacheReadTokens += totals.get("cache_read", 0)
-        self.usage.cacheWriteTokens += totals.get("cache_write", 0)
+        record_sdk_usage(self.usage, message)
 
 
 def _read_window(params: dict[str, Any]) -> tuple[int, int]:
@@ -291,16 +385,9 @@ def _read_window(params: dict[str, Any]) -> tuple[int, int]:
     return offset, min(limit, _MAX_READ_LINES)
 
 
-def _query_digest(tool: str, params: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps([tool, params], sort_keys=True).encode()).hexdigest()
-
-
-def _file_digest(path: Path) -> str | None:
-    try:
-        with path.open("rb") as source:
-            return hashlib.file_digest(source, "sha256").hexdigest()
-    except OSError:
-        return None
+def _seen_in_session(record: AnalysisReadRange | AnalysisSearchRecord, session_id: str) -> bool:
+    # Older histories without a text payload could only retain same-session entries.
+    return record.sessionId == session_id or (record.sessionId is None and record.result is None)
 
 
 def _deny(reason: str) -> dict[str, Any]:

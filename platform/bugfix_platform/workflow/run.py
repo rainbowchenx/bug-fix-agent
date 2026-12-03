@@ -81,6 +81,7 @@ def run_three_agent_workflow(
     skip_agent2: bool = False,
     skip_agent3: bool = False,
     analyze_mode: Optional[Literal["heuristic", "sdk"]] = None,
+    agent3_max_turns: int | None = None,
     cartography_mode: Optional[Literal["heuristic", "sdk"]] = None,
     cartography_profile: Optional[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
@@ -156,6 +157,8 @@ def run_three_agent_workflow(
     }
     if analyze_mode is not None:
         initial["analyze_mode"] = analyze_mode
+    if agent3_max_turns is not None:
+        initial["agent3_max_turns"] = agent3_max_turns
     if cartography_mode is not None:
         initial["cartography_mode"] = cartography_mode
     if cartography_profile is not None:

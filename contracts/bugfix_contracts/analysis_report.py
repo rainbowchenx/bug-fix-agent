@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -66,6 +66,7 @@ class LocCandidate(BaseModel):
     snippet: Optional[str] = None
     excerpt: Optional[str] = None
     snippetSource: Optional[str] = None
+    evidenceId: Optional[str] = None
 
 
 class Localization(BaseModel):
@@ -103,7 +104,7 @@ class SuggestedVerify(BaseModel):
     commands: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class AnalysisUsage(BaseModel):
+class SdkUsage(BaseModel):
     sdkCalls: int = 0
     sdkResults: int = 0
     turnReports: int = 0
@@ -113,12 +114,21 @@ class AnalysisUsage(BaseModel):
     outputTokens: int = 0
     cacheReadTokens: int = 0
     cacheWriteTokens: int = 0
+
+    def plus(self, other: Self) -> Self:
+        return type(self)(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})
+
+
+class AnalysisUsage(SdkUsage):
     readCalls: int = 0
     readRequests: int = 0
     readBlocked: int = 0
     readResultLines: int = 0
     readResultBytes: int = 0
     duplicateReadsBlocked: int = 0
+    duplicateSearchesBlocked: int = 0
+    upstreamReadsBlocked: int = 0
+    upstreamSearchesReused: int = 0
     codeGraphCalls: int = 0
     codeGraphRequests: int = 0
     codeGraphBlocked: int = 0
@@ -126,10 +136,7 @@ class AnalysisUsage(BaseModel):
     grepGlobRequests: int = 0
     grepGlobBlocked: int = 0
     reusedReferences: int = 0
-
-    def plus(self, other: AnalysisUsage) -> AnalysisUsage:
-        return AnalysisUsage(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})
-
+    upstreamReferencesUsed: int = 0
 
 class TicketReport(BaseModel):
     attemptId: Optional[str] = None
@@ -139,6 +146,7 @@ class TicketReport(BaseModel):
     deliveryError: Optional[str] = None
     analysisStatus: Literal["completed", "incomplete", "not_executed"] = "not_executed"
     analysisUsage: Optional[AnalysisUsage] = None
+    repairUsage: Optional[SdkUsage] = None
     sdkTurnBudgetUsed: Optional[int] = None
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)

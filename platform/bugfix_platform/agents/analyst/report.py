@@ -56,6 +56,21 @@ def render_report(report: dict[str, Any]) -> str:
                     f"  {name} requests={usage[key + 'Requests']} blocked={usage[key + 'Blocked']} "
                     f"executed={usage[key + 'Calls']}"
                 )
+            lines.append(
+                f"  Agent2 evidence: cited={usage.get('upstreamReferencesUsed', 0)} "
+                f"available={usage.get('reusedReferences', 0)}; "
+                f"duplicate reads blocked={usage.get('duplicateReadsBlocked', 0)} "
+                f"(Agent2={usage.get('upstreamReadsBlocked', 0)}); "
+                f"duplicate searches blocked={usage.get('duplicateSearchesBlocked', 0)} "
+                f"(Agent2 replay={usage.get('upstreamSearchesReused', 0)})"
+            )
+        if usage := item.get("repairUsage"):
+            lines.append(
+                f"  repairUsage: turns={usage['turns']} ({usage['turnReports']}/{usage['sdkCalls']} SDK calls); "
+                f"tokens in={usage['inputTokens']} out={usage['outputTokens']} "
+                f"cache_read={usage['cacheReadTokens']} cache_write={usage['cacheWriteTokens']} "
+                f"({usage['usageReports']}/{usage['sdkCalls']} SDK calls)"
+            )
         attempt_id = item.get("attemptId") or ""
         if attempt_id:
             lines.append(f"  feedbackForm: defects/{did}/attempts/{attempt_id}/feedback-form.md")

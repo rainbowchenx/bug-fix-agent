@@ -46,6 +46,7 @@ class _BatchInputs:
     repair_skill_path: Optional[str | Path]
     project_integrations: bool
     analyze_mode: Optional[str]
+    agent3_max_turns: int | None
     on_round: Callable[[ResumeRound], None] | None
     batch: bool
 
@@ -61,6 +62,7 @@ def resume_defects(
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
+    agent3_max_turns: int | None = None,
     on_round: Callable[[ResumeRound], None] | None = None,
 ) -> AnalysisReport | None:
     """批量续跑：只重算有反馈的票，未填的票保留上一轮结果。
@@ -78,6 +80,7 @@ def resume_defects(
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
+                agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=True,
             ),
         )
@@ -96,6 +99,7 @@ def resume_defect(
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
+    agent3_max_turns: int | None = None,
     on_round: Callable[[ResumeRound], None] | None = None,
 ) -> AnalysisReport | None:
     """单票续跑；``revision_id`` / ``feedback_file`` 只对单票有意义。"""
@@ -110,6 +114,7 @@ def resume_defect(
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
+                agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=False,
             ),
             revision_id=revision_id,
@@ -275,6 +280,7 @@ def _resume_locked(
             repair_skill_path=options.repair_skill_path,
             project_integrations=options.project_integrations,
             analyze_mode=options.analyze_mode,
+            agent3_max_turns=options.agent3_max_turns,
             preserve_filled_form=revision_id is not None,
         )
         _write_round(base, report)

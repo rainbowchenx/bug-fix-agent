@@ -215,6 +215,76 @@ def test_agent2_later_live_reference_survives_stale_prefix(tmp_path):
     assert len(packet["unverifiedClaims"]) == 3
 
 
+def test_prompt_catalog_retains_deferred_evidence_ids():
+    from bugfix_platform.sdk.analyze_evidence import prompt_investigation
+
+    refs = [{"evidenceId": f"a2:{index}", "path": f"stage{index}.py", "snippet": "x" * 2000}
+            for index in range(5)]
+    packet, deferred = prompt_investigation({"verifiedReferences": refs})
+    all_refs = packet["verifiedReferences"]
+    assert deferred
+    assert [ref["evidenceId"] for ref in all_refs] == [ref["evidenceId"] for ref in refs]
+    assert all_refs[4]["quotationAvailableById"] and "snippet" not in all_refs[4]
+    assert len(refs[4]["snippet"]) == 2000
+
+
+def test_same_file_new_quote_keeps_its_citation_when_another_candidate_is_removed(tmp_path):
+    from bugfix_contracts.repair import Evidence, TaskContext
+    from bugfix_platform.agents.analyst.attempt import _verify_current_code
+    from bugfix_platform.agents.analyst.claims import bind_claims
+    from bugfix_platform.sdk.analyze import _merge_with_routed
+
+    old = "export const startup = 1;"
+    new = "export const retry = 2;"
+    (tmp_path / "preview.ts").write_text(f"{old}\n{new}\n", encoding="utf-8")
+    reference = {
+        "evidenceId": "a2:startup", "repoPath": ".", "path": "preview.ts", "claim": "Startup default",
+        "snippet": old,
+    }
+    claims = [
+        {"claimId": name, "statement": name, "status": "supported", "evidenceRefs": [ref]}
+        for name, ref in (
+            ("old", "a2:startup"), ("new", "candidate:2"), ("missing", "candidate:1"),
+            ("ambiguous", "preview.ts"),
+        )
+    ]
+    payload = _merge_with_routed({}, {
+        "outcome": "plan_only",
+        "localization": {"candidates": [
+            {"path": "missing.ts", "snippet": "not present"},
+            {"path": "preview.ts", "snippet": new, "source": "codegraph", "evidenceId": "a2:startup"},
+        ]},
+        "rootCause": {"claims": claims},
+    }, work_dir=str(tmp_path), upstream={"a2:startup": reference})
+    payload["defectId"] = "D1"
+    candidates = payload["localization"]["candidates"]
+    assert [(candidate["snippet"], candidate["source"]) for candidate in candidates] == [
+        (new, "codegraph"), (old, "agent2"),
+    ]
+    ctx = TaskContext(defectId="D1", evidence=[
+        Evidence(evidenceId="a2:startup", category="code_observation", validity="valid"),
+    ])
+    live = _verify_current_code(ctx, tmp_path, payload)
+    bound = bind_claims(payload["rootCause"], live.evidence, candidates, "D1")
+    assert [(claim["status"], claim["evidenceRefs"]) for claim in bound["claims"]] == [
+        ("supported", ["a2:startup"]),
+        ("supported", ["read-D1-1"]),
+        ("unverified", ["removed-candidate:1"]),
+        ("unverified", ["preview.ts"]),
+    ]
+
+
+def test_upstream_id_does_not_replace_a_quote_with_different_indentation():
+    from bugfix_platform.sdk.analyze_evidence import bind_upstream_locations
+
+    candidate = {"path": "preview.py", "snippet": "    commit()", "evidenceId": "a2:commit"}
+    payload = {"outcome": "plan_only", "localization": {"candidates": [candidate]}}
+    bind_upstream_locations(payload, {"a2:commit": {
+        "evidenceId": "a2:commit", "path": "preview.py", "repoPath": ".", "snippet": "commit()",
+    }})
+    assert payload["localization"]["candidates"] == [{"path": "preview.py", "snippet": "    commit()"}]
+
+
 def test_analysis_turn_offer_preserves_short_passes():
     from bugfix_platform.sdk.analyze import _analysis_turns
 

@@ -30,7 +30,7 @@ from bugfix_platform.agents.analyst.workspace import (
 from bugfix_contracts import CodeKnowledge, is_match_pool
 from bugfix_contracts.code_knowledge import DefectCodeMatch
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.analysis_report import TicketReport
+from bugfix_contracts.analysis_report import SdkUsage, TicketReport
 from bugfix_contracts.repair import (
     REPAIR_SCHEMA_VERSION,
     AttemptRecord,
@@ -44,6 +44,9 @@ from bugfix_contracts.repair import (
 )
 from bugfix_platform.sdk.analyze import (
     AnalyzeRequest, AnalyzeRunner, extract_source_fragment, resolve_analyze_max_turns,
+)
+from bugfix_platform.sdk.analyze_evidence import (
+    bind_upstream_locations, select_investigation, upstream_reference_ids,
 )
 from bugfix_platform.sdk.cartography import profile_reading_playbook
 from bugfix_platform.sdk.codegraph import CodeGraphStatus
@@ -78,6 +81,7 @@ class TicketAttemptInputs:
     batch: BatchWorktree | None = None
     source_dir: str | None = None
     preserve_filled_form: bool = False
+    agent3_max_turns: int | None = None
 
 
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
@@ -133,6 +137,11 @@ def _run_matched_ticket(
     want_fix, fixer, fix_fn, fix_skills = inputs.want_fix, inputs.fixer, inputs.fix_fn, inputs.fix_skills
     spec_atlas = code_knowledge.specAtlas.model_dump()
     routed = route_ticket(ticket, match_by_id.get(ticket.defectId))
+    match = match_by_id.get(ticket.defectId)
+    investigation = match.model_dump() if match else {}
+    packet = select_investigation(work_dir, investigation, routed, defect_id=ticket.defectId)
+    upstream = {ref["evidenceId"]: ref for ref in packet.get("verifiedReferences", [])}
+    upstream_searches = tuple(code_knowledge.investigationSearches)
     entry: dict[str, Any] = {
         "defectId": ticket.defectId,
         "ticket": slice_ticket(ticket),
@@ -140,7 +149,7 @@ def _run_matched_ticket(
     }
     analyze_session: Optional[str] = None
     usage = None
-    turn_budget = TicketTurnBudget()
+    turn_budget = TicketTurnBudget(configured_limit=inputs.agent3_max_turns)
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
@@ -185,20 +194,19 @@ def _run_matched_ticket(
                     f"parent snapshot missing or corrupt for {ticket.defectId}/{parent_attempt}: {err}"
                 ) from err
             previous_payload = None
-        if resume_session:
-            from bugfix_platform.agents.analyst.attempt_store import load_attempt
+        from bugfix_platform.agents.analyst.attempt_store import load_attempt
 
-            try:
-                parent = load_attempt(Path(out_dir) / "defects" / ticket.defectId / "attempts" / parent_attempt / "attempt.json")
-                if parent.sessionId == resume_session:
-                    tool_history = parent.analysisToolHistory
-            except (OSError, ValueError):
-                pass  # Older or unavailable history leaves exploration available.
+        try:
+            parent = load_attempt(Path(out_dir) / "defects" / ticket.defectId / "attempts" / parent_attempt / "attempt.json")
+            tool_history = parent.analysisToolHistory
+        except (OSError, ValueError):
+            pass  # Older or unavailable history leaves exploration available.
     if inputs.remaining is None or inputs.remaining > 0:
+        analyze_max_turns = inputs.agent3_max_turns or resolve_analyze_max_turns()
         result = runner(
             AnalyzeRequest(
                 work_dir=work_dir,
-                max_turns=min(8, resolve_analyze_max_turns()) if ticket.pool == "needs_info" else resolve_analyze_max_turns(),
+                max_turns=min(8, analyze_max_turns) if ticket.pool == "needs_info" else analyze_max_turns,
                 turn_budget=turn_budget,
                 ticket=ticket,
                 routed=routed,
@@ -213,7 +221,9 @@ def _run_matched_ticket(
                 codegraph=cg_status,
                 project_mcp=inputs.project_mcp,
                 repair_skill=inputs.repair_skill,
-                investigation=match_by_id[ticket.defectId].model_dump() if ticket.defectId in match_by_id else {},
+                investigation=investigation,
+                investigation_packet=packet,
+                upstream_searches=upstream_searches,
                 resume_session_id=resume_session,
                 source_digest=snapshot.contentDigest,
                 tool_history=tool_history,
@@ -226,8 +236,6 @@ def _run_matched_ticket(
         inputs.skill_reads.update(result.skill_reads)
         entry.update(result.payload)
         usage = result.usage
-        if usage is not None:
-            entry["analysisUsage"] = usage.model_dump()
         entry["analysisStatus"] = ("incomplete" if result.source == "sdk_fallback" else "completed" if result.source == "sdk" else "not_executed")
         read_refs={str(Path(p).resolve()) for p in result.read_paths}
         entry["attachments"]=[{"ref":ref, "availability":"available" if (Path(work_dir)/ref).is_file() else "unknown",
@@ -263,18 +271,27 @@ def _run_matched_ticket(
 
     def _bind_current(entry_obj: dict[str, Any], *, drifted_flag: bool):
         from bugfix_platform.agents.analyst.claims import bind_claims, evidence_aliases
+        bind_upstream_locations(entry_obj, upstream)
+        context = build_task_context(
+            ticket,
+            code_knowledge,
+            revision=revision,
+            snapshot=snapshot,
+            generate_patch=want_fix,
+            read_attachments=[a["ref"] for a in entry_obj.get("attachments", []) if a.get("read")],
+        )
+        cited = upstream_reference_ids(entry_obj)
+        context.evidence.extend(
+            Evidence(
+                evidenceId=evidence_id, category="code_observation", source="agent2",
+                summary=ref["claim"], path=ref["path"], repoId=ref["repoPath"],
+                revision=ref["revision"], persistentRef=f"code-knowledge.json#{evidence_id}",
+                validity="historical" if drifted_flag else "valid",
+            )
+            for evidence_id, ref in upstream.items() if evidence_id in cited
+        )
         ctx_obj = _verify_current_code(
-            _context_with_analysis(
-                build_task_context(
-                    ticket,
-                    code_knowledge,
-                    revision=revision,
-                    snapshot=snapshot,
-                    generate_patch=want_fix,
-                    read_attachments=[a["ref"] for a in entry_obj.get("attachments", []) if a.get("read")],
-                ),
-                entry_obj,
-            ),
+            _context_with_analysis(context, entry_obj),
             Path(work_dir),
             entry_obj,
         )
@@ -353,7 +370,9 @@ def _run_matched_ticket(
                     codegraph=cg_status,
                     project_mcp=inputs.project_mcp,
                     repair_skill=inputs.repair_skill,
-                    investigation=match_by_id[ticket.defectId].model_dump() if ticket.defectId in match_by_id else {},
+                    investigation=investigation,
+                    investigation_packet=None if drifted else packet,
+                    upstream_searches=upstream_searches,
                     resume_session_id=analyze_session or resume_session,
                     source_digest=None if drifted else snapshot.contentDigest,
                     tool_history=None if drifted else tool_history,
@@ -368,7 +387,6 @@ def _run_matched_ticket(
             )
             if close.usage is not None:
                 usage = close.usage if usage is None else usage.plus(close.usage)
-                entry["analysisUsage"] = usage.model_dump()
             if close.session_id:
                 analyze_session, tool_history = close.session_id, close.tool_history
             close_root = close.payload.get("rootCause") if isinstance(close.payload.get("rootCause"), dict) else {}
@@ -447,6 +465,8 @@ def _run_matched_ticket(
         )
     if want_fix and decision.allowed and not turn_budget.can_start:
         decision = decision.model_copy(update={"allowed": False, "reason": "ticket SDK turn budget exhausted"})
+        if turn_budget.configured_limit is not None:
+            entry["deliveryError"] = "Ticket SDK turn budget exhausted before editing"
     session_id = analyze_session or resume_session
     if want_fix and fixer is not None and decision.allowed and turn_budget.can_start and entry.get("outcome") in (
         "plan_only",
@@ -472,6 +492,7 @@ def _run_matched_ticket(
             turn_budget=turn_budget,
             parent_attempt_id=parent_attempt,
             previous_attempt=previous_payload,
+            upstream=upstream,
             batch=inputs.batch,
         )
     else:
@@ -505,6 +526,12 @@ def _run_matched_ticket(
         attempt, entry = _deliver_batch_ticket(inputs.batch, bases, ticket, attempt, entry)
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
+    if usage is not None:
+        usage.reusedReferences = len(upstream)
+        usage.upstreamReferencesUsed = len({
+            ev.evidenceId for ev in ctx.evidence if ev.source == "agent2" and ev.validity == "valid"
+        })
+        entry["analysisUsage"] = usage.model_dump()
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
         attempt = attempt.model_copy(update={"analysisToolHistory": tool_history})
     return _persist_ticket_entry(
@@ -607,6 +634,8 @@ def _verify_current_code(
     proposed = entry.get("proposedFix") or {}
     for i, cand in enumerate(loc.get("candidates") or [], start=1):
         if not isinstance(cand, dict) or not cand.get("path"):
+            continue
+        if cand.get("snippetSource") == "verified_agent2" and cand.get("evidenceId") in seen:
             continue
         path = _resolve_candidate_file(work_dir, cand)
         eid = f"read-{entry.get('defectId')}-{i}"
@@ -779,9 +808,11 @@ def _run_fix_loop(
     turn_budget: TicketTurnBudget,
     parent_attempt_id: Optional[str] = None,
     previous_attempt: Optional[dict[str, Any]] = None,
+    upstream: Mapping[str, dict[str, Any]] | None = None,
     batch: BatchWorktree | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
+    repair_usage: SdkUsage | None = None
     attempt_id = uuid4().hex[:12]
     state: dict[str, Any] = {"wt": None, "n": 0}
     previous = load_latest_attempt(Path(out_dir), ticket.defectId) if out_dir else None
@@ -799,7 +830,7 @@ def _run_fix_loop(
         return run
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
-        nonlocal last_collected, last_edit_has_patch
+        nonlocal last_collected, last_edit_has_patch, repair_usage
         if state["wt"] is None:
             if batch:
                 state["wt"] = batch.root
@@ -811,7 +842,14 @@ def _run_fix_loop(
         analysis = dict(entry)
         analysis["currentTarget"] = context.currentTarget
         analysis["inputRevision"] = context.revision.model_dump() if context.revision else None
-        analysis["upstreamInvestigation"] = context.investigation
+        if upstream:
+            locations = {item.get("evidenceId") for item in (entry.get("localization") or {}).get("candidates", [])}
+            extra = [
+                upstream[ev.evidenceId] for ev in ctx.evidence
+                if ev.validity == "valid" and ev.evidenceId in upstream and ev.evidenceId not in locations
+            ]
+            if extra:
+                analysis["verifiedReferences"] = extra
         if previous_attempt:
             analysis["previousAttempt"] = previous_attempt
         if ctx.hypotheses:
@@ -819,9 +857,7 @@ def _run_fix_loop(
         request = FixRequest(
             work_dir=work_dir,
             ticket=ticket,
-            # 修复阶段不设轮次上限：待改文件数由方案决定（实测 35 个 i18n 文件用了 79 轮），
-            # 用分析阶段的小预算去截断它会让补丁在最后一次 collect 前被判无效。
-            max_turns=None,
+            max_turns=turn_budget.configured_limit,
             turn_budget=turn_budget,
             analysis=analysis,
             worktree_path=str(wt),
@@ -842,6 +878,8 @@ def _run_fix_loop(
         last_payload["_source"] = result.source
         last_payload["_detail"] = result.detail
         last_payload["_ok"] = result.ok
+        if result.usage is not None:
+            repair_usage = result.usage if repair_usage is None else repair_usage.plus(result.usage)
         archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
         collected = collect_patch(
             snapshot,
@@ -902,9 +940,7 @@ def _run_fix_loop(
         {
             "analyze": lambda _ctx: decision,
             "edit": edit,
-            # 修复不按轮次截断：待改文件数由方案决定，用共享预算卡它会让
-            # 多文件修复在第二轮复核前被判「预算耗尽」，补丁全被丢弃。
-            "can_edit": lambda: True,
+            "can_edit": lambda: turn_budget.configured_limit is None or turn_budget.can_start,
             "review": review,
         },
         attempt_id=attempt_id,
@@ -914,6 +950,8 @@ def _run_fix_loop(
             "patchSet": last_collected.model_copy(update={"delivery": "diagnostic"}),
             "patchDelivery": "diagnostic",
         })
+    if turn_budget.configured_limit is not None and not turn_budget.can_start and attempt.patchDelivery != "candidate":
+        entry["deliveryError"] = "Ticket SDK turn budget exhausted before delivering a candidate"
     checks = [run for _, run in observed_checks]
     if checks and last_edit_has_patch and (patch_digest := _patchset_digest(attempt.patchSet)):
         final = _check_workspace_digest(Path(state["wt"]))
@@ -950,6 +988,8 @@ def _run_fix_loop(
         if x
     )
     entry["localization"] = loc
+    if repair_usage is not None:
+        entry["repairUsage"] = repair_usage.model_dump()
     if attempt.resolution == "patch_produced" and attempt.patchSet and attempt.patchSet.patches:
         entry["outcome"] = "patch_ready"
         files = [p.path for p in attempt.patchSet.patches]

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from bugfix_contracts import is_match_pool
 from bugfix_contracts.code_knowledge import CodeKnowledge, DefectCodeMatch
+from bugfix_contracts.repair import AnalysisSearchRecord
 from bugfix_platform.workspace_fingerprint import workspace_digest
 from bugfix_platform.sdk.cartography import (
     CartographyRequest, CartographyResult, CartographyRunner,
@@ -20,7 +21,7 @@ from bugfix_platform.agents.cartographer.investigation_store import (
     save_group_progress,
 )
 
-INVESTIGATION_PROTOCOL = "investigation-v6"
+INVESTIGATION_PROTOCOL = "investigation-v7"
 
 
 def plan_groups(ticket_ids: list[str], group_size: int = 8) -> list[list[str]]:
@@ -127,6 +128,7 @@ def investigate_groups(
                        for defect_id in tickets}
     launched_this_run: set[str] = set()
     reused_this_run: set[str] = set()
+    searches = {}
     unselected_partial_ids: set[str] = set()
     identity_json = json.dumps(identity, sort_keys=True, default=str)
     identity_ok = isinstance(journal, dict) and json.dumps(journal.get("identity") or {}, sort_keys=True, default=str) == identity_json
@@ -201,6 +203,7 @@ def investigate_groups(
             "turns": record.get("turns"),
             "cost": record.get("cost"),
             "matches": [merged[i].model_dump() for i in ids if i in merged],
+            "searches": record.get("searches", []),
         }
 
     def _flush_journal(active: dict | None = None) -> bool:
@@ -271,8 +274,13 @@ def investigate_groups(
                 restored_by_id = {match.defectId: match for match in restored if match.defectId in ids}
                 merged.update(restored_by_id)
                 group_partial = bool(journal_hit.get("partial")) or journal_hit.get("status") != "complete"
+                restored_searches = [
+                    AnalysisSearchRecord.model_validate(item) for item in journal_hit.get("searches", [])
+                ]
+                searches.update((item.identity, item) for item in restored_searches)
                 cached_k = knowledge.model_copy(update={
                     "defectCodeMatches": restored, "partial": group_partial,
+                    "investigationSearches": restored_searches,
                 })
                 if (
                     journal_hit.get("status") == "complete"
@@ -343,6 +351,7 @@ def investigate_groups(
                 merged[match.defectId] = match
             if result.source == "sdk":
                 knowledge = result.knowledge
+                searches.update((item.identity, item) for item in knowledge.investigationSearches)
             group_partial = artifact_failed or result.knowledge.partial or not result.ok or result.source != "sdk"
             incomplete |= group_partial
             if artifact_failed and stop_reason == "completed":
@@ -381,6 +390,7 @@ def investigate_groups(
                 "partial": group_partial or group_status != "complete",
                 "turns": journal_hit.get("turns") if reused and journal_hit else result.turns,
                 "cost": journal_hit.get("cost") if reused and journal_hit else result.cost,
+                "searches": [item.model_dump() for item in result.knowledge.investigationSearches],
             }
             records.append(record)
             if not _flush_journal():
@@ -421,7 +431,10 @@ def investigate_groups(
         stop_reason = "artifact_error"
     knowledge = knowledge.model_copy(update={
         "defectCodeMatches": list(merged.values()), "partial": partial,
-        "investigationRuns": records,
+        "investigationRuns": [
+            {key: value for key, value in record.items() if key != "searches"} for record in records
+        ],
+        "investigationSearches": list(searches.values()),
         "investigationProgress": {
             "counts": _counts(tickets), "stopReason": stop_reason,
             "launchedThisRun": len(launched_this_run), "reusedThisRun": len(reused_this_run),

@@ -6,13 +6,18 @@ def evidence_aliases(evidence, candidates, defect_id):
     """Map model candidate:N / path aliases onto this attempt's valid evidence IDs."""
     valid={e.evidenceId for e in evidence if getattr(e, "validity", None) == "valid"}
     aliases={}
+    by_path: dict[str, set[str]] = {}
     for i, candidate in enumerate(candidates, 1):
-        eid=f'read-{defect_id}-{i}'
+        upstream = candidate.get("evidenceId") if isinstance(candidate, dict) else getattr(candidate, "evidenceId", None)
+        eid = upstream or f'read-{defect_id}-{i}'
         if eid in valid:
             aliases[f'candidate:{i}']=eid
-            path = candidate.get("path") if isinstance(candidate, dict) else getattr(candidate, "path", None)
-            if path:
-                aliases[str(path)]=eid
+        path = candidate.get("path") if isinstance(candidate, dict) else getattr(candidate, "path", None)
+        if path:
+            by_path.setdefault(str(path), set()).add(eid)
+    for path, ids in by_path.items():
+        if len(ids) == 1 and (eid := next(iter(ids))) in valid:
+            aliases[path] = eid
     return aliases, valid
 
 

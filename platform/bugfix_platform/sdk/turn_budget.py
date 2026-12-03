@@ -1,13 +1,18 @@
 """One turn budget shared by every SDK call for a ticket attempt."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 MAX_TICKET_TURNS = 24
 
 
 @dataclass
 class TicketTurnBudget:
-    remaining: int = MAX_TICKET_TURNS
+    configured_limit: int | None = None
+    used: int = field(init=False, default=0)
+
+    @property
+    def remaining(self) -> int:
+        return (self.configured_limit or MAX_TICKET_TURNS) - self.used
 
     @property
     def can_start(self) -> bool:
@@ -28,8 +33,4 @@ class TicketTurnBudget:
         else:
             # An interrupted transport may have used any of the turns it was offered.
             turns = offered + 1
-        self.remaining = max(0, self.remaining - turns)
-
-    @property
-    def used(self) -> int:
-        return MAX_TICKET_TURNS - self.remaining
+        self.used += min(self.remaining, turns)

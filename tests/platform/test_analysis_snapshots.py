@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,24 @@ def _entry(defect_id: str = "D1", summary: str = "first round") -> dict:
         "confidence": "medium",
         "verifyStatus": "skipped",
     }
+
+
+def test_snapshot_digest_matches_older_candidate_and_usage_layout():
+    from bugfix_contracts.analysis_report import AnalysisSnapshot
+
+    payload = build_snapshot_from_entry({**_entry(), "analysisUsage": {"turns": 2}}).model_dump()
+    ticket = payload["ticketReport"]
+    ticket.pop("repairUsage")
+    ticket["localization"]["candidates"][0].pop("evidenceId")
+    for key in ("duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed"):
+        ticket["analysisUsage"].pop(key)
+    for key in ("baselineShas", "repairShas", "diagnosticPatch", "deliveryError"):
+        if ticket[key] is None:
+            ticket.pop(key)
+    payload.pop("digest")
+    original = sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+    loaded = AnalysisSnapshot.model_validate({**payload, "digest": original})
+    assert snapshot_digest(loaded.model_dump()) == original
 
 
 def test_first_round_snapshot_keeps_full_record(tmp_path: Path):

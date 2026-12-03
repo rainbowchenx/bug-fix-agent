@@ -2,10 +2,11 @@
 
 Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这份产物，通过 Agent2 调查代码并通过 Agent3 交付报告。Pydantic 契约位于 `contracts/bugfix_contracts/`。
 
-## 三条正式链路
+## 正式链路
 
 - **首跑**由 CLI 或 HTTP 调用 `workflow/run.py` 的 `run_three_agent_workflow`。LangGraph 部署复用 `workflow/graph.py` 的同一张图。图校验输入和 Agent 产物，并调用统一报告发布。
 - **调查交接**由 `agents/cartographer/run.py` 调度。分组和续跑进度在 `investigation.py`。SDK 在会话和预算允许时对漏票或重复 ID 做一次最多两轮的补查，`handoff.py` 保留已接受结果并校验补查内容。
+- **证据复用**贯穿 Agent3 首跑和续跑。Agent2 SDK 对入选票调查相关执行路径，已验证引用以稳定 ID 交接。Agent3 以当前源码校验引用并绑定结论，复用已提供的源码范围和同参搜索结果，优先用 CodeGraph 补查。
 - **反馈和续跑**由 `workflow/resume.py` 接收。它持有产物锁，导入反馈或确定续接方式和父轮。首跑和续跑都通过 `agents/analyst/run.py` 调用 `attempt.py` 的逐票尝试。逐票流程决定编辑资格、验证和当轮状态。
 
 ## 状态和恢复

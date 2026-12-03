@@ -256,6 +256,8 @@ def create_three_agent_graph(
         }
         if state.get("analyze_mode"):
             call_kwargs["analyze_mode"] = state["analyze_mode"]
+        if "agent3_max_turns" in state:
+            call_kwargs["agent3_max_turns"] = state["agent3_max_turns"]
         if state.get("agent3_mcp_tools"):
             call_kwargs["agent3_mcp_tools"] = state["agent3_mcp_tools"]
         if state.get("project_integrations"):

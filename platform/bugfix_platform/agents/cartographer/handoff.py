@@ -66,7 +66,7 @@ def _sdk_keep_baseline(req: CartographyRequest, billing: str) -> CartographyResu
 
 
 def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
-    """Claude Agent SDK session: thicken architecture + shallow-pass match-pool tickets."""
+    """Use the Claude SDK to investigate the relevant execution path for each ticket."""
     if not has_credentials():
         fallback = heuristic_cartography(req)
         fallback.source = "sdk_fallback"
@@ -230,7 +230,9 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
                         and match.acceptanceStatus == "accepted" and (match.candidates or _has_investigation(match))]
         partial = (bool(group.shared.get("partial")) or (budget_stop and response.repair_status != "returned")
                    or any(match.investigationStatus != "complete" for match in covered if match.defectId in prompt_ids))
-        knowledge = knowledge.model_copy(update={"defectCodeMatches": covered, "partial": partial})
+        knowledge = knowledge.model_copy(update={
+            "defectCodeMatches": covered, "partial": partial, "investigationSearches": response.searches,
+        })
         detail = _with_drop_detail(billing, drop_stats)
         return finish(CartographyResult(ok=True, knowledge=knowledge, source="sdk", detail=detail),
                       reason="output_invalid" if missing else "partial" if knowledge.partial else "completed")
