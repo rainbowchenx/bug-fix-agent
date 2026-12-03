@@ -127,7 +127,7 @@ Claude Code 自行决定调用哪个编号及何时调用。`apply_fix: true` �
 
 报告的 `suggestedVerify.commands` 记录实际调用的结果、退出码、工作目录和日志引用。日志保存在 `defects/<票号>/attempts/<attemptId>/checks/`。只有与最终补丁匹配的检查才参与 `verifyStatus` 判定。分析阶段的命令属于诊断记录，`verifyStatus` 仍为 `skipped`。
 
-`apply_fix: true` 从业务仓的已提交版本创建独立的批次 Git worktree 和 `bugfix/batch-…` 本地分支。支持 `device_web`、`micro_frontend` 和 `electron_node`。对于一个目录下并列的多个 Git 仓，批次目录保持相同的相对布局，每个仓各有自己的 worktree 和同名分支。Git 子模块须在源目录中预先初始化，批次从父仓记录的子模块 SHA 开始。源仓有已跟踪的未提交改动时，先自行提交或移开；源仓未跟踪的本地文件不会复制进批次 worktree。
+`apply_fix: true` 从业务仓的已提交版本创建独立的批次 Git worktree 和本地分支。单票跑时分支按票命名（`bugfix/<票号>-<意图>`，如 `bugfix/BGCM2026103010967-ui-layout`）；一票以上按批次命名（`bugfix/batch-<产品线>-<票数>tickets-<yyyymmdd>`，如 `bugfix/batch-pj01pm20260711040-10tickets-20261202`）——批次里所有票共用这一个分支，不能拿某张票的号命名，恰好排第一的票常常没有产出。同一天重复跑时自动追加 `-2`、`-3`。支持 `device_web`、`micro_frontend` 和 `electron_node`。对于一个目录下并列的多个 Git 仓，批次目录保持相同的相对布局，每个仓各有自己的 worktree 和同名分支。Git 子模块须在源目录中预先初始化，批次从父仓记录的子模块 SHA 开始。源仓有已跟踪的未提交改动时，先自行提交或移开；源仓未跟踪的本地文件不会复制进批次 worktree。
 
 Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，下一票从最新 `HEAD` 开始。失败的补丁和日志保留在产物中，分支回到该票开始的 SHA。报告的 `batchWorktree` 和 `batchBranch` 用于定位批次结果，逐票 `baselineShas` 和 `repairShas` 以仓的相对路径为键（单根仓是 `.`）。如果产物目录在源仓内，worktree 会创建在系统临时目录，续跑前请保留该目录。`resume` 使用同一批次分支的当前提交。Git 提交可从相应源仓查看，需要合并时按票序集成。平台自动执行流程不会提交到原分支或推送远端。
 
