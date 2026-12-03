@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
@@ -62,6 +62,8 @@ class AnalyzeRequest:
     """产物根；给了就往 ``<artifact_dir>/logs/`` 写 SDK 轨迹（见 :mod:`trace`）。"""
     execute_skill_command: Callable[[tuple[str, ...]], VerificationRun] | None = None
     skill_command_dir: str | None = None
+    structured_output: bool = True
+    """走 CLI ``--json-schema`` 强制结构。关掉可用 ``BUGFIX_ANALYZE_SCHEMA=0`` 回退。"""
 
 
 @dataclass
@@ -155,6 +157,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             "no credentials in env (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN, "
             "or platform-injected OPENAI_API_KEY)",
         )
+    if req.structured_output and not analyze_schema_enabled():
+        req = replace(req, structured_output=False)
 
     try:
         import anyio
@@ -228,6 +232,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             "model": model,
         }
         kwargs.update(integrations)
+        # CLI 原生 --json-schema：在生成阶段就把结构约束住，比事后校验省一轮。
+        # output_only 轮是收尾/补救指令，同样要求返回同一份结构。
+        if req.structured_output:
+            kwargs["output_format"] = {
+                "type": "json_schema",
+                "schema": analysis_output_schema(req.ticket.defectId),
+            }
         if hooks := tools.hooks(output_only=output_only):
             kwargs.setdefault("hooks", {}).setdefault("PreToolUse", []).extend(hooks)
         if req.codegraph and req.codegraph.ready and not output_only and (hooks := tools.graph_hooks()):
@@ -388,8 +399,18 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             detail += "; ticket SDK turn budget exhausted"
         return finish(_blocked_analyze(req, detail))
 
+    # ``questions`` 契约是 ``list[Question] | None``，schema 也放行 null：
+    # 模型没有未决问题时返回 null 是合规的，不能当成"缺字段"打回。
+    # 只有 ``claims`` 必须真的是数组（它在契约里就是 list，无 None 分支）。
+    def _quality_ok(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if not isinstance(node.get("claims"), list):
+            return False
+        return node.get("questions") is None or isinstance(node.get("questions"), list)
+
     root_shape = (parsed or {}).get("rootCause") or {}
-    if not isinstance(root_shape.get("questions"), list) or not isinstance(root_shape.get("claims"), list):
+    if not _quality_ok(root_shape):
         option_notes.append("quality fields missing; bounded format repair")
         try:
             if budget.can_start:
@@ -402,7 +423,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         except Exception as err:
             recorder.error(err)
         root_shape = (parsed or {}).get("rootCause") or {}
-        if not isinstance(root_shape.get("questions"), list) or not isinstance(root_shape.get("claims"), list):
+        if not _quality_ok(root_shape):
             blocked = _blocked_analyze(req, "analysis incomplete: missing structured claims/questions after format repair")
             if parsed and isinstance(parsed.get("rootCause"), dict):
                 partial_root=dict(parsed["rootCause"])
@@ -421,6 +442,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         architecture=req.architecture,
         apply_fix=req.apply_fix,
     )
+    # 结构由 CLI --json-schema 在生成阶段保证；这里只做程序侧填充后的最终核对，
+    # 留痕便于发现「schema 放行但契约仍拒绝」的偏差，不再回灌模型。
+    if remaining := _contract_violations(req, merged):
+        option_notes.append("contract violations: " + "; ".join(remaining[:2]))
     for candidate in (merged.get("localization") or {}).get("candidates") or []:
         if tools.is_graph_quote(candidate):
             candidate.update(source="codegraph", snippetSource="verified_codegraph")
@@ -432,6 +457,96 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     return finish(AnalyzeResult(
         ok=True, payload=merged, source="sdk", detail=detail, session_id=session_id,
     ))
+
+
+def analyze_schema_enabled() -> bool:
+    """``BUGFIX_ANALYZE_SCHEMA=0`` 可关掉 CLI 结构化输出回退到纯文本解析。"""
+    return (os.environ.get("BUGFIX_ANALYZE_SCHEMA") or "1").strip().lower() not in (
+        "0", "false", "no", "off", "disable", "disabled",
+    )
+
+
+def _contract_violations(req: AnalyzeRequest, payload: dict[str, Any]) -> list[str]:
+    """用下游同一张契约预检分析产出，返回人类可读的违规项。
+
+    直接复用 ``TicketReport`` 而不是另写一套规则：下游 ``_coerce_ticket_entry``
+    用的就是它，两边一旦分叉就会出现「这里放行、那里拒绝」。补齐必填的
+    ``defectId`` 后其余字段走默认值，所以只在产出真的不合法时才报。
+    """
+    from pydantic import ValidationError
+
+    from bugfix_contracts.analysis_report import TicketReport
+
+    probe = {**payload, "defectId": req.ticket.defectId}
+    try:
+        TicketReport.model_validate(probe)
+    except ValidationError as err:
+        out: list[str] = []
+        for item in err.errors()[:6]:
+            loc = ".".join(str(x) for x in item.get("loc") or ()) or "<root>"
+            out.append(f"{loc}: {item.get('msg')}")
+        return out
+    return []
+
+
+# 模型只负责这几个字段；其余（attemptId / baselineShas / patch / analysisUsage…）
+# 由程序填充，放进 schema 只会让模型去编造。
+_ANALYSIS_OUTPUT_FIELDS = (
+    "outcome", "rootCause", "proposedFix", "localization",
+    "blockers", "confidence", "suggestedVerify",
+)
+
+
+def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
+    """给 CLI ``--json-schema`` 用的精简 schema。
+
+    相比 ``TicketReport.model_json_schema()``（21 个属性、12 KB），这里只留模型
+    该产出的 7 个字段，并按引用关系剪掉用不到的 ``$defs``（ticket 切片、patch、
+    usage 等都由程序填充）。
+
+    这是**结构性**约束，不是穷举：模型在生成阶段就被 schema 限制住，
+    不会再出现 ``ruledOut`` 写成对象这类「合法 JSON、不合契约」的情况。
+    """
+    from bugfix_contracts.analysis_report import TicketReport
+
+    full = TicketReport.model_json_schema()
+    all_defs = dict(full.get("$defs") or {})
+    properties = {k: full["properties"][k] for k in _ANALYSIS_OUTPUT_FIELDS if k in full["properties"]}
+    required = ["outcome"]
+    if "rootCause" in properties:
+        required.append("rootCause")
+    if defect_id is not None:
+        properties = {"defectId": {"type": "string", "const": defect_id}, **properties}
+        required.insert(0, "defectId")
+
+    used: set[str] = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                used.add(ref.rsplit("/", 1)[-1])
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    collect(properties)
+    # $defs 之间还会互相引用（RootCause → Claim / Question），递归收集到不动点。
+    while True:
+        before = len(used)
+        for name in list(used):
+            if name in all_defs:
+                collect(all_defs[name])
+        if len(used) == before:
+            break
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "$defs": {name: all_defs[name] for name in sorted(used) if name in all_defs},
+    }
 
 
 def parse_analyze_payload(raw: Any, notes: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
@@ -695,6 +810,7 @@ They do not let you invent paths or schema fields.
 End with a single JSON object (optionally in a ```json fence) with keys:
 outcome, rootCause{summary,ruledOut,openQuestions,claims,questions}, proposedFix{summary,steps,targetFiles},
 localization{candidates,notes}, blockers, confidence, suggestedVerify{steps,executed}.
+The response schema is enforced by the runtime; follow it exactly and do not add fields.
 rootCause.claims is an array of {claimId,statement,role:fact|hypothesis|conclusion,
 status:supported|conditional|unverified|refuted,evidenceRefs,assumptions}.
 Use evidenceRefs candidate:1, candidate:2, etc. pointing to localization candidates, or their exact path. A reference identifies supporting material; it does not by itself prove runtime causation.

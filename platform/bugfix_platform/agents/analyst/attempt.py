@@ -13,10 +13,11 @@ from uuid import uuid4
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
 from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.checks import run_check
+from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.evidence import validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
-from bugfix_platform.agents.analyst.loop import run_ticket
+from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_ticket
 from bugfix_platform.agents.analyst.report import render_report, resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
@@ -694,6 +695,24 @@ def _matched_quote(cited: str, body: str) -> str | None:
             fragment = "\n".join(source_lines[index:index + len(variant)])
             if dedent(fragment).strip("\n") == quote:
                 return fragment
+    # 模型抄 Read/grep 输出时常常只清掉首行的行号和缩进，后续行保留绝对缩进
+    # （实测 BGJY2026103000059：引文 0/12，源码 10/12，上面的逐字比对必然失败）。
+    # 逐行去空白再比一次：仍要求「连续 N 行且每行内容一字不差」，只不管缩进——
+    # 引文要证明的是这段代码在文件里，缩进是排版不是语义。
+    return _matched_quote_by_lines(variants, source_lines)
+
+
+def _matched_quote_by_lines(variants: list[list[str]], source_lines: list[str]) -> str | None:
+    """忽略每行前导空白的兜底比对，命中时返回源码原始片段。"""
+    stripped_source = [line.strip() for line in source_lines]
+    for variant in variants:
+        wanted = [line.strip() for line in variant]
+        if not any(wanted):
+            continue
+        width = len(wanted)
+        for index in range(len(source_lines) - width + 1):
+            if stripped_source[index:index + width] == wanted:
+                return "\n".join(source_lines[index:index + width])
     return None
 
 
@@ -800,7 +819,9 @@ def _run_fix_loop(
         request = FixRequest(
             work_dir=work_dir,
             ticket=ticket,
-            max_turns=min(16, turn_budget.remaining),
+            # 修复阶段不设轮次上限：待改文件数由方案决定（实测 35 个 i18n 文件用了 79 轮），
+            # 用分析阶段的小预算去截断它会让补丁在最后一次 collect 前被判无效。
+            max_turns=None,
             turn_budget=turn_budget,
             analysis=analysis,
             worktree_path=str(wt),
@@ -881,7 +902,9 @@ def _run_fix_loop(
         {
             "analyze": lambda _ctx: decision,
             "edit": edit,
-            "can_edit": lambda: turn_budget.can_start,
+            # 修复不按轮次截断：待改文件数由方案决定，用共享预算卡它会让
+            # 多文件修复在第二轮复核前被判「预算耗尽」，补丁全被丢弃。
+            "can_edit": lambda: True,
             "review": review,
         },
         attempt_id=attempt_id,
@@ -918,6 +941,11 @@ def _run_fix_loop(
             last_payload.get("_detail"),
             None if attempt.editDecision is None else attempt.editDecision.reason,
             None if attempt.editDecision is None else attempt.editDecision.executionPremise,
+            assertion_removal_warning("\n".join(
+                Path(item.archivePath).read_text(encoding="utf-8", errors="replace")
+                for item in (attempt.patchSet.patches if attempt.patchSet else [])
+                if item.archivePath and Path(item.archivePath).is_file()
+            )),
         ]
         if x
     )
@@ -974,9 +1002,11 @@ def _deliver_batch_ticket(
 
     if attempt.patchDelivery == "candidate" and entry.get("outcome") == "patch_ready":
         if entry["verifyStatus"] != "failed":
-            message = (entry["patch"].get("commitMessage") or "").strip()
-            if not message or "\0" in message:
-                message = f"fix: repair defect {ticket.defectId}"
+            # 模型只提供技术描述；标题格式与末尾票号由程序统一写入，
+            # 不接受模型自己拼的票号（实测出现过写错的）。
+            message = normalize_commit_message(
+                entry["patch"].get("commitMessage"), ticket.defectId
+            )
             try:
                 repairs = batch.commit(bases, patch, message)
             except (OSError, RuntimeError) as err:

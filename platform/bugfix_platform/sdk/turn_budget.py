@@ -18,8 +18,16 @@ class TicketTurnBudget:
         return min(requested, max(0, self.remaining - 1))
 
     def charge(self, offered: int, reported: object) -> None:
-        # An interrupted transport may have used any of the turns it was offered.
-        turns = reported if type(reported) is int and reported >= 0 else offered + 1
+        if type(reported) is int and reported >= 0:
+            # ``num_turns`` 数的是 API 往返次数，和 ``--max-turns`` 不是同一把尺子：
+            # 实测 ``--max-turns 18`` 的单轮返回 ``num_turns=31`` 且 ``subtype=success``
+            # —— ``--json-schema`` 的校验重试也算在里面。按 reported 直接扣会把留给
+            # salvage 的余额一次打光，补救轮还没发就撞 ``can_start == False``。
+            # 只接受 ``offer()`` 已说明的「CLI 多算一个终止轮」这点溢出，其余截断。
+            turns = min(reported, offered + 1)
+        else:
+            # An interrupted transport may have used any of the turns it was offered.
+            turns = offered + 1
         self.remaining = max(0, self.remaining - turns)
 
     @property

@@ -32,3 +32,68 @@ def test_reference_must_resolve_to_current_valid_code():
     assert bind_claims(root,evidence,[{'path':'a.ts'}],'D')['claims'][0]['status']=='supported'
     assert bind_claims(root,evidence,[{'path':'a.ts'}],'D',drifted=True)['claims'][0]['status']=='unverified'
     assert bind_claims(root,[],[{'path':'a.ts'}],'D')['claims'][0]['status']=='unverified'
+
+
+
+def test_analysis_output_schema_is_small_and_self_consistent():
+    """模型侧 schema 只留它该产出的字段，且引用全部可解析。"""
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+
+    schema = analysis_output_schema("BGCM2026091602416")
+    props = schema["properties"]
+    # 程序填充的字段不能出现在模型 schema 里
+    for filled in ("attemptId", "baselineShas", "repairShas", "patch", "analysisUsage", "ticket"):
+        assert filled not in props
+    assert props["defectId"]["const"] == "BGCM2026091602416"
+    assert schema["required"] == ["defectId", "outcome", "rootCause"]
+
+    refs: set[str] = set()
+
+    def collect(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("$ref"), str):
+                refs.add(node["$ref"].rsplit("/", 1)[-1])
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    collect(props)
+    # $defs 互相引用也要能落到
+    while True:
+        before = len(refs)
+        for name in list(refs):
+            if name in schema["$defs"]:
+                collect(schema["$defs"][name])
+        if len(refs) == before:
+            break
+    assert all(name in schema["$defs"] for name in refs)
+    # 剪枝后应该明显小于完整契约（12 KB）
+    import json
+    assert len(json.dumps(schema, ensure_ascii=False)) < 8000
+
+
+def test_schema_constrains_ruled_out_to_strings():
+    """ruledOut 写成对象在生成阶段就会被 schema 拒绝，不需要事后穷举。"""
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+
+    schema = analysis_output_schema("D1")
+    ruled = schema["$defs"]["RootCause"]["properties"]["ruledOut"]
+    assert ruled["type"] == "array"
+    assert ruled["items"] == {"type": "string"}
+
+
+def test_schema_allows_null_questions_like_the_contract_does():
+    """``questions`` 契约是 ``list | None``，schema 必须同样放行 null。
+
+    放宽的不是校验而是对齐：模型没有未决问题时返回 ``null`` 是合规输出，
+    早先的代码要求必须是 list，把 2514 那份完整分析判成了 incomplete。
+    """
+    from bugfix_contracts.analysis_report import RootCause
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+
+    assert RootCause(claims=[], questions=None).questions is None
+
+    questions = analysis_output_schema("D1")["$defs"]["RootCause"]["properties"]["questions"]
+    assert questions["anyOf"][-1] == {"type": "null"}

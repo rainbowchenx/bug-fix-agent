@@ -71,6 +71,51 @@ def test_unanswered_product_choice_cannot_be_agent_resolved():
     assert all(r.questionId != "q1" or r.resolutionSource != "agent_decision" for r in result.resolutions)
 
 
+def test_model_answered_with_user_answer_still_resolves():
+    """模型把 status 写成 answered（而非 resolved）时，用户答案仍应生效。
+
+    实测踩过：10 票 resume 里 08209 / 09060 的模型输出 ``answered``，
+    旧逻辑只认 ``resolved``，于是产生不了 QuestionResolution，
+    门禁判「blocking question unresolved」，用户填的表单白填。
+    同一票里 q2 写 resolved、q1 写 answered，说明这是随机取舍而非稳定行为。
+    """
+    evidence = [Evidence(evidenceId="e1", category="code_observation", validity="valid")]
+    prev = _prev(
+        questionAnswers=[QuestionAnswer(questionId="q1", text="keep a+b", answerRevisionId="r1")],
+        openQuestions=[
+            Question(id="q1", kind="choice", reason="product target?", category="product", relatedClaimIds=[]),
+        ],
+    )
+    revision = InputRevision(
+        revisionId="r1",
+        defectId="D1",
+        questionAnswers=[QuestionAnswer(questionId="q1", text="keep a+b", answerRevisionId="r1")],
+    )
+    proposed = [
+        Question(
+            id="q1", kind="choice", reason="user confirmed a+b", category="product",
+            status="answered", relatedClaimIds=["c1"], newEvidenceRefs=["e1"],
+        ),
+    ]
+    result = consume_question_answers(prev, revision, proposed, evidence, revision_id="r1")
+    by_id = {r.questionId: r for r in result.resolutions}
+    assert by_id["q1"].disposition == "resolved"
+    assert by_id["q1"].resolutionSource == "user_answer"
+    assert not any(q.id == "q1" for q in result.openQuestions)
+    assert result.analysisIncomplete is False
+
+
+def test_model_answered_without_answer_still_blocks():
+    """没有用户答案时，模型自称 answered 不能解锁。"""
+    prev = _prev()
+    proposed = [
+        Question(id="q1", kind="choice", reason="I think it is done", category="product", status="answered", relatedClaimIds=[]),
+    ]
+    result = consume_question_answers(prev, None, proposed, [], revision_id="r1")
+    assert any(q.id == "q1" for q in result.openQuestions)
+    assert result.analysisIncomplete is True
+
+
 def test_omitted_parent_question_still_blocks():
     prev = _prev()
     result = consume_question_answers(prev, None, [], [], revision_id="r1")

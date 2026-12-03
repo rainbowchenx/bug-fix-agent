@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from bugfix_contracts.analysis_report import AnalysisReport
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot, snapshot_digest
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy, store_lock
+from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 
 
@@ -42,9 +43,12 @@ def _commit_locked(root: Path, defect_id: str) -> str:
     reviewed = next((item for item in report.tickets if item.defectId == defect_id), None)
     if reviewed != ticket:
         raise ValueError(f"Report is stale for {defect_id}; latest attempt is {attempt.attemptId}")
-    message = (ticket.patch.commitMessage or "").strip()
-    if not message or "\0" in message:
+    # 模型必须给出描述内容（没有就说明候选不完整，维持原有的拒绝语义）；
+    # 但标题格式和票号一律由程序重新写入，不接受模型自己拼的版本。
+    raw_message = (ticket.patch.commitMessage or "").strip()
+    if not raw_message or "\0" in raw_message:
         raise ValueError(f"No usable model-generated commit message for {defect_id}; regenerate the candidate")
+    message = normalize_commit_message(raw_message, defect_id)
 
     bundle = Path(ticket.patch.path)
     if not bundle.is_absolute():

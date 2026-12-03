@@ -72,7 +72,10 @@ def test_commit_uses_model_message_and_rejects_unrelated_staged_changes(staged_c
     git("reset", "--", "extra.txt")
 
     assert main(args) == 0
-    assert git("log", "-1", "--format=%B") == ticket["patch"]["commitMessage"]
+    # 标题格式与末尾票号由程序统一写入；正文沿用模型描述
+    assert git("log", "-1", "--format=%B") == (
+        "fix: restore retry button (D1)\n\nKeep the existing timeout handling."
+    )
     assert git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD") == "app.txt"
     assert git("status", "--porcelain") == "?? extra.txt"
     assert json.loads(capsys.readouterr().out)["commitSha"] == git("rev-parse", "HEAD")

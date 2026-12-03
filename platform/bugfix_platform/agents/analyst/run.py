@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from bugfix_platform.agents.analyst.attempt_store import store_lock
-from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
+from bugfix_platform.agents.analyst.batch_worktree import (
+    BatchStateError, BatchWorktree, batch_branch, describe_branch,
+)
 from bugfix_contracts import ANALYSIS_REPORT_SCHEMA_VERSION, AnalysisReport, CodeKnowledge, DefectBatch, validate_analysis_report
 from bugfix_contracts.repair import InputRevision
 from bugfix_platform.sdk.analyze import AnalyzeRunner, analyze_mode_from_env, create_analyze_runner
@@ -120,6 +122,7 @@ def run_analyst(
         batch = BatchWorktree.open(
             Path(work_dir), Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
             create=want_fix, resume=parent_attempt_ids is not None,
+            branch_name=_branch_name(defect_batch, wanted),
         )
         active_work_dir = str(batch.root) if batch else work_dir
         if batch and not out_dir:
@@ -212,6 +215,22 @@ def run_analyst(
         if out_dir and not already_locked:
             _write_markdown_report(out_dir, report)
         return validate_analysis_report(report)
+
+
+def _branch_name(defect_batch: DefectBatch, wanted: Optional[set[str]]) -> Optional[str]:
+    """生成 worktree 分支名；批次里所有票共用一个分支。
+
+    单票时按票命名（``bugfix/<票号>-<意图>``），一看就知道修的是哪张；
+    多票时不能拿某张票的号命名——首票可能恰好是 plan_only、没有产出，
+    用它命名会让 review 的人看不出这个分支修了哪几张票。
+    """
+    tickets = [t for t in defect_batch.tickets if wanted is None or t.defectId in wanted]
+    if not tickets:
+        return None
+    if len(tickets) == 1:
+        only = tickets[0]
+        return describe_branch(only.defectId, str(only.intent or ""))
+    return batch_branch(defect_batch.productLine, len(tickets))
 
 
 def _limit_from_env() -> Optional[int]:

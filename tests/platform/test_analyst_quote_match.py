@@ -55,12 +55,30 @@ def test_fabricated_multiline_quote_is_rejected():
     assert _matched_quote("alpha\nbeta", "alpha\ngamma") is None
 
 
-def test_numbered_multiline_quote_preserves_relative_indentation():
+def test_tool_style_quote_returns_the_real_source_fragment():
+    """引文的缩进可以坏，但命中后必须还原成源码真实片段。
+
+    Read/grep 输出带行号和缩进，模型抄的时候常只清首行、后续行保留绝对缩进
+    （实测 BGJY2026103000059：引文 0/12，源码 10/12）。旧实现要求相对缩进完全
+    对齐，把这类准确引文判成 pending_review，整票卡在 missing evidenceRefs。
+    """
     body = "    if active:\r\n        return allow()\r\n"
-    assert _matched_quote("11: if active:\n12:     return allow()", body) == (
-        "    if active:\n        return allow()"
-    )
-    assert _matched_quote("11:if active:\n12:return allow()", body) is None
+    expected = "    if active:\n        return allow()"
+    assert _matched_quote("11: if active:\n12:     return allow()", body) == expected
+    assert _matched_quote("11:if active:\n12:return allow()", body) == expected
+    # 首行丢缩进、后续行保留 —— 正是模型抄 Read 输出的典型形态
+    assert _matched_quote("if active:\n        return allow()", body) == expected
+
+
+def test_flattened_quote_still_requires_contiguous_lines():
+    """放宽缩进不等于放宽相邻性：跳行拼凑必须仍然拒绝。"""
+    body = "    if active:\n        other()\n        return allow()\n"
+    assert _matched_quote("if active:\n        return allow()", body) is None
+
+
+def test_flattened_quote_still_requires_matching_content():
+    """逐行去空白后，行内容仍须一字不差。"""
+    body = "    if active:\n        return deny()\n"
     assert _matched_quote("if active:\n        return allow()", body) is None
 
 

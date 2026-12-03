@@ -993,3 +993,81 @@ def test_unknown_sdk_turn_count_charges_all_offered_turns():
     budget = TicketTurnBudget()
     budget.charge(18, None)
     assert budget.offer(16) == 4
+
+
+def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
+    """salvage 轮必须放行 ``StructuredOutput``（schema 模式的唯一合法出口），
+    同时继续拦掉检索类工具。
+
+    早先无条件 deny 所有工具，导致每票 salvage 空转两轮才被 max_turns 掐掉。
+    """
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+
+    tools = AnalysisTools(str(tmp_path), full_read_paths=[])
+    assert tools.before_tool(
+        {"tool_name": "StructuredOutput", "tool_input": {}}, output_only=True
+    ) == {}
+    denied = tools.before_tool(
+        {"tool_name": "Read", "tool_input": {"file_path": "a.py"}}, output_only=True
+    )
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch):
+    """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    payload = {
+        "outcome": "plan_only",
+        "rootCause": {
+            "summary": "known fact", "ruledOut": [], "openQuestions": [], "questions": None,
+            "claims": [{"claimId": "C1", "statement": "s", "role": "fact",
+                        "status": "supported", "evidenceRefs": []}],
+        },
+        "proposedFix": {"summary": "fix it"},
+        "localization": {"candidates": []},
+    }
+    calls = []
+
+    class ResultMessage:
+        pass
+
+    class Result(ResultMessage):
+        session_id = "s"
+        structured_output = payload
+        result = ""
+        is_error = False
+        errors = []
+        subtype = ""
+        terminal_reason = ""
+        num_turns = 5
+
+    async def query(*, prompt, options):
+        calls.append(prompt)
+        yield Result()
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(str(tmp_path), _sdk_ticket(), _sdk_routed()))
+
+    assert len(calls) == 1
+    assert result.payload["outcome"] != "other_blocked"
+    assert "incomplete" not in (result.detail or "")
+
+
+def test_json_schema_retries_do_not_drain_the_salvage_reserve():
+    """``num_turns`` 含 ``--json-schema`` 的校验重试，不能按它全额扣预算。
+
+    实测 ``--max-turns 18`` 的单轮返回 ``num_turns=31`` 且 ``subtype=success``；
+    早先按 reported 扣，一次就把 24 轮预算打光，salvage/format-repair 发不出去。
+    """
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    budget = TicketTurnBudget()
+    offered = budget.offer(18)
+    budget.charge(offered, 31)
+    assert offered == 18
+    assert budget.remaining > 0 and budget.can_start
+
+    # 只有 CLI 多算的那个终止轮允许溢出，其余截断
+    budget = TicketTurnBudget()
+    budget.charge(18, 500)
+    assert budget.remaining == TicketTurnBudget().remaining - 19

@@ -225,9 +225,14 @@ def consume_question_answers(
         model_resolved = incoming.status == "resolved"
         refs = incoming_refs
         refs_ok = bool(refs) and all(ref in evidence_ids for ref in refs)
+        # 有用户答案就说明这一问已经答复过了。模型对 ``answered`` / ``resolved``
+        # 的取舍不稳定（同一票里 q2 写 resolved、q1 写 answered），若只认
+        # ``resolved``，用户填的表单会被判成「阻塞问题未解决」而整票停在
+        # plan_only。用户答复本身就是解决依据，参不采纳由下面的证据条件把关。
+        has_answer = bool(answer and answer.text.strip())
 
-        if model_resolved and question.kind in {"blocking", "choice"} and incoming.category in {"product", "fact"}:
-            if answer and answer.text.strip() and (refs_ok or incoming.relatedClaimIds):
+        if (model_resolved or has_answer) and question.kind in {"blocking", "choice"} and incoming.category in {"product", "fact"}:
+            if has_answer and (refs_ok or incoming.relatedClaimIds):
                 resolutions.append(
                     QuestionResolution(
                         questionId=question.id,
@@ -243,7 +248,7 @@ def consume_question_answers(
                 resolved_ids.add(question.id)
                 _mark_resolved(incoming if incoming.id == question.id else question, refs)
                 continue
-            if answer and answer.text.strip():
+            if has_answer:
                 resolutions.append(
                     QuestionResolution(
                         questionId=question.id,
@@ -256,7 +261,7 @@ def consume_question_answers(
                         evidenceRefs=refs,
                     )
                 )
-            _keep_open(question, "answered" if answer and answer.text.strip() else "open")
+            _keep_open(question, "answered" if has_answer else "open")
             continue
         if model_resolved and incoming.category == "implementation" and refs_ok:
             resolutions.append(

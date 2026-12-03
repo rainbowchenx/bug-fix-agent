@@ -166,6 +166,11 @@ class AnalysisTools:
         tool = payload.get("tool_name")
         params = payload.get("tool_input") or {}
         if output_only:
+            # 收尾轮只允许「把已有证据写成结构化结果」，不再检索。
+            # ``StructuredOutput`` 必须放行：``--json-schema`` 模式下它是唯一合法出口，
+            # 拦掉它会让收尾轮空转到 max_turns 才失败。
+            if tool == "StructuredOutput":
+                return {}
             return _deny("Return the structured analysis using evidence already collected.")
         if tool == "Read" and isinstance(path := params.get("file_path"), str):
             resolved = self.resolve(path)

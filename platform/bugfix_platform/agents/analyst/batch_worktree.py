@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from tempfile import gettempdir
@@ -55,6 +57,56 @@ def _checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
     return Path(gettempdir()).resolve() / "bugfix-batches" / batch_id / "worktree"
 
 
+_BRANCH_SLUG = re.compile(r"[^A-Za-z0-9]+")
+
+
+def branch_slug(text: str, limit: int = 40) -> str:
+    """把自由文本压成 URL 安全的小写片段。"""
+    cleaned = _BRANCH_SLUG.sub("-", text or "").strip("-").lower()
+    return "-".join(word for word in cleaned.split("-") if word)[:limit].strip("-")
+
+
+def describe_branch(defect_id: str, *hints: str) -> str:
+    """``bugfix/<票号>-<意图>``：分支名直接说明修的是哪张票、哪类问题。
+
+    票号保留原始大小写（``BGCM...``），只有描述部分小写。
+    批量场景请用 ``batch_branch``：这个批次只建一个分支，用首票号命名会误导。
+    """
+    head = _BRANCH_SLUG.sub("-", defect_id or "defect").strip("-")
+    tail = [branch_slug(hint) for hint in hints if branch_slug(hint)]
+    slug = "-".join([head, *dict.fromkeys(tail)])
+    return f"bugfix/{slug}"
+
+
+def batch_branch(product_line: str, tickets: int, *, now: datetime | None = None) -> str:
+    """批次分支名：``bugfix/batch-<产品线>-<票数>tickets-<yyyymmdd>``。
+
+    批次里所有票共用这一个分支，因此不能拿某一张票的号命名——首票可能恰好是
+    没有产出的 plan_only，用它命名会让 review 的人看不出这个分支修了哪几张票。
+    产品线为空时退成 ``bugfix/batch-<票数>tickets-<yyyymmdd>``。
+    ``_unique_branch`` 会在同一天重复跑时追加序号``-2``、``-3``。
+    """
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d")
+    count = max(1, int(tickets))
+    parts = ["batch"]
+    if line := branch_slug(product_line):
+        parts.append(line)
+    parts.append(f"{count}tickets")
+    parts.append(stamp)
+    return "bugfix/" + "-".join(parts)
+
+
+def _unique_branch(repo: Path, base: str) -> str:
+    """同一票反复修复时追加序号，避免 ``worktree add -b`` 撞名。"""
+    if not _git(repo, "rev-parse", "--verify", f"refs/heads/{base}", check=False).strip():
+        return base
+    for index in range(2, 1000):
+        candidate = f"{base}-{index}"
+        if not _git(repo, "rev-parse", "--verify", f"refs/heads/{candidate}", check=False).strip():
+            return candidate
+    raise RuntimeError(f"cannot allocate a branch name for {base}")
+
+
 @dataclass(frozen=True)
 class BatchWorktree:
     source: Path
@@ -65,7 +117,7 @@ class BatchWorktree:
     @classmethod
     def open(
         cls, source: Path, artifact: Path | None, roots: list[RepoRoot], *,
-        create: bool, resume: bool,
+        create: bool, resume: bool, branch_name: str | None = None,
     ) -> BatchWorktree | None:
         source = source.resolve()
         manifest = artifact.resolve() / ".bugfix" / "batch-worktree.json" if artifact else None
@@ -75,9 +127,9 @@ class BatchWorktree:
                 raise ValueError("batch worktree belongs to a different source directory")
             branch = data["branch"]
             batch_id = data["batchId"]
-            if branch != f"bugfix/batch-{batch_id}" or len(batch_id) != 32 or not all(
-                c in "0123456789abcdef" for c in batch_id
-            ):
+            if len(batch_id) != 32 or not all(c in "0123456789abcdef" for c in batch_id):
+                raise ValueError("invalid batch worktree identity")
+            if not branch.startswith("bugfix/") or branch != data["branch"].strip():
                 raise ValueError("invalid batch worktree identity")
             batch = cls(source, _checkout_root(source, manifest, batch_id),
                         branch, tuple(Path(repo) for repo in data["repos"]))
@@ -116,7 +168,9 @@ class BatchWorktree:
             register(relative, _git(source / relative, "rev-parse", "HEAD").strip())
 
         batch_id = uuid4().hex
-        branch = f"bugfix/batch-{batch_id}"
+        # batchId 只用于 worktree 路径；分支名按批次命名，见 batch_branch()。
+        base_branch = branch_name or f"bugfix/batch-{batch_id}"
+        branch = _unique_branch(source / next(iter(locations)), base_branch)
         root = _checkout_root(source, manifest, batch_id)
         batch = cls(source, root, branch, tuple(locations))
         created: list[Path] = []

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from bugfix_contracts.repair import EditDecision, Evidence, InputRevision, TaskContext, VerificationRun
-from bugfix_platform.agents.analyst.loop import _as_review, run_ticket, semantic_review
+from bugfix_platform.agents.analyst.loop import (
+    _as_review, assertion_removal_warning, run_ticket, semantic_review,
+)
 
 
 def _ctx() -> TaskContext:
@@ -22,15 +24,71 @@ def _ctx() -> TaskContext:
     )
 
 
-def test_hiding_error_or_deleting_assert_is_not_candidate():
+def test_hiding_error_is_not_candidate():
     issues = semantic_review(
         "diff --git a/src/a.ts b/src/a.ts\n"
-        "+try { foo() } catch (e) {}\n"
-        "-expect(el.text).toBe('ok')\n",
+        "+try { foo() } catch (e) {}\n",
         TaskContext(defectId="D1"),
         EditDecision(allowed=True, mechanism="x"),
     )
-    assert issues
+    assert "hides error" in issues
+
+
+def test_i18n_wording_is_not_a_deleted_assertion():
+    """英文文案里的 should / expect 不是被删的测试断言。
+
+    实测踩过：改写 ``"The radar should trigger before video..."`` 这句提示时，
+    旧正则把 ``should`` 当成断言删除，整票 35 个文件的候选全被判不合格。
+    """
+    diff = (
+        "diff --git a/src/Common/static/i18n/en_US/Common.json b/src/Common/static/i18n/en_US/Common.json\n"
+        "--- a/src/Common/static/i18n/en_US/Common.json\n"
+        "+++ b/src/Common/static/i18n/en_US/Common.json\n"
+        "@@ -5112 +5112 @@\n"
+        '-  "followCloselDetWarmTips": "The radar should trigger before video for backward construction.",\n'
+        '+  "followCloselDetWarmTips": "When the camera is mounted backward, make sure the radar triggers first.",\n'
+        '-  "unexpectedError": "unexpected error",\n'
+    )
+    decision = EditDecision(
+        allowed=True,
+        behaviorTarget="提示文案可读",
+        codeAssociation="src/Common/static/i18n/en_US/Common.json",
+        mechanism="提示文案主语缺失",
+        editRationale="补全主语与术语",
+        evidenceRefs=[],
+    )
+    ctx = TaskContext(
+        defectId="D1",
+        revision=InputRevision(revisionId="D1:v0", defectId="D1", expected="提示文案可读"),
+    )
+    assert semantic_review(diff, ctx, decision) == []
+
+
+def test_real_deleted_assertion_is_reported_not_blocking():
+    """删断言只留提示，不阻断交付。
+
+    改文案后同步更新测试期望是正当改动；是否作弊由人工看 diff 判断。
+    """
+    for removed in ("-expect(el.text).toBe('ok')", "-assert total == 3", "-should(visible).be(true)"):
+        diff = f"diff --git a/tests/a.test.ts b/tests/a.test.ts\n{removed}\n"
+        warning = assertion_removal_warning(diff)
+        assert warning and "deleted assertion" in warning, removed
+        # 不进入阻断列表
+        assert "deleted assertion" not in semantic_review(
+            diff, TaskContext(defectId="D1"), EditDecision(allowed=True, mechanism="x")
+        ), removed
+
+
+def test_assertion_word_in_comment_or_string_is_not_an_assertion():
+    diff = (
+        "diff --git a/src/a.ts b/src/a.ts\n"
+        "-// this should not run twice\n"
+        "-const msg = 'assert failed';\n"
+    )
+    assert assertion_removal_warning(diff) is None
+    assert "deleted assertion" not in semantic_review(
+        diff, TaskContext(defectId="D1"), EditDecision(allowed=True, mechanism="x")
+    )
 
 
 def test_semantic_review_uses_behavior_target_and_mechanism():

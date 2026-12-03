@@ -242,3 +242,48 @@ def test_plan_only_can_run_declared_skill_command_in_source(tmp_path, monkeypatc
         assert load_latest_attempt(artifact, "D1").checks[0].logRef == recorded["logRef"]
     else:
         assert not ticket.suggestedVerify.commands
+
+
+def test_branch_name_is_readable_and_unique():
+    """单票场景的分支名要能看出是哪张票、哪类问题。"""
+    from bugfix_platform.agents.analyst.batch_worktree import branch_slug, describe_branch
+
+    assert describe_branch("BGCM2026102909060", "i18n") == "bugfix/BGCM2026102909060-i18n"
+    assert describe_branch("BGCM2026102909060") == "bugfix/BGCM2026102909060"
+    assert describe_branch("BGCM2026102909060", "ui_layout") == "bugfix/BGCM2026102909060-ui-layout"
+    assert describe_branch("BGCM2026102909060", "i18n", "") == "bugfix/BGCM2026102909060-i18n"
+    # 票号保留大小写，描述转小写
+    assert "BGCM" in describe_branch("BGCM2026102909060", "I18N")
+    assert branch_slug("HVT FollowCloselDet") == "hvt-followcloseldet"
+
+
+def test_batch_branch_names_the_batch_not_the_first_ticket():
+    """批次只建一个分支，名字必须反映「这一批」而不是恰好排第一的那张票。
+
+    实测踩过：10 票批次用首票 ``BGCM2026102908209`` 命名，而那张恰好是
+    plan_only 未产出，分支里看不出实际修了哪几张票。
+    """
+    from datetime import datetime, timezone
+
+    from bugfix_platform.agents.analyst.batch_worktree import batch_branch
+
+    when = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    name = batch_branch("PJ01PM20260711040", 10, now=when)
+    assert name == "bugfix/batch-pj01pm20260711040-10tickets-20261202"
+    assert "BGCM" not in name, "批次名不该固定成某张票的号"
+    # 单票与空产品线都要可用
+    assert batch_branch("", 1, now=when) == "bugfix/batch-1tickets-20261202"
+    assert batch_branch("line", 0, now=when).endswith("-1tickets-20261202")
+
+
+def test_branch_collision_appends_sequence(tmp_path):
+    from bugfix_platform.agents.analyst.batch_worktree import _unique_branch
+
+    repo = tmp_path / "repo"
+    init_repo(repo, "src/a.ts", "export const a = 1;\n")
+    base = "bugfix/BGCM2026102909060-i18n"
+    assert _unique_branch(repo, base) == base
+    git(repo, "branch", base)
+    assert _unique_branch(repo, base) == f"{base}-2"
+    git(repo, "branch", f"{base}-2")
+    assert _unique_branch(repo, base) == f"{base}-3"

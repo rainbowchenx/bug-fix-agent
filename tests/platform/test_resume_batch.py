@@ -528,7 +528,8 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         commit = BatchWorktree.commit
 
         def commit_with_failure(batch, bases, patch, message):
-            if message == "fix: apply D2" and calls == ["D1", "D2"]:
+            # 提交信息现在统一带票号后缀，判断时按「前缀 + 票号」匹配
+            if message.startswith("fix: apply") and "D2" in message and calls == ["D1", "D2"]:
                 raise RuntimeError("temporary commit failure")
             return commit(batch, bases, patch, message)
 

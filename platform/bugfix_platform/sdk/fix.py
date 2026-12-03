@@ -34,7 +34,7 @@ class FixRequest:
     analysis: dict[str, Any]
     worktree_path: str
     artifact_dir: Optional[str] = None
-    max_turns: int = 16
+    max_turns: int | None = 16
     model: Optional[str] = None
     injected_skills: tuple[InjectedSkill, ...] = ()
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
@@ -124,9 +124,14 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         )
 
     budget = req.turn_budget or TicketTurnBudget()
-    offered = budget.offer(req.max_turns)
-    if offered < 1:
-        return FixResult(ok=False, source="skipped", detail="ticket SDK turn budget exhausted", payload={})
+    # 修复阶段不设轮次上限：待改文件数由方案决定，改 35 个 i18n 文件用了 79 轮。
+    # 分析阶段的预算仍然生效，这里只在预算耗尽时拒绝启动，不预先截断单次会话。
+    if req.max_turns is None:
+        offered = None
+    else:
+        offered = budget.offer(req.max_turns)
+        if offered < 1:
+            return FixResult(ok=False, source="skipped", detail="ticket SDK turn budget exhausted", payload={})
     prompt = _build_fix_prompt(req)
     model = model_from_env(req.model)
     if req.injected_skills:
@@ -162,7 +167,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                     if isinstance(message.result, str) and message.result.strip():
                         texts.append(message.result)
         finally:
-            budget.charge(offered, reported)
+            if offered is not None:
+                budget.charge(offered, reported)
         if terminal_error is not None:
             raise RuntimeError(terminal_error)
 
@@ -174,21 +180,19 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                 "A check of an earlier edit does not verify later edits."
             ),
         )
-        options = ClaudeAgentOptions(
-            **sdk_options_env(
-                {
-                    "cwd": req.worktree_path,
-                    "system_prompt": system_prompt + command_prompt,
-                    "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools(), *extra_tools],
-                    "disallowed_tools": list(DISALLOWED_TOOLS),
-                    "permission_mode": "dontAsk",
-                    "max_turns": offered,
-                    "model": model,
-                    **integrations,
-                    **trace.sdk_options(ClaudeAgentOptions),
-                }
-            )
-        )
+        options_kwargs = {
+            "cwd": req.worktree_path,
+            "system_prompt": system_prompt + command_prompt,
+            "allowed_tools": [*FIX_TOOLS, *req.project_mcp.allowed_tools(), *extra_tools],
+            "disallowed_tools": list(DISALLOWED_TOOLS),
+            "permission_mode": "dontAsk",
+            "model": model,
+            **integrations,
+            **trace.sdk_options(ClaudeAgentOptions),
+        }
+        if offered is not None:
+            options_kwargs["max_turns"] = offered
+        options = ClaudeAgentOptions(**sdk_options_env(options_kwargs))
         anyio.run(_run)
     except Exception as err:  # noqa: BLE001
         trace.error(err)
