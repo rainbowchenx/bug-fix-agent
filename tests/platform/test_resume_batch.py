@@ -430,7 +430,7 @@ def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, mo
 
 @pytest.mark.parametrize(("failure_mode", "omit_tool_ids"), [
     ("analysis", False), ("verification", False), ("environment", False),
-    ("verification", True), ("environment", True), ("commit", False), ("turn_budget", False),
+    ("verification", True), ("environment", True), ("commit", False),
 ])
 def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode, omit_tool_ids):
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
@@ -457,12 +457,7 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         "cartography_profile": "electron_node", "cartography_mode": "heuristic", "analyze_mode": "heuristic",
         "trace_mode": "off",
     }
-    if failure_mode == "turn_budget":
-        params["agent3_max_turns"] = 40
     assert run({"input": json.dumps(params)})["ok"]
-    if failure_mode == "turn_budget":
-        first_run = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
-        assert first_run["runtimeProfile"]["budgets"]["agent3MaxTurns"] == "40"
 
     def form(ticket):
         return root / "defects" / ticket / "feedback-form.md"
@@ -490,16 +485,12 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         form(defect_id).write_text(text, encoding="utf-8")
     retry_form, unfilled_form = form("D2").read_bytes(), form("D3").read_bytes()
     calls = []
-    fix_calls = []
 
     def analyze(req):
         defect_id = req.ticket.defectId
         calls.append(defect_id)
         assert req.ticket.observed == f"新反馈 {defect_id}"
         assert req.previous_attempt["attemptId"] == before[defect_id]
-        if failure_mode == "turn_budget":
-            assert req.max_turns == req.turn_budget.remaining == 34
-            req.turn_budget.charge(18, 8)
         if not apply_fix and calls == ["D1", "D2"]:
             raise RuntimeError("temporary analysis error")
         if not apply_fix:
@@ -523,7 +514,6 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         source = Path(req.worktree_path) / target
         current = source.read_text(encoding="utf-8")
         ticket = req.ticket.defectId
-        fix_calls.append(ticket)
         if ticket == "D1":
             assert "'BASE'" in current
             updated = current.replace("'BASE'", "'FIRST'")
@@ -531,16 +521,7 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             assert "'FIRST'" in current
             updated = current.replace("'FIRST'", "'SECOND'")
         source.write_text(updated, encoding="utf-8")
-        if failure_mode == "turn_budget":
-            assert req.max_turns == 34
-            offered = req.turn_budget.offer(req.max_turns)
-            assert offered == 25
-            if calls == ["D1", "D2"]:
-                req.turn_budget.charge(offered, offered + 1)
-                return FixResult(ok=False, source="sdk_fallback", detail="CLI turn limit reached", payload={})
-            req.turn_budget.charge(offered, 3)
-        else:
-            assert req.max_turns is None
+        assert req.max_turns is None
         ids = [_native_bash(req, check)] if failure_mode in {"verification", "environment"} and calls == ["D1", "D2"] else []
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": f"fix: apply {ticket}",
@@ -552,8 +533,6 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_fix_runner", lambda: fix)
     params = {"action": "resume", "artifact_dir": str(root), "analyze_mode": "heuristic", "trace_mode": "off"}
-    if failure_mode == "turn_budget":
-        params["agent3_max_turns"] = 34
     if apply_fix:
         monkeypatch.setattr("bugfix_platform.sdk.credentials.has_credentials", lambda: True)
         monkeypatch.setattr("bugfix_platform.agents.analyst.run.has_credentials", lambda: True)
@@ -577,12 +556,9 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         "verification": "Verification of the final candidate failed",
         "environment": "Verification of the final candidate was blocked by the environment",
         "commit": "temporary commit failure",
-        "turn_budget": "Ticket SDK turn budget exhausted before delivering a candidate",
     }[failure_mode]
     assert f"D2: {reason}" in first["result"]
     assert calls == ["D1", "D2"]
-    if failure_mode == "turn_budget":
-        assert fix_calls == ["D1", "D2"]
     after_first = assert_consistent()
     assert after_first["D1"] != before["D1"]
     assert after_first["D2"] == before["D2"] and after_first["D3"] == before["D3"]
@@ -601,10 +577,6 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             receipt, = failed.suggestedVerify.commands
             assert receipt["candidateDigest"] and receipt["logRef"]
         first_report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
-        if failure_mode == "turn_budget":
-            assert first_report["runtimeProfile"]["budgets"]["agent3MaxTurns"] == "34"
-            assert first_report["tickets"][0]["sdkTurnBudgetUsed"] == 11
-            assert failed.sdkTurnBudgetUsed == 34
         worktree = Path(first_report["batchWorktree"])
         assert "'FIRST'" in (worktree / target).read_text(encoding="utf-8")
         first_sha = git(worktree, "rev-parse", "HEAD")

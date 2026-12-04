@@ -35,7 +35,7 @@
   "cartography_mode": "sdk",
   "analyze_mode": "sdk",
 
-  // 每票的 SDK 轮次预算。也可添加到续跑 JSON。
+  // 每票分析链的 SDK 轮次预算（改码不受其约束）。也可添加到续跑 JSON。
   // "agent3_max_turns": 48,
 
   // 只跑指定的票。留空/删掉则跑全部。

@@ -40,7 +40,7 @@ posture              否          提供时须和 defect_batch.posture 一致
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
 cartography_mode     否          sdk / heuristic
 analyze_mode         否          sdk / heuristic
-agent3_max_turns     否          每票 SDK 轮次预算，整数且至少为 2
+agent3_max_turns     否          每票分析链 SDK 轮次预算，整数且至少为 2；改码不受其约束
 ticket_ids           否          字符串数组，只跑这些票
 apply_fix            否          默认关（只出方案不改码）
 artifact_dir         否          产物目录；缺省 <work_dir>/.bugfix-runs/<时间戳>

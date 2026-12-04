@@ -522,13 +522,9 @@ def _run_matched_ticket(
         decision = EditDecision.model_validate(
             {**decision.model_dump(), "allowed": True}
         )
-    if want_fix and decision.allowed and not turn_budget.can_start:
-        decision = decision.model_copy(update={"allowed": False, "reason": "ticket SDK turn budget exhausted"})
-        if turn_budget.configured_limit is not None:
-            entry["deliveryError"] = "Ticket SDK turn budget exhausted before editing"
     session_id = analyze_session or resume_session
     edit_ready = (
-        want_fix and fixer is not None and decision.allowed and turn_budget.can_start
+        want_fix and fixer is not None and decision.allowed
         and entry.get("outcome") in ("plan_only", "patch_ready")
     )
     comparison_paths: tuple[Path, ...] = ()
@@ -969,7 +965,10 @@ def _run_fix_loop(
         request = FixRequest(
             work_dir=work_dir,
             ticket=ticket,
-            max_turns=turn_budget.configured_limit,
+            # 改码不设轮次上限，也不消耗逐票分析预算：待改文件数由方案决定
+            # （实测 35 个 i18n 文件用了 79 轮），用分析预算截断会让补丁在最后一次
+            # collect 前被判无效。补丁是否可交付只由 collect 与验证门禁判定。
+            max_turns=None,
             turn_budget=turn_budget,
             analysis=analysis,
             worktree_path=str(wt),
@@ -1070,7 +1069,6 @@ def _run_fix_loop(
         {
             "analyze": lambda _ctx: decision,
             "edit": edit,
-            "can_edit": lambda: turn_budget.configured_limit is None or turn_budget.can_start,
             "review": review,
         },
         attempt_id=attempt_id,
@@ -1080,8 +1078,6 @@ def _run_fix_loop(
             "patchSet": last_collected.model_copy(update={"delivery": "diagnostic"}),
             "patchDelivery": "diagnostic",
         })
-    if turn_budget.configured_limit is not None and not turn_budget.can_start and attempt.patchDelivery != "candidate":
-        entry["deliveryError"] = "Ticket SDK turn budget exhausted before delivering a candidate"
     checks = []
     if shell_checks:
         final = shell_checks.fingerprint() if last_edit_has_patch else None

@@ -24,6 +24,8 @@ from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
 DISALLOWED_TOOLS = ["Bash", "NotebookEdit"]
+# 报告补救轮只允许回填 JSON（tools 为空），两轮足够，且不占用逐票分析预算。
+REPAIR_REPORT_TURNS = 2
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -34,7 +36,7 @@ class FixRequest:
     analysis: dict[str, Any]
     worktree_path: str
     artifact_dir: Optional[str] = None
-    max_turns: int | None = 16
+    max_turns: int | None = None
     model: Optional[str] = None
     injected_skills: tuple[InjectedSkill, ...] = ()
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
@@ -127,7 +129,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         )
 
     budget = req.turn_budget or TicketTurnBudget()
-    # 只有提供上限的调用才从剩余的逐票预算分配轮次。
+    # 默认路径（max_turns=None）不设轮次上限，也不从逐票分析预算里扣。只有显式给上限的
+    # 调用才向预算取轮次，供需要封顶改码的外部调用使用。
     if req.max_turns is None:
         offered = None
     else:
@@ -243,7 +246,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             trace.error(err)
             detail = f"optional Claude Code integrations unavailable: {err}"
             run_repair(ProjectMcp(), "repair without optional integrations")
-        if session and not _has_fix_report(texts) and (remaining := budget.offer(2)) > 0:
+        if session and not _has_fix_report(texts):
             try:
                 options = ClaudeAgentOptions(**sdk_options_env({
                     "cwd": req.worktree_path,
@@ -252,14 +255,14 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                     "tools": [],
                     "disallowed_tools": [*FIX_TOOLS, *DISALLOWED_TOOLS, "Skill", "Agent", "ToolSearch"],
                     "permission_mode": "dontAsk",
-                    "max_turns": remaining,
+                    "max_turns": REPAIR_REPORT_TURNS,
                     **ProjectMcp().sdk_options(req.worktree_path),
                     **trace.sdk_options(ClaudeAgentOptions),
                 }))
                 anyio.run(
                     _run, "Return the final repair report as plain JSON with semanticReviewStatus, "
                     "semanticReviewExecuted, semanticReview, commitMessage and verificationToolIds. "
-                    "Use the edits and checks already performed.", options, remaining, "repair report recovery",
+                    "Use the edits and checks already performed.", options, None, "repair report recovery",
                 )
             except Exception as err:
                 trace.error(err)

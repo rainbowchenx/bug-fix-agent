@@ -296,8 +296,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         output_only: bool = False,
     ) -> tuple[Any, str | None, int]:
         requested = turns if turns is not None else max_turns
-        # Leave room for output recovery and, when applicable, the first edit.
-        reserve = (6 if req.apply_fix else 2) if turns is None else 0
+        # Leave room for output recovery. Repair runs outside this budget with no turn cap.
+        reserve = 2 if turns is None else 0
         offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
         shell = req.repair_skill is not None and not req.apply_fix and not output_only
         integrations, extra_tools = skill_options(
@@ -1136,7 +1136,7 @@ def _analysis_turns(req: AnalyzeRequest) -> int:
         return 2
     if req.ticket.pool == "needs_info":
         return 5
-    # _make_options reserves room for later stages from the remaining budget.
+    # _make_options reserves room for output recovery from the remaining budget.
     if req.turn_budget and req.turn_budget.configured_limit is not None:
         return req.turn_budget.configured_limit
     return 18

@@ -194,8 +194,7 @@ def test_tracked_dirty_source_is_preserved_and_reported(tmp_path, monkeypatch):
     assert "state = 1" in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("analysis_uses_budget", [False, True])
-def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, analysis_uses_budget):
+def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path):
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 
     source = tmp_path / "src"
@@ -225,8 +224,8 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, analy
         targets = [f"{target}/route.ts"]
         if target == "second":
             targets.append("first/route.ts")
-            if analysis_uses_budget:
-                req.turn_budget.charge(18, 19)
+            # 分析把所设预算用尽，改码仍须照常尝试：预算只约束分析链。
+            req.turn_budget.charge(18, 19)
         return AnalyzeResult(ok=True, source="sdk", payload={
             **req.routed, "outcome": "plan_only",
             "rootCause": {"summary": "Status.PENDING selects the wrong route"},
@@ -262,24 +261,18 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, analy
     assert second.outcome == "plan_only"
     assert second.rootCause.summary == "Status.PENDING selects the wrong route"
     assert second.proposedFix.targetFiles == ["second/route.ts", "first/route.ts"]
-    if analysis_uses_budget:
-        assert "turn budget exhausted" in second.deliveryError
-    else:
-        assert "first/route.ts" in second.deliveryError.replace(chr(92), "/")
-        assert str(source) in second.deliveryError
-        assert report.batchWorktree in second.deliveryError
+    # 分析把所设预算用尽，改码仍然尝试，最终被「修复基线与分析源不一致」拦下。
+    assert "first/route.ts" in second.deliveryError.replace(chr(92), "/")
+    assert str(source) in second.deliveryError
+    assert report.batchWorktree in second.deliveryError
     assert second.actionability["allowed"] is False
     saved = load_latest_attempt(artifact, "D3")
     assert saved is not None and saved.analysisRef is not None
     snapshot = load_analysis_snapshot(artifact, "D3", saved.attemptId)
     assert snapshot.workspaceSnapshot.repoId == str(source)
     assert snapshot.workspaceSnapshot.contentDigest
-    if not analysis_uses_budget:
-        assert first.repairShas["first"] == second.baselineShas["first"]
-    assert json.loads(manifest.read_text())["repos"] == (
-        ["first"] if analysis_uses_budget else ["first", "second"]
-    )
-    assert "499" in (source / "dirty" / "route.ts").read_text()
+    assert first.repairShas["first"] == second.baselineShas["first"]
+    assert json.loads(manifest.read_text())["repos"] == ["first", "second"]
     assert "Review the cited behavior" in first.localization.notes
     assert analyzed == [("D2", source), ("D3", source)]
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()

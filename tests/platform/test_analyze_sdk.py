@@ -1092,13 +1092,18 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
     assert verified_graph_ranges(payload, work, work) == {source: [(1, ["alpha"]), (3, ["gamma"])]}
 
 
-@pytest.mark.parametrize("limit,initial_turns,retry_turns,fix_turns", [
-    (None, 18, 10, 3),
-    (28, 22, 14, 7),
+@pytest.mark.parametrize("limit,initial_turns,retry_turns", [
+    (None, 18, 14),
+    (28, 26, 18),
 ])
-def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(
-    tmp_path, monkeypatch, limit, initial_turns, retry_turns, fix_turns,
+def test_analysis_retry_and_salvage_share_the_ticket_budget(
+    tmp_path, monkeypatch, limit, initial_turns, retry_turns,
 ):
+    """首轮分析、会话恢复重试和 salvage 共用逐票预算；改码完全在预算之外。
+
+    改码曾被算进这个池子：``agent3_max_turns`` 既被分析吃掉，又要给改码留 6 轮，
+    结果多改动一次就撞 ``can_edit``。现在改码不发 ``--max-turns``、也不扣预算。
+    """
     from claude_agent_sdk import ResultMessage
     from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
@@ -1108,11 +1113,11 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(
     attempts = []
 
     async def query(*, prompt, options):
-        attempts.append(options["max_turns"])
+        attempts.append(options.get("max_turns"))
         call = len(attempts)
         result = ResultMessage(
             subtype="error_max_turns" if call == 2 else "success", duration_ms=1, duration_api_ms=1,
-            is_error=call == 1, num_turns=(8, 10, 2, fix_turns + 1)[call-1], session_id="session",
+            is_error=call == 1, num_turns=(8, 10, 2, 6)[call-1], session_id="session",
             errors=["session unavailable"] if call == 1 else None,
             structured_output=_sdk_routed() if call == 3 else None,
             result='{"semanticReviewStatus":"passed","semanticReviewExecuted":true}' if call == 4 else None,
@@ -1128,9 +1133,9 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(
     assert result.ok and budget.used == 20
     req = FixRequest(str(tmp_path), _sdk_ticket(), result.payload, str(tmp_path), turn_budget=budget)
     assert run_claude_fix(req).ok
-    assert run_claude_fix(req).source == "skipped"
-    assert attempts == [initial_turns, retry_turns, 2, fix_turns]
-    assert budget.used == (limit or 24) and budget.remaining == 0
+    # 改码会话不带 --max-turns（None），预算也不因它变化。
+    assert attempts == [initial_turns, retry_turns, 2, None]
+    assert budget.used == 20 and budget.remaining == (limit or 24) - 20
 
 
 @pytest.mark.parametrize("resume_unavailable", [False, True])
@@ -1198,8 +1203,8 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
 
 @pytest.mark.parametrize("limit,apply_fix,offered", [
     (None, False, 18), (None, True, 18),
-    (48, False, 46), (48, True, 42),
-    (6, False, 4), (6, True, 1),
+    (48, False, 46), (48, True, 46),
+    (6, False, 4), (6, True, 4),
 ])
 def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, apply_fix, offered):
     """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""

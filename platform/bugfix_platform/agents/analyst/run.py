@@ -69,7 +69,7 @@ def run_analyst(
         open_mr: 只改报告 ``integrateMode`` 标志。
         apply_fix: 是否跑第二段改码；``None`` 时看 ``BUGFIX_APPLY_FIX``。
         analyze_mode: ``heuristic`` / ``sdk``；``None`` 时看环境变量。
-        agent3_max_turns: 显式设置时，分析与改码共享的逐票 SDK 轮次预算。
+        agent3_max_turns: 显式设置时，逐票分析链（含补救与收尾）的 SDK 轮次预算。
         extra_skill_dirs: 与 Agent-2 相同的仓特异性 skill 根目录。
         agent3_mcp_tools: 本次允许的业务 MCP 工具全名，按仓内 .mcp.json 查找服务器。
         analyze_fn: 可注入的 ``AnalyzeRunner``（测试用）。

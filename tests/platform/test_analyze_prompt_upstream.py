@@ -293,3 +293,22 @@ def test_analysis_turn_offer_preserves_short_passes():
     assert _analysis_turns(req) == 5
     req.previous_attempt = {"closingPass": True}
     assert _analysis_turns(req) == 2
+
+
+def test_explicit_turn_budget_reaches_the_analysis_pass_even_when_applying_fix():
+    """``apply_fix`` 曾把首轮分析写死 18 轮，显式 ``agent3_max_turns`` 被完全忽略。
+
+    实测 7 张票全部撞 ``error_max_turns``：设 48 仍只给分析 18 轮，多出来的预算
+    堆在池子里，分析一次都用不到。改码此后不占该预算，所以这里只剩「分析是否
+    拿到所设轮次」一个约束。
+    """
+    from bugfix_platform.sdk.analyze import _analysis_turns
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    budget = TicketTurnBudget(configured_limit=48)
+    req = _req(apply_fix=True, turn_budget=budget)
+    assert _analysis_turns(req) == 48
+
+    # 未显式设置时仍按默认 18 轮给首轮分析。
+    default = _req(apply_fix=True, turn_budget=TicketTurnBudget())
+    assert _analysis_turns(default) == 18
