@@ -1027,8 +1027,13 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
     assert verified_graph_ranges(payload, work, work) == {source: [(1, ["alpha"]), (3, ["gamma"])]}
 
 
-@pytest.mark.parametrize("limit,retry_turns,fix_turns", [(None, 10, 3), (28, 14, 7)])
-def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkeypatch, limit, retry_turns, fix_turns):
+@pytest.mark.parametrize("limit,initial_turns,retry_turns,fix_turns", [
+    (None, 18, 10, 3),
+    (28, 22, 14, 7),
+])
+def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(
+    tmp_path, monkeypatch, limit, initial_turns, retry_turns, fix_turns,
+):
     from claude_agent_sdk import ResultMessage
     from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
@@ -1052,13 +1057,14 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(tmp_path, monkey
     _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
     result = run_claude_analyze(AnalyzeRequest(
         str(tmp_path), _sdk_ticket(), _sdk_routed(),
-        apply_fix=True, resume_session_id="expired", turn_budget=budget,
+        apply_fix=True, max_turns=limit or DEFAULT_ANALYZE_MAX_TURNS,
+        resume_session_id="expired", turn_budget=budget,
     ))
     assert result.ok and budget.used == 20
     req = FixRequest(str(tmp_path), _sdk_ticket(), result.payload, str(tmp_path), turn_budget=budget)
     assert run_claude_fix(req).ok
     assert run_claude_fix(req).source == "skipped"
-    assert attempts == [18, retry_turns, 2, fix_turns]
+    assert attempts == [initial_turns, retry_turns, 2, fix_turns]
     assert budget.used == (limit or 24) and budget.remaining == 0
 
 
@@ -1088,8 +1094,12 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-@pytest.mark.parametrize("limit,offered", [(None, 18), (40, 38)])
-def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, offered):
+@pytest.mark.parametrize("limit,apply_fix,offered", [
+    (None, False, 18), (None, True, 18),
+    (48, False, 46), (48, True, 42),
+    (6, False, 4), (6, True, 1),
+])
+def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, apply_fix, offered):
     """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
@@ -1127,6 +1137,7 @@ def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, mo
     result = run_claude_analyze(AnalyzeRequest(
         str(tmp_path), _sdk_ticket(), _sdk_routed(),
         max_turns=limit or DEFAULT_ANALYZE_MAX_TURNS,
+        apply_fix=apply_fix,
         turn_budget=TicketTurnBudget(configured_limit=limit),
     ))
 

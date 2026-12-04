@@ -1029,7 +1029,8 @@ def _analysis_turns(req: AnalyzeRequest) -> int:
         return 2
     if req.ticket.pool == "needs_info":
         return 5
-    if not req.apply_fix and req.turn_budget and req.turn_budget.configured_limit is not None:
+    # _make_options reserves room for later stages from the remaining budget.
+    if req.turn_budget and req.turn_budget.configured_limit is not None:
         return req.turn_budget.configured_limit
     return 18
 
