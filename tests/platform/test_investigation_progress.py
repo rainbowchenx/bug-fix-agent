@@ -231,6 +231,47 @@ def test_sdk_partial_group_is_not_resumed_as_complete(tmp_path):
     assert second.knowledge.partial is True
 
 
+def test_resume_partial_group_only_launches_unfinished_tickets(tmp_path):
+    from bugfix_contracts.repair import AnalysisSearchRecord
+    from bugfix_platform.agents.cartographer.investigation import investigate_groups
+    from tests.platform.test_investigation_batches import complete, request
+
+    req = request(tmp_path / "repo", 8)
+    calls = []
+
+    def runner(r):
+        calls.append([ticket.defectId for ticket in r.defect_batch.tickets])
+        result = complete(r)
+        result.knowledge.investigationSearches = [
+            AnalysisSearchRecord(key=calls[-1][0], scope="src", digest="d", result="searched src"),
+        ]
+        if len(calls) == 1:
+            result.knowledge.partial = True
+            result.knowledge.defectCodeMatches = [
+                match.model_copy(update={"storageStatus": "saved" if i < 5 else "artifact_error",
+                                         "investigationStatus": "complete" if i < 5 else "partial"})
+                for i, match in enumerate(result.knowledge.defectCodeMatches)
+            ]
+        else:
+            result.knowledge.defectCodeMatches = [
+                match.model_copy(update={"storageStatus": "saved"})
+                for match in result.knowledge.defectCodeMatches
+            ]
+        return result
+
+    artifacts = tmp_path / "art"
+    initial = investigate_groups(req, runner, artifact_dir=artifacts)
+    resumed = investigate_groups(req, runner, resume_dir=artifacts)
+    assert calls == [[str(i) for i in range(8)], ["5", "6", "7"]]
+    assert resumed.knowledge.defectCodeMatches[:5] == initial.knowledge.defectCodeMatches[:5]
+    assert not resumed.knowledge.partial
+    assert resumed.knowledge.investigationProgress["reusedThisRun"] == 5
+    assert resumed.knowledge.investigationProgress["launchedThisRun"] == 3
+    restored = investigate_groups(req, runner, resume_dir=artifacts)
+    assert len(calls) == 2
+    assert [record.key for record in restored.knowledge.investigationSearches] == ["0", "5"]
+
+
 def test_zero_budget_resume_keeps_group_partial(tmp_path):
     from bugfix_contracts.code_knowledge import InvestigationFact, CodeReference
     from bugfix_platform.agents.cartographer.investigation import investigate_groups

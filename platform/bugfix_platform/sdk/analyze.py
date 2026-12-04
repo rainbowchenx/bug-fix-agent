@@ -7,10 +7,13 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Optional
+from uuid import uuid4
 
-from bugfix_contracts.analysis_report import AnalysisUsage
+from pydantic import ValidationError
+
+from bugfix_contracts.analysis_report import AnalysisUsage, LocCandidate, ProposedFix, SuggestedVerify
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory
+from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, Claim, Question
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
 )
@@ -150,6 +153,61 @@ def _blocked_analyze(req: AnalyzeRequest, detail: str) -> AnalyzeResult:
             or {"steps": [], "executed": False},
         },
     )
+
+
+def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep independently valid diagnostic fields; never recover an edit decision."""
+    recovered: dict[str, Any] = {}
+
+    def strings(items: Any) -> list[str]:
+        return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
+
+    def validated_list(items: Any, model: Any) -> list[Any]:
+        valid = []
+        for item in items if isinstance(items, list) else ():
+            try:
+                valid.append(model.model_validate(item))
+            except ValidationError:
+                continue
+        return valid
+
+    if isinstance(data := payload.get("rootCause"), dict):
+        claims: dict[str, Claim] = {}
+        for claim in validated_list(data.get("claims"), Claim):
+            if claim.status == "supported":
+                claim.status = "unverified"
+            claim.evidenceRefs = [ref for ref in claim.evidenceRefs if not ref.startswith("candidate:")]
+            claims.setdefault(claim.claimId, claim)
+        questions: dict[str, Question] = {}
+        for question in validated_list(data.get("questions"), Question):
+            if set(question.relatedClaimIds).issubset(claims):
+                question.newEvidenceRefs = [ref for ref in question.newEvidenceRefs if not ref.startswith("candidate:")]
+                questions.setdefault(question.id, question)
+        root = {
+            "claims": [claim.model_dump() for claim in claims.values()],
+            "questions": [question.model_dump() for question in questions.values()],
+            "openQuestions": strings(data.get("openQuestions")),
+            "ruledOut": strings(data.get("ruledOut")),
+        }
+        if isinstance(summary := data.get("summary"), str) and summary.strip():
+            root["summary"] = summary
+        if any(root.values()):
+            recovered["rootCause"] = root
+    if isinstance(data := payload.get("localization"), dict):
+        candidates = [item.model_dump(exclude_none=True) for item in validated_list(data.get("candidates"), LocCandidate)]
+        notes = data.get("notes")
+        if candidates or isinstance(notes, str) and notes.strip():
+            recovered["localization"] = {"candidates": candidates, "notes": notes if isinstance(notes, str) else None}
+    if isinstance(data := payload.get("proposedFix"), dict):
+        if isinstance(summary := data.get("summary"), str) and summary.strip():
+            recovered["proposedFix"] = ProposedFix(
+                summary=summary, steps=strings(data.get("steps")), targetFiles=strings(data.get("targetFiles")),
+            ).model_dump()
+    if isinstance(data := payload.get("suggestedVerify"), dict):
+        steps = strings(data.get("steps"))
+        if steps:
+            recovered["suggestedVerify"] = SuggestedVerify(steps=steps).model_dump()
+    return recovered
 
 
 def _unsupported_schema(error: Exception) -> bool:
@@ -302,10 +360,64 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         f"agent3-{req.ticket.defectId}",
         tag="[agent3]",
     )
+    responses: list[dict[str, Any]] = []
+    saved_responses = 0
+    raw_archive_error: str | None = None
+    raw_path = (
+        Path(req.artifact_dir) / ".bugfix" / "analysis-responses" / f"{uuid4().hex}.json"
+        if req.artifact_dir else None
+    )
+
+    def save_responses() -> None:
+        nonlocal saved_responses, raw_archive_error
+        if raw_path is None or len(responses) == saved_responses:
+            return
+        try:
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = raw_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({
+                "defectId": req.ticket.defectId, "responses": responses,
+            }, ensure_ascii=False, default=str), encoding="utf-8")
+            temporary.replace(raw_path)
+            saved_responses = len(responses)
+            raw_archive_error = None
+        except OSError as err:
+            recorder.error(err)
+            raw_archive_error = f"raw analysis archive failed: {err}"
 
     def finish(result: AnalyzeResult) -> AnalyzeResult:
+        save_responses()
         if result.source == "sdk_fallback":
             result.session_id = session_id
+            sections: dict[str, dict[str, Any]] = {}
+            for response in responses:
+                for raw in (response.get("text"), response.get("structured_output")):
+                    if candidate := parse_json_payload(raw):
+                        for key, fields in recover_analysis_fields(candidate).items():
+                            sections.setdefault(key, {}).update(
+                                (name, value) for name, value in fields.items() if value
+                            )
+            recovered = recover_analysis_fields(sections)
+            if loc := recovered.pop("localization", None):
+                loc["candidates"] = [candidate for _, candidate in _sanitize_candidates(
+                    req.work_dir, loc["candidates"], req.architecture
+                )]
+                if loc["candidates"] or loc.get("notes"):
+                    result.payload["localization"] = loc
+            if root := recovered.pop("rootCause", None):
+                if root.get("summary"):
+                    root["summary"] = "[Incomplete] " + root["summary"].removeprefix("[Incomplete] ")
+                else:
+                    root["summary"] = result.payload["rootCause"]["summary"]
+                root["openQuestions"].append(
+                    "Analysis output was incomplete or invalid; review the retained evidence before editing."
+                )
+                if not root["questions"]:
+                    root["questions"] = None
+                result.payload["rootCause"] = root
+            result.payload.update(recovered)
+            if saved_responses and raw_path is not None:
+                result.detail = f"{result.detail}; original analysis: {raw_path}"
             loc = dict(result.payload.get("localization") or {})
             candidates = list(loc.get("candidates") or [])
             for path, ranges in tools.graph_ranges.items():
@@ -321,6 +433,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     candidates.append(candidate)
             loc["candidates"] = candidates
             result.payload["localization"] = loc
+        if raw_archive_error:
+            result.detail = "; ".join(filter(None, (result.detail, raw_archive_error)))
         result.read_paths = sorted(tools.read_paths)
         result.skill_reads = sorted(
             str(path) for skill in req.injected_skills
@@ -342,6 +456,11 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         try:
             async for message in query(prompt=prompt_text, options=opts):
                 startup = False
+                if isinstance(message, ResultMessage) or type(message).__name__ == "AssistantMessage":
+                    text = message_text(message)
+                    structured_output = getattr(message, "structured_output", None)
+                    if text.strip() or structured_output is not None:
+                        responses.append({"text": text, "structured_output": structured_output})
                 recorder.message(message)
                 tools.observe(message)
                 if isinstance(message, ResultMessage):
@@ -413,6 +532,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     if schema_exhausted:
         native_schema = False
         option_notes.append("native JSON schema retries exhausted; using text JSON")
+    save_responses()
     reject_notes: list[str] = []
     parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
     # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
@@ -492,36 +612,23 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             recorder.error(err)
         root_shape = (parsed or {}).get("rootCause") or {}
         if not _quality_ok(root_shape):
-            blocked = _blocked_analyze(req, "analysis incomplete: missing structured claims/questions after format repair")
-            if parsed and isinstance(parsed.get("rootCause"), dict):
-                partial_root=dict(parsed["rootCause"])
-                partial_root["summary"]="[Incomplete] " + str(partial_root.get("summary") or "")
-                partial_root["claims"]=partial_root.get("claims") or []
-                partial_root["questions"]=(partial_root.get("questions") or []) + [{
-                    "id":"analysis-incomplete", "kind":"blocking", "reason":"Structured analysis incomplete; retry required"}]
-                from bugfix_contracts.analysis_report import normalize_root
-                blocked.payload["rootCause"]=normalize_root(partial_root)
-                if isinstance(parsed.get("localization"), dict):
-                    blocked.payload["localization"] = {
-                        **blocked.payload["localization"], **parsed["localization"],
-                        "candidates": [candidate for _, candidate in _sanitize_candidates(
-                            req.work_dir, parsed["localization"].get("candidates") or [], req.architecture
-                        )],
-                    }
-            return finish(blocked)
+            return finish(_blocked_analyze(req, "analysis incomplete: missing structured claims/questions after format repair"))
 
-    merged = _merge_with_routed(
-        req.routed,
-        parsed,
-        work_dir=req.work_dir,
-        architecture=req.architecture,
-        apply_fix=req.apply_fix,
-        upstream=upstream,
-    )
+    try:
+        merged = _merge_with_routed(
+            req.routed,
+            parsed,
+            work_dir=req.work_dir,
+            architecture=req.architecture,
+            apply_fix=req.apply_fix,
+            upstream=upstream,
+        )
+    except (ValueError, TypeError, AttributeError) as err:
+        return finish(_blocked_analyze(req, f"invalid analysis fields during merge: {err}"))
     # 结构由 CLI --json-schema 在生成阶段保证；这里只做程序侧填充后的最终核对，
     # 留痕便于发现「schema 放行但契约仍拒绝」的偏差，不再回灌模型。
     if remaining := _contract_violations(req, merged):
-        option_notes.append("contract violations: " + "; ".join(remaining[:2]))
+        return finish(_blocked_analyze(req, "contract violations: " + "; ".join(remaining[:2])))
     for candidate in (merged.get("localization") or {}).get("candidates") or []:
         if tools.is_graph_quote(candidate):
             candidate.update(source="codegraph", snippetSource="verified_codegraph")
@@ -645,7 +752,7 @@ def parse_analyze_payload(
         return None
     try:
         return _normalize_payload(parsed, upstream_ids)
-    except (ValueError, TypeError) as err:
+    except (ValueError, TypeError, AttributeError) as err:
         if notes is not None:
             reason = f"{type(err).__name__}: {err}"
             # 一行就够，别把整份 payload 塞进诊断

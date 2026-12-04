@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
@@ -29,7 +30,7 @@ from bugfix_platform.agents.analyst.workspace import (
 from bugfix_contracts import CodeKnowledge, is_match_pool
 from bugfix_contracts.code_knowledge import DefectCodeMatch
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_contracts.analysis_report import AnalysisUsage, SdkUsage, TicketReport
+from bugfix_contracts.analysis_report import SdkUsage, TicketReport, TicketSlice
 from bugfix_contracts.repair import (
     REPAIR_SCHEMA_VERSION,
     AttemptRecord,
@@ -42,7 +43,8 @@ from bugfix_contracts.repair import (
     WorkspaceSnapshot,
 )
 from bugfix_platform.sdk.analyze import (
-    AnalyzeRequest, AnalyzeRunner, extract_source_fragment, resolve_analyze_max_turns,
+    AnalyzeRequest, AnalyzeRunner, extract_source_fragment, recover_analysis_fields,
+    resolve_analyze_max_turns,
 )
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, select_investigation, upstream_reference_ids,
@@ -183,10 +185,6 @@ def _run_matched_ticket(
     revision: InputRevision | None,
     snapshot: WorkspaceSnapshot,
     checkout: TicketCheckout,
-    *,
-    budget: TicketTurnBudget | None = None,
-    previous_usage: AnalysisUsage | None = None,
-    recheck_path: Path | None = None,
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
@@ -212,9 +210,9 @@ def _run_matched_ticket(
     }
     analyze_session: Optional[str] = None
     usage = None
-    turn_budget = budget or TicketTurnBudget(configured_limit=inputs.agent3_max_turns)
+    turn_budget = TicketTurnBudget(configured_limit=inputs.agent3_max_turns)
     tool_history = None
-    resume_session = sess_map.get(ticket.defectId) if recheck_path is None else None
+    resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
     parent_attempt = parent_map.get(ticket.defectId)
     parent_explicit = parent_attempt is not None
@@ -293,7 +291,7 @@ def _run_matched_ticket(
         )
         inputs.skill_reads.update(result.skill_reads)
         entry.update(result.payload)
-        usage = previous_usage.plus(result.usage) if previous_usage and result.usage else result.usage or previous_usage
+        usage = result.usage
         entry["analysisStatus"] = ("incomplete" if result.source == "sdk_fallback" else "completed" if result.source == "sdk" else "not_executed")
         read_refs={str(Path(p).resolve()) for p in result.read_paths}
         entry["attachments"]=[{"ref":ref, "availability":"available" if (Path(work_dir)/ref).is_file() else "unknown",
@@ -314,11 +312,6 @@ def _run_matched_ticket(
         entry["localization"] = loc
         if inputs.remaining is not None:
             inputs.remaining -= 1
-    if recheck_path is not None:
-        loc = entry.setdefault("localization", {})
-        loc["notes"] = "; ".join(filter(None, [
-            loc.get("notes"), f"Rechecked against the batch checkout because {recheck_path} changed",
-        ]))
     entry = _persist_candidate_snippets(Path(work_dir), entry)
 
     if not want_fix and entry.get("outcome") == "patch_ready":
@@ -414,7 +407,7 @@ def _run_matched_ticket(
         root = dict(entry.get("rootCause") or {})
         root["questions"] = [q.model_dump() for q in conv.openQuestions]
         entry["rootCause"] = root
-        if conv.needsClosingPass and previous_payload and turn_budget.can_start:
+        if conv.needsClosingPass and previous_payload and not drifted and turn_budget.can_start:
             close = runner(
                 AnalyzeRequest(
                     work_dir=work_dir,
@@ -538,6 +531,7 @@ def _run_matched_ticket(
         want_fix and fixer is not None and decision.allowed and turn_budget.can_start
         and entry.get("outcome") in ("plan_only", "patch_ready")
     )
+    comparison_paths: tuple[Path, ...] = ()
     if edit_ready:
         analyzed = Path(work_dir)
         source = Path(inputs.source_dir or work_dir).resolve()
@@ -561,17 +555,16 @@ def _run_matched_ticket(
                 inputs.batch = checkout.batch
                 checkout.bases = checkout.batch.check_ready()
                 comparable = tuple(path for path in evidence_paths if (checkout.batch.root / path).is_file())
-                changed = _changed_checkout_input(analyzed, checkout.batch.root, (*targets, *comparable))
+                comparison_paths = (*targets, *comparable)
+                changed = _changed_checkout_input(analyzed, checkout.batch.root, comparison_paths)
                 if changed is not None:
-                    if not turn_budget.can_start:
-                        raise ValueError(f"Repair baseline differs from the analyzed source: {changed}")
-                    if inputs.remaining is not None:
-                        inputs.remaining += 1
-                    with workspace_snapshot(checkout.batch.root, freeze=False) as current:
-                        return _run_matched_ticket(
-                            ticket, inputs, revision, current, checkout, budget=turn_budget,
-                            previous_usage=usage, recheck_path=changed,
-                        )
+                    edit_ready = False
+                    reason = (
+                        f"Repair baseline differs from the analyzed source: {changed.as_posix()}. "
+                        f"Analysis applies to {analyzed}; automatic editing in {checkout.batch.root} is blocked."
+                    )
+                    entry["deliveryError"] = reason
+                    decision = decision.model_copy(update={"allowed": False, "reason": reason})
         except BatchStateError:
             raise
         except (OSError, ValueError, RuntimeError) as err:
@@ -582,21 +575,37 @@ def _run_matched_ticket(
         if previous_payload:
             entry = {**entry, "previousAttempt": previous_payload}
         edit_root = checkout.batch.root if checkout.batch else Path(work_dir)
-        with workspace_snapshot(edit_root, freeze=True) as edit_snapshot:
-            if not checkout.batch and edit_snapshot.contentDigest != snapshot.contentDigest:
-                raise ValueError("source changed after analyze")
-            attempt, entry = _run_fix_loop(
-                work_dir=str(edit_root), ticket=ticket, entry=entry,
-                context=ctx.model_copy(update={"generatePatch": True}),
-                decision=decision, fixer=fixer, fix_skills=fix_skills,
-                project_mcp=inputs.project_mcp, repair_skill=inputs.repair_skill, out_dir=out_dir,
-                snapshot=edit_snapshot, revision=revision, session_id=session_id,
-                turn_budget=turn_budget, parent_attempt_id=parent_attempt,
-                previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
-                targets=targets, source_dir=str(source),
-            )
-            snapshot = edit_snapshot
-    else:
+        with ExitStack() as snapshots:
+            try:
+                edit_snapshot = snapshots.enter_context(workspace_snapshot(edit_root, freeze=True))
+                same_tree = Path(work_dir).resolve() == edit_root.resolve()
+                if same_tree and edit_snapshot.contentDigest != snapshot.contentDigest:
+                    raise ValueError("source changed after analyze; automatic editing blocked")
+                if not same_tree and comparison_paths:
+                    changed = _changed_checkout_input(Path(work_dir), Path(edit_snapshot.freezeRoot), comparison_paths)
+                    if changed is not None:
+                        raise ValueError(
+                            f"Repair baseline differs from the analyzed source: {changed.as_posix()}. "
+                            f"Analysis applies to {work_dir}; automatic editing in {edit_root} is blocked."
+                        )
+            except (OSError, ValueError, RuntimeError) as err:
+                edit_ready = False
+                entry["deliveryError"] = str(err)
+                decision = decision.model_copy(update={"allowed": False, "reason": str(err)})
+            else:
+                attempt, entry = _run_fix_loop(
+                    work_dir=str(edit_root), ticket=ticket, entry=entry,
+                    context=ctx.model_copy(update={"generatePatch": True}),
+                    decision=decision, fixer=fixer, fix_skills=fix_skills,
+                    project_mcp=inputs.project_mcp, repair_skill=inputs.repair_skill, out_dir=out_dir,
+                    snapshot=edit_snapshot, revision=revision, session_id=session_id,
+                    analysis_session_id=analyze_session if same_tree and checkout.batch else None,
+                    turn_budget=turn_budget, parent_attempt_id=parent_attempt,
+                    previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
+                    targets=targets, source_dir=str(source),
+                )
+                snapshot = edit_snapshot
+    if not edit_ready:
         if want_fix and entry.get("outcome") == "patch_ready" and not decision.allowed:
             entry["outcome"] = "plan_only"
             entry["patch"] = None
@@ -910,6 +919,7 @@ def _run_fix_loop(
     revision: Optional[InputRevision],
     session_id: Optional[str],
     turn_budget: TicketTurnBudget,
+    analysis_session_id: Optional[str] = None,
     parent_attempt_id: Optional[str] = None,
     previous_attempt: Optional[dict[str, Any]] = None,
     upstream: Mapping[str, dict[str, Any]] | None = None,
@@ -969,6 +979,7 @@ def _run_fix_loop(
             repair_skill=repair_skill,
             shell_checks=shell_checks,
             source_dir=source_dir,
+            analysis_session_id=analysis_session_id if state["n"] == 1 else None,
         )
         try:
             result = fixer(request)
@@ -1507,25 +1518,33 @@ def _write_markdown_report(out_dir: str, report: dict[str, Any]) -> None:
 def _coerce_ticket_entry(entry: dict[str, Any]) -> dict[str, Any]:
     try:
         return TicketReport.model_validate(entry).model_dump()
-    except Exception as err:  # noqa: BLE001
-        return {
-            "defectId": entry.get("defectId") or "unknown",
-            "ticket": entry.get("ticket") or {},
-            "localization": entry.get("localization")
-            or {"candidates": [], "notes": "ticket validation failed"},
+    except ValueError as err:
+        recovered = recover_analysis_fields(entry)
+        detail = f"invalid ticket report: {str(err).splitlines()[0]}"
+        try:
+            ticket = TicketSlice.model_validate(entry.get("ticket") or {})
+        except ValueError:
+            ticket = TicketSlice()
+        return TicketReport.model_validate({
+            "defectId": str(entry.get("defectId") or "unknown"),
+            "attemptId": entry.get("attemptId") if isinstance(entry.get("attemptId"), str) else None,
+            "ticket": ticket,
+            "localization": {"candidates": [], "notes": "ticket validation failed"},
             "rootCause": {
                 "summary": "Agent-3 ticket payload failed schema validation",
                 "ruledOut": [],
-                "openQuestions": [str(err)],
+                "openQuestions": [detail],
             },
+            "analysisStatus": "incomplete",
+            "actionability": {"allowed": False, "reason": detail},
             "outcome": "other_blocked",
-            "proposedFix": None,
             "patch": None,
             "blockers": {
                 "kind": "other_blocked",
-                "detail": f"invalid ticket report: {err}",
+                "detail": detail,
             },
             "suggestedVerify": {"steps": [], "executed": False},
             "confidence": "low",
             "verifyStatus": "skipped",
-        }
+            **recovered,
+        }).model_dump()

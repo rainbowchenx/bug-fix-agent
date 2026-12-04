@@ -251,9 +251,8 @@ def investigate_groups(
             return False
         return True
     for n, ids in enumerate(groups):
-        batch = req.defect_batch.model_copy(update={"tickets": [tickets[i] for i in ids]})
         key = hashlib.sha256(json.dumps({
-            "identity": identity, "tickets": [t.model_dump() for t in batch.tickets],
+            "identity": identity, "tickets": [tickets[i].model_dump() for i in ids],
         }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         dest = cache / f"{key}.json" if cache else None
         result = None
@@ -265,34 +264,42 @@ def investigate_groups(
             except (ValueError, OSError):
                 pass  # Invalid cache entries are re-investigated, never promoted.
         restored_by_id: dict[str, DefectCodeMatch] = {}
+        group_searches: dict[tuple[str, str], AnalysisSearchRecord] = {}
         journal_hit = journal_by_key.get(key)
         if result is None and journal_hit and journal_hit.get("matches"):
-            try:
-                restored = [
-                    DefectCodeMatch.model_validate(item) for item in journal_hit["matches"]
-                ]
-                restored_by_id = {match.defectId: match for match in restored if match.defectId in ids}
-                merged.update(restored_by_id)
-                group_partial = bool(journal_hit.get("partial")) or journal_hit.get("status") != "complete"
-                restored_searches = [
-                    AnalysisSearchRecord.model_validate(item) for item in journal_hit.get("searches", [])
-                ]
-                searches.update((item.identity, item) for item in restored_searches)
-                cached_k = knowledge.model_copy(update={
-                    "defectCodeMatches": restored, "partial": group_partial,
-                    "investigationSearches": restored_searches,
-                })
-                if (
-                    journal_hit.get("status") == "complete"
-                    and not journal_hit.get("partial")
-                    and _complete(cached_k, ids)
-                ):
-                    result = CartographyResult(True, cached_k, "sdk", "resumed complete group")
-            except (ValueError, TypeError):
-                result = None
-        group_base = knowledge.model_copy(update={
-            "defectCodeMatches": [merged[i] for i in ids],
-        })
+            for item in journal_hit["matches"]:
+                try:
+                    match = DefectCodeMatch.model_validate(item)
+                except (ValueError, TypeError):
+                    continue
+                if match.defectId in ids:
+                    restored_by_id[match.defectId] = match
+            merged.update(restored_by_id)
+            for item in journal_hit.get("searches", []):
+                try:
+                    search = AnalysisSearchRecord.model_validate(item)
+                except (ValueError, TypeError):
+                    continue
+                group_searches[search.identity] = search
+            searches.update(group_searches)
+            cached_k = knowledge.model_copy(update={
+                "defectCodeMatches": list(restored_by_id.values()),
+                "partial": bool(journal_hit.get("partial")) or journal_hit.get("status") != "complete",
+                "investigationSearches": list(group_searches.values()),
+            })
+            if _complete(cached_k, ids):
+                result = CartographyResult(True, cached_k, "sdk", "resumed complete group")
+        run_ids = ids
+        if result is None and restored_by_id:
+            unfinished = [
+                i for i in ids
+                if i not in restored_by_id or restored_by_id[i].investigationStatus != "complete"
+                or restored_by_id[i].storageStatus != "saved"
+            ]
+            # A partial group with no unfinished tickets can still lack its shared outputs.
+            if unfinished:
+                run_ids = unfinished
+                reused_this_run.update(set(ids) - set(run_ids))
         call_id = None
         group_id = None
         reused = result is not None
@@ -309,18 +316,19 @@ def investigate_groups(
                 launched += 1
                 group_id = f"g{n:03d}-{key[:8]}"
                 call_id = uuid4().hex[:12]
-                launched_this_run.update(ids)
-                for defect_id in ids:
+                launched_this_run.update(run_ids)
+                for defect_id in run_ids:
                     ticket_progress[defect_id] = {
                         **previous_progress[defect_id], "state": "running", "launched": True,
                     }
                 _flush_journal({"ids": ids, "cacheKey": key, "callId": call_id,
                                 "groupId": group_id, "sdkLaunched": True,
-                                "status": "running", "stopReason": "running"})
+                                "status": "running", "stopReason": "running",
+                                "searches": [item.model_dump() for item in group_searches.values()]})
                 result = runner(replace(
                     req,
-                    defect_batch=batch,
-                    baseline=group_base,
+                    defect_batch=req.defect_batch.model_copy(update={"tickets": [tickets[i] for i in run_ids]}),
+                    baseline=knowledge.model_copy(update={"defectCodeMatches": [merged[i] for i in run_ids]}),
                     investigation_only=n > 0,
                     artifact_dir=artifacts,
                     group_id=group_id,
@@ -329,7 +337,7 @@ def investigate_groups(
                     input_digest=key,
                 ))
                 if result.launched_ids is not None:
-                    launched_this_run.difference_update(set(ids) - set(result.launched_ids))
+                    launched_this_run.difference_update(set(run_ids) - set(result.launched_ids))
             else:
                 reused_this_run.update(ids)
                 if journal_hit:
@@ -339,7 +347,7 @@ def investigate_groups(
             returned = result.knowledge.defectCodeMatches
             artifact_failed = any(match.storageStatus == "artifact_error" for match in returned)
             if (len({m.defectId for m in returned}) != len(returned)
-                    or any(m.defectId not in ids for m in returned)):
+                    or any(m.defectId not in run_ids for m in returned)):
                 raise ValueError("investigation returned duplicate or out-of-group ticket")
             for match in returned:
                 prior = restored_by_id.get(match.defectId)
@@ -351,7 +359,8 @@ def investigate_groups(
                 merged[match.defectId] = match
             if result.source == "sdk":
                 knowledge = result.knowledge
-                searches.update((item.identity, item) for item in knowledge.investigationSearches)
+                group_searches.update((item.identity, item) for item in knowledge.investigationSearches)
+                searches.update(group_searches)
             group_partial = artifact_failed or result.knowledge.partial or not result.ok or result.source != "sdk"
             incomplete |= group_partial
             if artifact_failed and stop_reason == "completed":
@@ -384,13 +393,13 @@ def investigate_groups(
                 "sdkLaunched": bool(set(ids) & launched_this_run) or bool(
                     reused and journal_hit and journal_hit.get("sdkLaunched")),
                 "stage": "map_and_investigation" if n == 0 else "investigation",
-                "maxTurns": resolve_cartography_max_turns(req.max_turns, ticket_count=len(ids)),
+                "maxTurns": resolve_cartography_max_turns(req.max_turns, ticket_count=len(run_ids)),
                 "stopReason": group_reason,
                 "status": group_status,
                 "partial": group_partial or group_status != "complete",
                 "turns": journal_hit.get("turns") if reused and journal_hit else result.turns,
                 "cost": journal_hit.get("cost") if reused and journal_hit else result.cost,
-                "searches": [item.model_dump() for item in result.knowledge.investigationSearches],
+                "searches": [item.model_dump() for item in group_searches.values()],
             }
             records.append(record)
             if not _flush_journal():
@@ -400,7 +409,10 @@ def investigate_groups(
                 temporary = dest.with_suffix(".tmp")
                 try:
                     temporary.write_text(
-                        knowledge.model_copy(update={"defectCodeMatches": [merged[i] for i in ids]}).model_dump_json(),
+                        knowledge.model_copy(update={
+                            "defectCodeMatches": [merged[i] for i in ids],
+                            "investigationSearches": list(group_searches.values()),
+                        }).model_dump_json(),
                         encoding="utf-8",
                     )
                     temporary.replace(dest)
@@ -408,7 +420,7 @@ def investigate_groups(
                     record["detail"] = "; ".join(x for x in (record["detail"], f"cache write failed: {err}") if x)
         except Exception as err:
             stop_reason = "internal_error"
-            for defect_id in ids:
+            for defect_id in run_ids:
                 merged[defect_id] = merged[defect_id].model_copy(update={"investigationStatus": "failed"})
                 ticket_progress[defect_id] = {**ticket_progress[defect_id], "state": "failed"}
             records.append({
@@ -417,6 +429,7 @@ def investigate_groups(
                 "sdkLaunched": bool(set(ids) & launched_this_run),
                 "stopReason": "internal_error", "status": "failed",
                 "turns": None, "cost": None,
+                "searches": [item.model_dump() for item in group_searches.values()],
             })
             _flush_journal()
     partial = incomplete or bool(unselected_partial_ids) or any(

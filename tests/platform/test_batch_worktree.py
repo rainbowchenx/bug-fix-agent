@@ -85,7 +85,7 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
         worktree = Path(req.work_dir)
         current = (worktree / target).read_text(encoding="utf-8").strip()
         analyzed.append((req.ticket.defectId, worktree, current))
-        return AnalyzeResult(ok=True, source="sdk", payload={
+        return AnalyzeResult(ok=True, source="sdk", session_id=f"analysis-{req.ticket.defectId}", payload={
             **req.routed,
             "outcome": "plan_only",
             "rootCause": {"summary": "preview returns the wrong state", "ruledOut": [], "openQuestions": []},
@@ -97,6 +97,9 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
 
     def fix(req):
         worktree = Path(req.worktree_path)
+        assert req.analysis_session_id == (
+            None if req.ticket.defectId == "D1" else f"analysis-{req.ticket.defectId}"
+        )
         edited.append(worktree)
         path = worktree / target
         current = path.read_text(encoding="utf-8")
@@ -191,7 +194,10 @@ def test_tracked_dirty_source_is_preserved_and_reported(tmp_path, monkeypatch):
     assert "state = 1" in path.read_text(encoding="utf-8")
 
 
-def test_lazy_worktree_expands_without_inspecting_dirty_unrelated_repo(tmp_path):
+@pytest.mark.parametrize("analysis_uses_budget", [False, True])
+def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, analysis_uses_budget):
+    from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+
     source = tmp_path / "src"
     for repo in ("first", "second", "dirty"):
         init_repo(source / repo, "route.ts", "export const route = 404;\n")
@@ -219,6 +225,8 @@ def test_lazy_worktree_expands_without_inspecting_dirty_unrelated_repo(tmp_path)
         targets = [f"{target}/route.ts"]
         if target == "second":
             targets.append("first/route.ts")
+            if analysis_uses_budget:
+                req.turn_budget.charge(18, 19)
         return AnalyzeResult(ok=True, source="sdk", payload={
             **req.routed, "outcome": "plan_only",
             "rootCause": {"summary": "Status.PENDING selects the wrong route"},
@@ -233,8 +241,7 @@ def test_lazy_worktree_expands_without_inspecting_dirty_unrelated_repo(tmp_path)
         tree = Path(req.worktree_path)
         target = "first" if req.ticket.defectId == "D2" else "second"
         assert not (tree / "dirty").exists()
-        if target == "second":
-            assert "200" in (tree / "first" / "route.ts").read_text()
+        assert target == "first", "a drifted ticket must not edit the checkout"
         generated = tree / target / "coverage" / "lcov.info"
         generated.parent.mkdir()
         generated.write_text("coverage data", encoding="utf-8")
@@ -246,18 +253,35 @@ def test_lazy_worktree_expands_without_inspecting_dirty_unrelated_repo(tmp_path)
     report = run_analyst(
         work_dir=source, defect_batch=DefectBatch.model_validate(data),
         code_knowledge=CodeKnowledge.model_validate(knowledge), analyze_fn=analyze, fix_fn=fix,
-        apply_fix=True, artifact_dir=artifact,
+        apply_fix=True, artifact_dir=artifact, agent3_max_turns=20,
     )
     unfinished, first, second = report.tickets
     assert unfinished.repairShas is None
     assert set(first.baselineShas) == {"first"}
-    assert set(second.repairShas) == {"second"}
-    assert first.repairShas["first"] == second.baselineShas["first"]
-    assert json.loads(manifest.read_text())["repos"] == ["first", "second"]
+    assert second.repairShas is None
+    assert second.outcome == "plan_only"
+    assert second.rootCause.summary == "Status.PENDING selects the wrong route"
+    assert second.proposedFix.targetFiles == ["second/route.ts", "first/route.ts"]
+    if analysis_uses_budget:
+        assert "turn budget exhausted" in second.deliveryError
+    else:
+        assert "first/route.ts" in second.deliveryError.replace(chr(92), "/")
+        assert str(source) in second.deliveryError
+        assert report.batchWorktree in second.deliveryError
+    assert second.actionability["allowed"] is False
+    saved = load_latest_attempt(artifact, "D3")
+    assert saved is not None and saved.analysisRef is not None
+    snapshot = load_analysis_snapshot(artifact, "D3", saved.attemptId)
+    assert snapshot.workspaceSnapshot.repoId == str(source)
+    assert snapshot.workspaceSnapshot.contentDigest
+    if not analysis_uses_budget:
+        assert first.repairShas["first"] == second.baselineShas["first"]
+    assert json.loads(manifest.read_text())["repos"] == (
+        ["first"] if analysis_uses_budget else ["first", "second"]
+    )
     assert "499" in (source / "dirty" / "route.ts").read_text()
     assert "Review the cited behavior" in first.localization.notes
-    assert "Rechecked against the batch checkout" in second.localization.notes
-    assert analyzed == [("D2", source), ("D3", source), ("D3", Path(report.batchWorktree))]
+    assert analyzed == [("D2", source), ("D3", source)]
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()
 
 

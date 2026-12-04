@@ -42,6 +42,7 @@ class FixRequest:
     turn_budget: TicketTurnBudget | None = None
     shell_checks: SkillShellChecks | None = None
     source_dir: str | None = None
+    analysis_session_id: str | None = None
 
 
 @dataclass
@@ -155,9 +156,11 @@ def run_claude_fix(req: FixRequest) -> FixResult:
 
     session: str | None = None
     started = False
+    repair_activity = False
+    analysis_session = req.analysis_session_id
 
     async def _run(text: str, options: Any, turns: int | None, phase: str) -> None:
-        nonlocal session, started
+        nonlocal session, started, repair_activity
         trace.begin(phase, text, tickets=[req.ticket.defectId])
         usage.sdkCalls += 1
         terminal_error: str | None = None
@@ -174,11 +177,15 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                         if terminal_error is None:
                             terminal_error = "; ".join(message.errors or []) or message.result or "fix SDK error"
                         continue
+                elif type(message).__name__ != "SystemMessage":
+                    repair_activity = True
                 if isinstance(message, ResultMessage) or type(message).__name__ == "AssistantMessage":
                     if body := message_text(message).strip():
                         texts.append(body)
         except Exception as err:
-            if not started and req.project_mcp.full_access and optional_startup_failure(err):
+            if (not started and req.project_mcp.full_access and optional_startup_failure(err)) or (
+                analysis_session and not repair_activity and _analysis_session_unavailable(err)
+            ):
                 reported = 0
             raise
         finally:
@@ -204,18 +211,38 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         }
         if offered is not None:
             options_kwargs["max_turns"] = offered
+        if analysis_session:
+            options_kwargs.update(resume=analysis_session, fork_session=True)
         return ClaudeAgentOptions(**sdk_options_env(options_kwargs))
 
     detail = None
+
+    def run_repair(project: ProjectMcp, phase: str) -> None:
+        nonlocal analysis_session, detail, offered, session, started
+        try:
+            anyio.run(_run, prompt, repair_options(project), offered, phase)
+        except Exception as err:
+            if not analysis_session or repair_activity or not _analysis_session_unavailable(err):
+                raise
+            trace.error(err)
+            if offered is not None and req.max_turns is not None:
+                offered = budget.offer(req.max_turns)
+                if offered < 1:
+                    raise
+            detail = f"analysis session unavailable; started a fresh repair: {err}"
+            analysis_session = session = None
+            started = False
+            anyio.run(_run, prompt, repair_options(project), offered, "repair without analysis session")
+
     try:
         try:
-            anyio.run(_run, prompt, repair_options(req.project_mcp), offered, "repair")
+            run_repair(req.project_mcp, "repair")
         except Exception as err:
             if started or not req.project_mcp.full_access or not optional_startup_failure(err):
                 raise
             trace.error(err)
             detail = f"optional Claude Code integrations unavailable: {err}"
-            anyio.run(_run, prompt, repair_options(ProjectMcp()), offered, "repair without optional integrations")
+            run_repair(ProjectMcp(), "repair without optional integrations")
         if session and not _has_fix_report(texts) and (remaining := budget.offer(2)) > 0:
             try:
                 options = ClaudeAgentOptions(**sdk_options_env({
@@ -267,8 +294,24 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     )
 
 
+def _analysis_session_unavailable(error: Exception) -> bool:
+    text = str(error).lower()
+    if "--fork-session" in text and ("unknown option" in text or "unrecognized argument" in text):
+        return True
+    return any(phrase in text for phrase in (
+        "no conversation found", "session not found", "could not find session",
+        "unable to resume session", "cannot resume session", "session unavailable",
+    )) or (
+        isinstance(error, TypeError) and "unexpected keyword argument" in text
+        and ("'fork_session'" in text or "'resume'" in text)
+    )
+
+
 _FIX_SYSTEM_PROMPT = """You are Agent-3 fix editor.
 Apply the proposed fix already written in the analysis JSON.
+Use the supplied analysis and any existing conversation evidence to start at the
+proposed files and symbols. Read only the current lines needed to edit safely or
+answer a specific gap. Do not repeat broad repository exploration.
 Use Edit/Write for file changes. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
 Do not commit or push. Use Bash only for commands directed by the selected user repair Skill when available. Do not invent extra features.

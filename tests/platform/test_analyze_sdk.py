@@ -833,6 +833,71 @@ def test_parse_no_note_when_input_is_not_json():
     assert notes == []
 
 
+@pytest.mark.parametrize("salvage_returns_invalid_fields", [False, True])
+def test_analysis_preserves_usable_evidence_after_failed_validation(
+    tmp_path, monkeypatch, salvage_returns_invalid_fields,
+):
+    from claude_agent_sdk import ResultMessage
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("BUGFIX_TRACE", "off")
+    payload = _sdk_routed()
+    claim = {"claimId": "C1", "statement": "state is cleared early", "role": "fact", "status": "supported"}
+    payload["rootCause"] = {"summary": "state cleared too early", "claims": [claim, claim]}
+    (tmp_path / "state.py").write_text("state = None\n", encoding="utf-8")
+    payload["localization"]["candidates"] = [{"path": "state.py", "snippet": "state = None"}]
+    late = {
+        "rootCause": {"summary": "state cleared too early on retry", "claims": []},
+        "localization": {"notes": {"invalid": "object"}, "candidates": [
+            {"path": "state.py"}, {"path": "missing.py"},
+        ]},
+    }
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options["max_turns"])
+        yield ResultMessage(
+            subtype="error_max_turns" if len(calls) == 1 else "success",
+            duration_ms=1, duration_api_ms=1, is_error=len(calls) == 1,
+            num_turns=2, session_id="analysis",
+            structured_output=payload if len(calls) == 1 else late,
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    limit = 4 if salvage_returns_invalid_fields else 2
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path / "art"),
+        max_turns=limit, turn_budget=TicketTurnBudget(configured_limit=limit),
+    ))
+    assert calls == ([2, 1] if salvage_returns_invalid_fields else [1])
+    assert result.source == "sdk_fallback" and result.payload["outcome"] == "other_blocked"
+    assert "state cleared too early" in result.payload["rootCause"]["summary"]
+    assert [claim["claimId"] for claim in result.payload["rootCause"]["claims"]] == ["C1"]
+    assert result.payload["localization"]["candidates"][0]["path"] == "state.py"
+    assert result.payload["proposedFix"] == payload["proposedFix"]
+    raw, = (tmp_path / "art" / ".bugfix" / "analysis-responses").glob("*.json")
+    assert json.loads(raw.read_text(encoding="utf-8"))["responses"][0]["structured_output"] == payload
+
+
+def test_ticket_validation_keeps_independently_valid_analysis():
+    from bugfix_platform.agents.analyst.attempt import _coerce_ticket_entry
+
+    entry = _coerce_ticket_entry({
+        **_sdk_routed(), "defectId": "D1", "attemptId": "test-attempt",
+        "confidence": "invalid",
+        "localization": {"candidates": [{"path": "state.py"}, {"path": []}]},
+        "actionability": {"allowed": True},
+    })
+    assert entry["attemptId"] == "test-attempt"
+    assert entry["rootCause"]["summary"] == "pending"
+    assert entry["proposedFix"]["summary"] == "inspect"
+    assert [item["path"] for item in entry["localization"]["candidates"]] == ["state.py"]
+    assert entry["analysisStatus"] == "incomplete"
+    assert entry["outcome"] == "other_blocked"
+    assert entry["actionability"]["allowed"] is False
+
+
 def test_parse_unknown_claim_reference_reported():
     bad = {
         "rootCause": {
@@ -1066,6 +1131,43 @@ def test_analysis_retry_salvage_and_fix_share_the_ticket_budget(
     assert run_claude_fix(req).source == "skipped"
     assert attempts == [initial_turns, retry_turns, 2, fix_turns]
     assert budget.used == (limit or 24) and budget.remaining == 0
+
+
+@pytest.mark.parametrize("resume_unavailable", [False, True])
+def test_fix_forks_analysis_and_falls_back_when_session_is_missing(tmp_path, monkeypatch, resume_unavailable):
+    from claude_agent_sdk import ResultMessage
+    from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    budget = TicketTurnBudget(configured_limit=8)
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        if resume_unavailable and options.get("resume"):
+            yield ResultMessage(
+                subtype="error_during_execution", duration_ms=1, duration_api_ms=1,
+                is_error=True, num_turns=0, session_id="analysis",
+                errors=["No conversation found with session ID: analysis"],
+            )
+            return
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=2, session_id="repair", result='{"semanticReviewStatus":"passed","semanticReview":"checked"}',
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_fix(FixRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(), str(tmp_path),
+        max_turns=8, turn_budget=budget, analysis_session_id="analysis",
+    ))
+    assert result.ok and budget.used == 2
+    assert calls[0]["resume"] == "analysis" and calls[0]["fork_session"] is True
+    assert len(calls) == (2 if resume_unavailable else 1)
+    if resume_unavailable:
+        assert "resume" not in calls[1] and "fork_session" not in calls[1]
+        assert calls[1]["max_turns"] == 7
 
 
 def test_unknown_sdk_turn_count_charges_all_offered_turns():
