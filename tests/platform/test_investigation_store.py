@@ -262,6 +262,58 @@ def test_run_claude_cartography_keeps_stream_on_error(tmp_path: Path, monkeypatc
     )
 
 
+def test_streaming_status_failure_keeps_group_complete_and_resumable(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from claude_agent_sdk.types import ResultMessage
+    from bugfix_platform.agents.cartographer import investigation_store
+    from bugfix_platform.agents.cartographer.investigation import investigate_groups
+    from tests.platform.test_investigation_batches import request
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    (work / "a.py").write_text("def example(): pass\n", encoding="utf-8")
+    req = request(work, 8)
+    payload = {"defectCodeMatches": [
+        {"defectId": str(i), "facts": [{"claim": "a.py defines example", "reference": {
+            "repoId": ".", "path": "a.py", "snippet": "def example()",
+        }}]}
+        for i in range(8)
+    ]}
+    events = [SimpleNamespace(content=f"delta {i}") for i in range(100)]
+    _install_query(monkeypatch, [*events, ResultMessage(
+        subtype="success", duration_ms=3, duration_api_ms=3, is_error=False,
+        num_turns=1, session_id="offline", structured_output=payload,
+    )])
+    monkeypatch.setenv("BUGFIX_TRACE", "detailed")
+    original_write = investigation_store._atomic_write
+    statuses = []
+
+    def write(path, text):
+        if path.name == "parse-result.json":
+            statuses.append(json.loads(text)["status"])
+            if len(statuses) == 1:
+                raise PermissionError(13, "simulated transient replacement failure", str(path))
+        original_write(path, text)
+
+    monkeypatch.setattr(investigation_store, "_atomic_write", write)
+    artifacts = tmp_path / "artifacts"
+    result = investigate_groups(req, run_claude_cartography, artifact_dir=artifacts)
+    assert not result.knowledge.partial
+    assert all(m.investigationStatus == "complete" and m.storageStatus == "saved"
+               for m in result.knowledge.defectCodeMatches)
+    assert statuses == ["incomplete", "saved"]
+    transcript, = artifacts.rglob("transcript.jsonl")
+    assert len(transcript.read_text(encoding="utf-8").splitlines()) == len(events) + 1
+
+    def unexpected_run(_request):
+        pytest.fail("a completed group must resume without another SDK call")
+
+    resumed = investigate_groups(req, unexpected_run, artifact_dir=artifacts, resume_dir=artifacts)
+    assert not resumed.knowledge.partial
+    assert resumed.knowledge.defectCodeMatches == result.knowledge.defectCodeMatches
+
+
 def test_default_transcript_limit_is_32mib():
     assert DEFAULT_TRANSCRIPT_LIMIT == 32 * 1024 * 1024
 

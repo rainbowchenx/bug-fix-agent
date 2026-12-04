@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -11,6 +12,7 @@ from typing import Any, Optional
 from bugfix_contracts.code_knowledge import RawResponseRef
 
 DEFAULT_TRANSCRIPT_LIMIT = 32 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
 
 
 def attempt_dir(root: Path | str, group_id: str, call_id: str) -> Path:
@@ -88,6 +90,7 @@ class InvestigationRecorder:
         self.sdk_version = sdk_version
         self._transcript_bytes = 0
         self.truncated = False
+        self._streaming_status_attempted = False
         self.responses: dict[str, RawResponseRef] = {}
         self._started = datetime.now(timezone.utc).isoformat()
 
@@ -101,14 +104,23 @@ class InvestigationRecorder:
                 marker = json.dumps({"kind": "truncated", "limit": self.transcript_limit}) + "\n"
                 with path.open("ab") as handle:
                     handle.write(marker.encode("utf-8"))
-                self._write_parse_status("incomplete", "transcript truncated; parse inputs stored separately")
+                self._write_stream_status("transcript truncated; parse inputs stored separately")
             return
         if self.truncated:
             return
         with path.open("a", encoding="utf-8") as handle:
             handle.write(line)
         self._transcript_bytes += len(encoded)
-        self._write_parse_status("incomplete", "streaming")
+        if not self._streaming_status_attempted:
+            self._streaming_status_attempted = True
+            self._write_stream_status("streaming")
+
+    def _write_stream_status(self, detail: str) -> None:
+        # The final status, written by finalize(), determines whether the attempt is durable.
+        try:
+            self._write_parse_status("incomplete", detail)
+        except OSError as err:
+            _LOG.warning("Could not write interim Agent-2 status for %s: %s", self.call_id, err)
 
     def save_response(self, response: dict[str, Any], *, repair: bool = False) -> None:
         filename = "repair-response.json" if repair else "response.json"
