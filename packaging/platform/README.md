@@ -140,9 +140,11 @@ Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已�
 
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
-在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮预算。参数接收大于等于 2 的整数。分析、会话恢复重试、结果补救、反馈收尾以及改码和重试共用该预算。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算，改码会话沿用 Claude CLI 默认轮次设置。
+在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、结果补救和反馈收尾共用该预算；改码与改码重试不受它约束。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算。
 
-只出方案时，普通票的首轮分析可使用所设预算，并为补救预留轮次。启用改码时，普通票首轮分析最多分配 18 轮，余量可用于补救和改码。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
+普通票的首轮分析可使用所设预算，并为补救预留轮次。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录分析链的预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
+
+改码会话始终不设轮次上限：待改文件数由方案决定（实测 35 个 i18n 文件用了 79 轮），用分析预算截断会让补丁在最后一次 collect 前被判无效。补丁能否交付只由 collect 与验证门禁判定，因此单票改码耗时不可预先估算。
 
 `analysis-report.json` 每票的 `analysisUsage` 记录分析、补救和收尾的 SDK 轮次、输入/输出及缓存 token。 `reusedReferences` 是可引用的 Agent2 证据数，`upstreamReferencesUsed` 是当轮结论、问题或定位实际引用的有效证据数，按证据 ID 去重。 `duplicateReadsBlocked` 和 `duplicateSearchesBlocked` 记录重复拦截，`upstreamReadsBlocked` 和 `upstreamSearchesReused` 记录来自 Agent2 的子集。
 
