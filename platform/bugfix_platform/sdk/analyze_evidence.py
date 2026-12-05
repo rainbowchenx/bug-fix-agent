@@ -59,7 +59,8 @@ def select_investigation(
 
     ranked = sorted((item for item in candidates if isinstance(item, dict) and item.get("path")), key=candidate_rank)
     packet: dict[str, Any] = {
-        key: investigation[key] for key in ("investigationStatus", "confidence", "gap") if investigation.get(key)
+        key: investigation[key] for key in ("investigationStatus", "investigationDisposition", "confidence", "gap")
+        if investigation.get(key)
     }
     if ranked:
         keys = ("repoPath", "path", "symbol", "source", "why")

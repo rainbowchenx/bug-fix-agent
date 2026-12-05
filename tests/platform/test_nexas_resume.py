@@ -262,9 +262,13 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
         return SimpleNamespace(content=[SimpleNamespace(**block)])
 
     async def query(*, prompt, options):
-        if "Agent-2 Code Cartographer" in options.system_prompt:
+        if "This request has zero tickets" in prompt:
+            phases.append("agent2-map")
+            payload = {"architecture": {"summary": "Shared preview map", "entryPoints": [paths[0]]}}
+        elif "Agent-2 Code Cartographer" in options.system_prompt:
             phases.append("agent2")
-            assert "Trace the relevant execution path" in options.system_prompt
+            assert "reliable starting point" in options.system_prompt
+            assert "Shared preview map" in prompt
             for index, params in enumerate(grep):
                 tool_id = f"investigation-{index}"
                 yield event(name="Grep", id=tool_id, input=params)
@@ -360,7 +364,7 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
     git(work, "commit", "-m", "Update the fifth stage")
     second = invoke({"action": "resume", "artifact_dir": str(output), "defect_id": "D1", "analyze_mode": "sdk", "apply_fix": True,
                      "feedback": {"kind": "supplement_fact", "observed": "Only fails after switching inputs"}})
-    assert phases == ["agent2", "first", "resume", "fix"]
+    assert phases == ["agent2-map", "agent2", "first", "resume", "fix"]
     assert second["outcome"] == "patch_ready" and second["repairShas"]
     assert (work / paths[3]).read_text(encoding="utf-8").strip() == lines[3]
     assert calls == [paths[4]]

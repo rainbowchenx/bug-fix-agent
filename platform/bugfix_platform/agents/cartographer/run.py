@@ -199,6 +199,8 @@ def run_cartographer(
     import os
     if cartography_fn is None and cartography_mode_from_env(cartography_mode) == "sdk":
         from bugfix_platform.agents.cartographer.investigation import investigate_groups
+        grouping = os.environ.get("BUGFIX_INVESTIGATION_GROUPING", "cluster")
+        concurrency = int(os.environ.get("BUGFIX_INVESTIGATION_CONCURRENCY", "2" if grouping == "cluster" else "1"))
         result = investigate_groups(
             request,
             runner,
@@ -206,8 +208,10 @@ def run_cartographer(
             max_groups=int(os.environ["BUGFIX_INVESTIGATION_MAX_GROUPS"]) if os.environ.get("BUGFIX_INVESTIGATION_MAX_GROUPS") else None,
             cache_dir=None if project_integrations else os.environ.get("BUGFIX_INVESTIGATION_CACHE_DIR"),
             artifact_dir=persist_root,
-            resume_dir=None if project_integrations else resume_dir or persist_root,
+            resume_dir=None if project_integrations and grouping == "fixed" else resume_dir or persist_root,
             ticket_ids=list(ticket_ids) if ticket_ids is not None else None,
+            grouping=grouping,
+            concurrency=concurrency,
         )
     else:
         result = runner(request)

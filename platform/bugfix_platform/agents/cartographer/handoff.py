@@ -66,7 +66,7 @@ def _sdk_keep_baseline(req: CartographyRequest, billing: str) -> CartographyResu
 
 
 def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
-    """Use the Claude SDK to investigate the relevant execution path for each ticket."""
+    """Use the Claude SDK to find a reliable starting point for each ticket."""
     if not has_credentials():
         fallback = heuristic_cartography(req)
         fallback.source = "sdk_fallback"
@@ -77,6 +77,10 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
         fallback.launched_ids = []
         fallback.accepted_ids = []
         fallback.stop_reason = "sdk_error"
+        fallback.knowledge.defectCodeMatches = [
+            match.model_copy(update={"investigationRetryable": False})
+            for match in fallback.knowledge.defectCodeMatches
+        ]
         return fallback
 
     from uuid import uuid4
@@ -148,6 +152,15 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
             }) for match in result.knowledge.defectCodeMatches]
             result.knowledge = result.knowledge.model_copy(update={"partial": True, "defectCodeMatches": matches})
             result.detail = "; ".join(part for part in (result.detail, f"artifact_error: {artifact_error}") if part)
+        returned_ids = {match.defectId for match in group.accepted if match.acceptanceStatus != "rejected"}
+        matches = []
+        for match in result.knowledge.defectCodeMatches:
+            omitted = reason != "sdk_error" and match.defectId not in returned_ids
+            retryable = bool(artifact_error or (
+                match.investigationStatus != "complete" and (omitted or terminal == "timeout")
+            ))
+            matches.append(match.model_copy(update={"investigationRetryable": retryable}))
+        result.knowledge.defectCodeMatches = matches
         result.launched_ids = response.launched_ids
         result.accepted_ids = accepted_ids
         result.stop_reason = "artifact_error" if artifact_error else reason or status
@@ -183,6 +196,9 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
             group.shared = repair.shared
     if req.investigation_only:
         group.shared = {key: value for key, value in group.shared.items() if key == "partial"}
+    if req.map_only and not group.shared.get("architecture"):
+        result = CartographyResult(False, req.baseline, "sdk_fallback", "SDK did not return a repository map")
+        return finish(result, status="output_invalid", reason="output_invalid")
 
     accepted_ids = [match.defectId for match in group.accepted
                     if match.candidates or _has_investigation(match)]
@@ -238,7 +254,8 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
                       reason="output_invalid" if missing else "partial" if knowledge.partial else "completed")
 
     if budget_stop:
-        return finish(_sdk_keep_baseline(req, billing), status="output_invalid", reason="output_invalid")
+        return finish(_sdk_keep_baseline(req, billing), status="output_invalid",
+                      reason="timeout" if terminal == "timeout" else "output_invalid")
 
     fallback = heuristic_cartography(req)
     fallback.source = "sdk_fallback"

@@ -32,11 +32,13 @@
 | `candidates[]` | `{ repoPath, path, symbol?, why, source }` | 可空 |
 | `confidence` | high/medium/low | |
 | `gap` | `no_path_token_overlap` \| omit | 空候选且票面词与路径无交集时填写；不是分析失败 |
+| `investigationDisposition` | `handoff` \| `waiting_feedback` \| omit | 有可交接的起点或已查边界时用 `handoff`。必需的票面事实缺失时用 `waiting_feedback`，同时在 `openQuestions` 写明要补什么。 |
+| `investigationRetryable` | boolean \| omit | 由运行时记录。超时后尚未完成、漏票或保存失败时允许在相同输入下自动补跑。 |
 
 `source`: `codegraph` \| `grep` \| `heuristic` \| `claude_md`
 
 默认只为 pool ∈ {strict, locatable_only, needs_info} 写匹配。
 
-## 0.3.0 逐票调查交接
+## 逐票调查交接
 
-defectCodeMatches 每票保存 investigationStatus、searchedScopes、facts、hypotheses、ruledOut、openQuestions、nextChecks、investigationSource。SDK 自述来源固定 model_reported；complete 只代表本轮调查返回且有事实/搜索范围，不代表根因已证明。investigationRuns 保留组范围、来源、缓存键、预算及账单 detail；首组建图与调查，后续组复用地图。runtimeProfile 和 skillDiscovery 不把声明能力/技能选择冒充实测执行。
+`defectCodeMatches` 逐票保存事实、检索范围、待确认问题和下一步。`investigationStatus=complete` 表示本轮调查已交付可复用的证据、工具观测范围或具体反馈问题。根因由 Agent3 结合当前票面判断。按簇调查时，各组复用先生成的仓库地图。`investigationRuns` 记录各组范围、来源、缓存键、预算和账单。

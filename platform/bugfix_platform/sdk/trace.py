@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from threading import Lock
 from contextvars import ContextVar
 from inspect import Parameter, signature
 from pathlib import Path
@@ -47,8 +48,13 @@ class TraceDisplay:
         self.nexas = nexas
         self._remaining = _NEXAS_LIVE_BYTES
         self._milestone_remaining = _NEXAS_MILESTONE_BYTES
+        self._lock = Lock()
 
     def write(self, text: str, *, milestone: bool = False) -> None:
+        with self._lock:
+            self._write(text, milestone=milestone)
+
+    def _write(self, text: str, *, milestone: bool) -> None:
         if self.mode == "off" or not text:
             return
         stream = sys.stderr if self.stderr else sys.stdout

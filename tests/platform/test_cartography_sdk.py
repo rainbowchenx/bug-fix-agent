@@ -237,11 +237,10 @@ def test_bash_command_allowed_readonly_vs_mutating():
     assert bash_command_allowed("npm install lodash")[0] is False
 
 
-def test_system_prompt_investigates_every_tickets_execution_path():
-    assert "Investigate every listed match-pool ticket" in _SYSTEM_PROMPT
-    assert "Trace the relevant execution path" in _SYSTEM_PROMPT
-    assert "Quote each decisive" in _SYSTEM_PROMPT
-    assert "state changes and dependencies" in _SYSTEM_PROMPT
+def test_system_prompt_requests_bounded_navigation_and_feedback_gaps():
+    assert "reliable starting point for every listed ticket" in _SYSTEM_PROMPT
+    assert "stop and use investigationDisposition=waiting_feedback" in _SYSTEM_PROMPT
+    assert "concrete candidates or fill a specific gap" in _SYSTEM_PROMPT
     assert "unverified" in _SYSTEM_PROMPT.lower()
     assert "codegraph" in _SYSTEM_PROMPT.lower()
     assert "0 is valid" in _SYSTEM_PROMPT.lower() or "do not pad" in _SYSTEM_PROMPT.lower()
@@ -414,7 +413,7 @@ def test_prompt_includes_heuristic_medium_tickets(tmp_path: Path):
     assert '"defectId": "W7"' in prompt
     assert '"defectId": "W11"' in prompt  # 12 弱 + 1 强 ≤ 16，全进
     assert "OSD 拖动后消失" in prompt
-    assert "trace the relevant call chain" in prompt.lower()
+    assert "quote a useful entry point" in prompt.lower()
     assert "do not pad" in prompt.lower()
 
 

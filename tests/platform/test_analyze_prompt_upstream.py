@@ -145,10 +145,12 @@ def test_agent2_verified_reference_is_reused_only_while_current(tmp_path):
 
 
 def test_agent3_codegraph_hint_lists_roots_without_repeating_search_policy():
-    cg = CodeGraphStatus(ready=True, version="1.6.2", roots=["/repo"], root_stats={"/repo": {"files": 10}})
+    cg = CodeGraphStatus(ready=True, version="1.6.2", roots=["/repo", "/other"],
+                         root_stats={"/repo": {"files": 10, "pending": 2}})
     prompt = _build_prompt(_req(codegraph=cg))
-    assert 'projectPaths=["/repo' in prompt
-    assert "pass projectPath for the ticket's repo" in prompt
+    assert 'projectPaths=["/repo", "/other"]' in prompt
+    assert 'For the default root "/repo", omit projectPath.' in prompt
+    assert "[files=" not in prompt
     assert "ALWAYS use codegraph_explore" not in prompt
 
 
