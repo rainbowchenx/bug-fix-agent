@@ -1010,8 +1010,15 @@ Start with the defect description and current acceptance target from Agent-1,
 then use Agent-2's upstreamInvestigation and any previousAttempt. If this evidence
 is sufficient, return the analysis without searching or reading code again.
 Otherwise, identify the smallest unanswered question that could change the root cause or repair.
+Use Agent-2's observedScopes, searchedScopes and nextChecks to narrow this question. Preserve
+unchanged results and exclusions. Revisit an inspected scope only for a specific new fact, stale
+source or a gap the earlier search did not cover. When feedback answers an Agent-2 question,
+apply it to the affected path before considering additional searches.
 Reuse verifiedReferences as live source quotations. The application rechecked their
 file revision/digest and text; their claims still need causal reasoning.
+When a verified quotation and the ticket together establish the behavior and repair
+target, cite it and return. Put optional caller and test discovery in suggestedVerify
+unless the answer could change the diagnosis or proposed repair.
 Prefer CodeGraph in the ticket's repository for symbol locations, call flow and
 impact. If the runtime marks CodeGraph lines verified, cite them directly.
 Use a focused Read or path-scoped Grep/Glob when the graph is unavailable, stale

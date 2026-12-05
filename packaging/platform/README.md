@@ -89,6 +89,18 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 
 字段拼错会直接报错（不会静默忽略），报错信息里列出无法识别的键。
 
+### Agent2 调查并发
+
+SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇按 `BUGFIX_INVESTIGATION_GROUP_SIZE` 拆分，默认每组最多 8 票。无簇票按已知模块分组。各组共享地图并逐票保存证据。复用同一产物目录、相同代码和配置重跑时，有可信起点的票交接已核验片段和范围。需要补事实的票记录具体缺口并等待反馈。相同输入重跑时，SDK 超时、漏票或产物保存失败会触发补跑。Nexas 反馈续跑由 Agent3 对照原有证据和新反馈局部补查。
+
+| 调度方式 | 环境变量 |
+| --- | --- |
+| 按簇两路并发（默认） | `BUGFIX_INVESTIGATION_GROUPING=cluster` 和 `BUGFIX_INVESTIGATION_CONCURRENCY=2` |
+| 按簇串行 | `BUGFIX_INVESTIGATION_GROUPING=cluster` 和 `BUGFIX_INVESTIGATION_CONCURRENCY=1` |
+| 原固定分组串行 | `BUGFIX_INVESTIGATION_GROUPING=fixed` 和 `BUGFIX_INVESTIGATION_CONCURRENCY=1` |
+
+`code-knowledge.json` 记录地图和各组耗时，`agent2/progress.json` 保存续跑进度。进度文件被占用时，平台会使用同目录的 `progress.recovery.json` 并在下次成功写入后恢复主文件。比较调度方式时，为同一批票分别指定新的产物目录。
+
 ### 导入反馈并续跑 Agent3
 
 复制 [resume.example.json](resume.example.json)。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。

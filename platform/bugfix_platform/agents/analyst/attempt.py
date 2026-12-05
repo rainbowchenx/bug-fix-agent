@@ -258,7 +258,25 @@ def _run_matched_ticket(
             tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
-    if inputs.remaining is None or inputs.remaining > 0:
+    waiting_for_feedback = bool(
+        match and match.investigationDisposition == "waiting_feedback"
+        and match.investigationStatus == "complete" and match.storageStatus == "saved" and match.openQuestions
+        and not (revision and (revision.questionAnswers or revision.feedbackText.strip()
+                               or revision.observed or revision.expected or revision.steps or revision.attachments))
+    )
+    if waiting_for_feedback:
+        questions = [question for question in packet.get("openQuestions", []) if question.strip()]
+        entry.update({
+            "outcome": "needs_ticket_info", "proposedFix": None, "patch": None,
+            "rootCause": {
+                "summary": "Investigation requires additional ticket information",
+                "ruledOut": packet.get("ruledOut", []), "openQuestions": questions,
+                "questions": [{"id": f"agent2-fact-{i}", "kind": "blocking", "reason": question,
+                               "requestedEvidence": question} for i, question in enumerate(questions, 1)],
+            },
+            "blockers": {"kind": "needs_ticket_info", "detail": " ".join(questions)},
+        })
+    elif inputs.remaining is None or inputs.remaining > 0:
         analyze_max_turns = inputs.agent3_max_turns or resolve_analyze_max_turns()
         result = runner(
             AnalyzeRequest(
@@ -407,7 +425,7 @@ def _run_matched_ticket(
         root = dict(entry.get("rootCause") or {})
         root["questions"] = [q.model_dump() for q in conv.openQuestions]
         entry["rootCause"] = root
-        if conv.needsClosingPass and previous_payload and not drifted and turn_budget.can_start:
+        if not waiting_for_feedback and conv.needsClosingPass and previous_payload and not drifted and turn_budget.can_start:
             close = runner(
                 AnalyzeRequest(
                     work_dir=work_dir,

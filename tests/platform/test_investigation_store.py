@@ -564,4 +564,46 @@ def test_missing_tickets_never_trigger_unbounded_followup(tmp_path, monkeypatch,
     assert result.knowledge.partial
     assert result.knowledge.defectCodeMatches[0].facts[0].claim == "retain the only observation"
     assert result.knowledge.defectCodeMatches[1].investigationStatus == "failed"
+    assert result.knowledge.defectCodeMatches[1].investigationRetryable is True
     assert result.stop_reason == "output_invalid"
+
+
+@pytest.mark.parametrize("error, retryable", [(TimeoutError("timeout"), True), (OSError("connection reset"), False)])
+def test_investigation_retry_distinguishes_timeout_from_sdk_failure(tmp_path, monkeypatch, error, retryable):
+    from tests.platform.test_investigation_batches import request
+
+    _install_query(monkeypatch, [], explode=error)
+    result = run_claude_cartography(request(tmp_path, 1))
+    match, = result.knowledge.defectCodeMatches
+    assert match.investigationRetryable is retryable
+    assert result.stop_reason == ("timeout" if retryable else "sdk_error")
+
+
+def test_locked_progress_file_does_not_repeat_saved_investigation(tmp_path, monkeypatch):
+    from bugfix_platform.agents.cartographer.investigation import investigate_groups
+    from tests.platform.test_investigation_batches import complete, request
+
+    req = request(tmp_path / "repo", 1)
+    artifacts = tmp_path / "out"
+    progress = artifacts / "agent2" / "progress.json"
+    original_replace = Path.replace
+
+    def locked_replace(source, target):
+        if target == progress:
+            raise PermissionError("progress.json is locked")
+        return original_replace(source, target)
+
+    options = {"artifact_dir": artifacts, "resume_dir": artifacts, "grouping": "cluster"}
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "replace", locked_replace)
+        initial = investigate_groups(req, complete, **options)
+    assert not initial.knowledge.partial
+    assert progress.with_name("progress.recovery.json").is_file()
+
+    def unexpected_call(job):
+        pytest.fail(f"Already saved group was launched again: {job.group_id}")
+
+    restored = investigate_groups(req, unexpected_call, **options)
+    assert not restored.knowledge.partial
+    assert progress.is_file()
+    assert not progress.with_name("progress.recovery.json").exists()

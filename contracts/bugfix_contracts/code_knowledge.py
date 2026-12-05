@@ -94,6 +94,8 @@ class DefectCodeMatch(BaseModel):
         Literal["not_investigated", "search_draft", "partial", "complete", "failed"]
     ] = None
     """Agent-2 逐票覆盖。缺省表示旧产物未声明，不能当成已调查。"""
+    investigationDisposition: Optional[Literal["handoff", "waiting_feedback"]] = None
+    investigationRetryable: Optional[bool] = None
     searchedScopes: list[str] = Field(default_factory=list)
     observedScopes: list[str] = Field(default_factory=list)
     openQuestions: list[str] = Field(default_factory=list)

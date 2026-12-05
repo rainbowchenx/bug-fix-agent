@@ -142,6 +142,7 @@ class CartographyRequest:
     injected_skills: tuple[InjectedSkill, ...] = ()
     codegraph: Optional[CodeGraphStatus] = None
     investigation_only: bool = False
+    map_only: bool = False
     artifact_dir: Optional[str | Path] = None
     group_id: Optional[str] = None
     call_id: Optional[str] = None
@@ -331,16 +332,22 @@ def query_cartography(
     prompt_ids = [ticket.defectId for ticket, _ in prompt_pairs]
     prompt = _build_prompt(req, prompt_pairs=prompt_pairs)
     model = model_from_env(req.model)
+    system_prompt = _MAP_SYSTEM_PROMPT if req.map_only else _SYSTEM_PROMPT
     if req.injected_skills:
-        system_prompt = _SYSTEM_PROMPT + cartography_skills_addon(req.injected_skills)
+        system_prompt += cartography_skills_addon(req.injected_skills)
     else:
-        system_prompt = _SYSTEM_PROMPT + skills_system_addon(
+        system_prompt += skills_system_addon(
             (
                 "code-cartography",
                 "monorepo-workspace",
                 "electron-process-boundary",
                 "hierarchical-localization",
             )
+        )
+    if req.investigation_only:
+        system_prompt += (
+            "\nUse the supplied repository map. Skip architecture discovery. Reuse code observations "
+            "when tickets share an entry point, and verify the relevance to each ticket independently."
         )
     if req.project_mcp.full_access:
         system_prompt += (
@@ -350,6 +357,8 @@ def query_cartography(
     max_turns = resolve_cartography_max_turns(
         req.max_turns, ticket_count=len(prompt_pairs)
     )
+    if req.map_only:
+        max_turns = min(max_turns or 8, 8)
 
     cg = req.codegraph
     searches = SearchObservations(req.work_dir, cg.mcp_default_root() if cg else None)
@@ -464,7 +473,7 @@ def query_cartography(
 
     async def _drive(prompt_text: str, opts: Any) -> None:
         nonlocal result_text, structured, turns, cost, terminal, session_id, budget_stop, cost_budget_stop
-        trace.begin("investigation", prompt_text, tickets=prompt_ids)
+        trace.begin("repository map" if req.map_only else "investigation", prompt_text, tickets=prompt_ids)
         launched_ids.extend(prompt_ids)
         async for message in query(prompt=prompt_text, options=opts):
             trace.message(message)
@@ -501,17 +510,25 @@ def query_cartography(
                     "; ".join(message.errors or []) or message.result or "cartography SDK error"
                 )
 
+    async def _run_with_deadline(prompt_text: str, opts: Any) -> None:
+        timeout = None if req.deadline is None else max(0, req.deadline - time.monotonic())
+        with anyio.fail_after(timeout):
+            await _drive(prompt_text, opts)
+
     try:
         try:
-            anyio.run(_drive, prompt, _make_options())
+            anyio.run(_run_with_deadline, prompt, _make_options())
         except Exception as err:
             if not project.full_access or session_id or texts or not optional_startup_failure(err):
                 raise
             trace.error(err)
             project = ProjectMcp()
-            anyio.run(_drive, prompt, _make_options())
+            anyio.run(_run_with_deadline, prompt, _make_options())
     except Exception as err:  # noqa: BLE001
         trace.error(err)
+        if isinstance(err, TimeoutError):
+            terminal = "timeout"
+            budget_stop = True
         if recorder is not None:
             write_artifact(lambda: recorder.append_event({"kind": "error", "text": str(err)}))
             candidates = list(texts)
@@ -609,7 +626,11 @@ def query_cartography(
                     )
 
         try:
-            anyio.run(_salvage)
+            async def salvage_before_deadline() -> None:
+                timeout = None if req.deadline is None else max(0, req.deadline - time.monotonic())
+                with anyio.fail_after(timeout):
+                    await _salvage()
+            anyio.run(salvage_before_deadline)
         except Exception as salvage_err:  # noqa: BLE001
             trace.error(salvage_err)
             repair_error = str(salvage_err)
@@ -689,10 +710,19 @@ def profile_reading_playbook(profile: str | None) -> str:
     return PROFILE_READING_PLAYBOOK.get(key, PROFILE_READING_PLAYBOOK["unknown"])
 
 
+_MAP_SYSTEM_PROMPT = """Prepare the shared Agent-2 repository map using the supplied local baseline.
+Use CodeGraph first for missing structural information. Add only useful corrections or entry points.
+Keep unknowns in notes. A small or incomplete repository still has a useful map. Return promptly once
+the available boundaries are clear. Keep the repository read-only. Never call Bash or edit tools.
+Return JSON with architecture, optionally techStack and conventions. Keep the caller's profile.
+Do not investigate tickets during this pass.
+"""
+
 _SYSTEM_PROMPT = """You are Agent-2 Code Cartographer for an automated bugfix pipeline.
-Investigate every listed match-pool ticket. Trace the relevant execution path from
-the reported trigger through its callers, state changes and dependencies. Hand Agent-3
-the source observations, competing explanations and the remaining gaps.
+Give Agent-3 a reliable starting point for every listed ticket. Start with one focused lookup
+using the ticket's trigger and module. Stop once you have checked a plausible source entry or
+narrowed the investigation to a useful boundary. Agent-3 owns causal analysis and repair.
+Do a further lookup only if it can distinguish concrete candidates or fill a specific gap.
 
 Tools: CodeGraph MCP (preferred), Read, Glob, and Grep. Bash is disabled.
 When CodeGraph is ready (codegraph_explore / codegraph_node), the first structural,
@@ -720,10 +750,12 @@ How to work:
    Heuristic medium/high candidates are
    UNVERIFIED path-token hits: confirm with CodeGraph (or Grep/Read), replace
    if wrong, or clear them. Do not copy them blindly.
-   Explain the role of each candidate on the execution path. Quote each decisive
-   link, including dependencies outside the candidate list. Record the scope, the
-   alternatives you checked and the smallest remaining check. Keep hypotheses tentative.
-   Investigate the relevant execution path in depth; avoid unrelated modules.
+   Give the verified entry quote and the smallest remaining check in nextChecks. Record
+   searchedScopes even when a search found no match. Reuse relevant scope observations
+   across tickets. Keep hypotheses tentative. Use investigationDisposition=handoff for
+   usable leads or a bounded inconclusive search. If progress depends on a missing user
+   fact, stop and use investigationDisposition=waiting_feedback. Put the specific missing
+   fact and how it would narrow the search in openQuestions. A candidate may be empty.
    Route tables, shells, hosts and entryPoints are secondary leads unless source evidence locates the defect in them. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
 4) Leave a turn to emit JSON. Incomplete is OK; set partial=true.
@@ -732,7 +764,7 @@ Return one JSON object (optionally in a ```json fence) with any of:
 secondaryHints, techStack{languages,frameworks,notes},
 architecture{summary,entryPoints,modules[{id,path,role,shared,notes}]},
 conventions{fromRules}, boundSkills,
-defectCodeMatches[{defectId,candidates[{repoPath,path,symbol,why,source}],confidence,searchedScopes,facts,hypotheses,ruledOut,openQuestions,nextChecks}],
+defectCodeMatches[{defectId,candidates[{repoPath,path,symbol,why,source}],confidence,investigationDisposition,searchedScopes,facts,hypotheses,ruledOut,openQuestions,nextChecks}],
 partial.
 Do not change cartographyProfile. Do not add keys that are not listed above: an
 entry that does not fit that shape is dropped before delivery, losing the whole
@@ -781,6 +813,8 @@ def _investigation_complete(match: DefectCodeMatch) -> bool:
         return False
     if match.acceptanceStatus == "rejected":
         return False
+    if match.investigationDisposition == "waiting_feedback" and any(q.strip() for q in match.openQuestions):
+        return True
     observed = [s for s in (match.observedScopes or []) if str(s).strip()]
     if observed:
         return True
@@ -873,6 +907,7 @@ def _build_prompt(
                 "observed": t.observed, "expected": t.expected, "steps": t.steps,
                 "title": t.title,
                 "pool": t.pool,
+                "clusterId": t.clusterId,
                 "testModule": t.testModule,
                 "titleTag": t.titleTag,
                 "intent": t.intent,
@@ -907,6 +942,16 @@ def _build_prompt(
         if cg is not None
         else "codeGraph: unavailable — use Grep/Read/Glob only"
     )
+    if req.map_only:
+        return (
+            "Build the shared repository map for later investigation sessions. "
+            "Identify entry points, runtime boundaries and business modules using code evidence. "
+            "Return a JSON object with architecture (summary, entryPoints, modules), "
+            "techStack and conventions. This request has zero tickets. Do not investigate tickets.\n"
+            f"cartographyProfile: {req.baseline.cartographyProfile}\n"
+            f"readingPlaybook: {playbook}\n{cg_line}\n"
+            f"baseline: {json.dumps(baseline, ensure_ascii=False)}\n"
+        )
     return (
         ("Reuse the supplied repository map; do not rebuild architecture. Investigate EVERY listed "
          if req.investigation_only else "Build the repository map once from the playbook, then investigate EVERY listed ")
@@ -914,7 +959,7 @@ def _build_prompt(
         "match-pool ticket (max 3 paths each; 0 is valid, do not pad). "
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
         "candidates are untrusted — confirm, replace, or clear. Catalog files "
-        "are usually navigation; trace the relevant call chain and quote its decisive links. Return the "
+        "are usually navigation. Quote a useful entry point, or identify missing input precisely. Return the "
         "JSON enrich object before you run out of turns.\n\n"
         f"productLine: {req.defect_batch.productLine}\n"
         f"workDir: {req.work_dir}\n"

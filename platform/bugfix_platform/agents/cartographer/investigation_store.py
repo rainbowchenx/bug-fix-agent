@@ -34,19 +34,38 @@ def _digest(payload: Any) -> str:
 def save_group_progress(root: Path | str, progress: dict[str, Any]) -> Path:
     """组间原子进度。partial journal 可读，但不能当 complete cache。"""
     dest = Path(root) / "agent2" / "progress.json"
-    _atomic_write(dest, json.dumps(progress, ensure_ascii=False, indent=2, default=str))
+    recovery = dest.with_name("progress.recovery.json")
+    text = json.dumps(progress, ensure_ascii=False, indent=2, default=str)
+    try:
+        _atomic_write(dest, text)
+    except PermissionError:
+        # On Windows the primary file can be held open while other files remain writable.
+        _atomic_write(recovery, text)
+        return recovery
+    try:
+        recovery.unlink(missing_ok=True)
+    except OSError:
+        pass  # The loader uses the newest snapshot if both files exist.
     return dest
 
 
 def load_group_progress(root: Path | str) -> dict[str, Any] | None:
-    path = Path(root) / "agent2" / "progress.json"
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
+    directory = Path(root) / "agent2"
+    snapshots: list[tuple[int, Path]] = []
+    for name in ("progress.json", "progress.recovery.json"):
+        path = directory / name
+        try:
+            snapshots.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    for _, path in sorted(snapshots, key=lambda item: item[0], reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def save_format_repair(

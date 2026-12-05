@@ -110,7 +110,10 @@ def test_success_records_billing_in_artifact(monkeypatch, tmp_path):
     hints = [h for h in knowledge.secondaryHints if h.startswith("enrich=")]
     assert len(hints) == 1, knowledge.secondaryHints
     assert hints[0].startswith("enrich=sdk; turns=3; reason=completed; cost=$0.42"), hints[0]
-    assert len(prompts) == 1
+    assert len(prompts) == 2
+    assert "This request has zero tickets" in prompts[0]
+    assert "enriched by stub" in prompts[1]
+    assert knowledge.investigationProgress["repositoryMap"]["turns"] == 3
 
 
 def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
@@ -185,6 +188,8 @@ def test_max_turns_merges_json_from_assistant_stream(monkeypatch):
 
 
 def test_max_turns_salvage_resume_merges_json(monkeypatch):
+    # This case exercises the legacy session where one call builds the map and investigates tickets.
+    monkeypatch.setenv("BUGFIX_INVESTIGATION_GROUPING", "fixed")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "24")
     _install_fake_query(
         monkeypatch,

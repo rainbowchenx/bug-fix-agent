@@ -2061,3 +2061,33 @@ def test_passed_checks_with_failed_review_are_not_candidate(tmp_path: Path):
     premise = str((attempt.get("editDecision") or {}).get("executionPremise") or "")
     notes = report.tickets[0].localization.notes or ""
     assert "retry path still swallowed" in f"{premise} {notes}"
+
+
+def test_agent3_waits_for_agent2_missing_fact_and_uses_feedback(tmp_path):
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = _batch()
+    knowledge = _knowledge(work)
+    match = knowledge.defectCodeMatches[0]
+    match.investigationDisposition = "waiting_feedback"
+    match.investigationStatus = "complete"
+    match.investigationRetryable = False
+    match.storageStatus = "saved"
+    match.openQuestions = ["Which device model enters the preview?"]
+    observed = []
+
+    def analyze(req):
+        observed.append(req.ticket.observed)
+        assert req.investigation_packet["openQuestions"] == match.openQuestions
+        assert req.investigation_packet["investigationDisposition"] == "waiting_feedback"
+        return AnalyzeResult(ok=True, source="sdk", payload=req.routed)
+
+    options = dict(work_dir=work, defect_batch=batch, code_knowledge=knowledge, analyze_fn=analyze,
+                   artifact_dir=tmp_path / "out")
+    first = run_analyst(**options)
+    assert first.tickets[0].outcome == "needs_ticket_info"
+    assert "device model" in first.tickets[0].blockers.detail
+    assert not observed
+    revision = InputRevision(revisionId="r1", defectId=batch.tickets[0].defectId, observed="Model X")
+    run_analyst(**options, revisions={revision.defectId: revision})
+    assert observed and observed[0] == "Model X"

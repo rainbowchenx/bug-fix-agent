@@ -75,28 +75,17 @@ class CodeGraphStatus:
         return self.roots[0] if self.roots else None
 
     def prompt_roots_line(self, *, include_guidance: bool = True) -> str:
-        """给模型看的 projectPath 清单（含文件数）。"""
+        """List the exact paths the model can pass to CodeGraph."""
         if not self.ready:
             return "codeGraph: unavailable — use Grep/Read/Glob only"
-        bits: list[str] = []
         default = self.mcp_default_root()
-        for path in self.roots:
-            stats = self.root_stats.get(path) or {}
-            files = stats.get("files")
-            pending = stats.get("pending")
-            mark = " (mcpDefault)" if path == default else ""
-            if isinstance(files, int):
-                extra = f"files={files}"
-                if isinstance(pending, int) and pending:
-                    extra += f",pending={pending}"
-                bits.append(f"{path}[{extra}]{mark}")
-            else:
-                bits.append(f"{path}{mark}")
         roots_line = (
             f"codeGraph: ready (cli {self.version or 'unknown'}); "
-            f"projectPaths={json.dumps(bits, ensure_ascii=False)}; "
-            "pass projectPath for the ticket's repo."
+            f"projectPaths={json.dumps(self.roots, ensure_ascii=False)}. "
+            "Use the exact directory for the ticket's repo as projectPath."
         )
+        if default is not None:
+            roots_line += f" For the default root {json.dumps(default, ensure_ascii=False)}, omit projectPath."
         if not include_guidance:
             return roots_line
         return roots_line + (

@@ -1,6 +1,8 @@
-"""Sequential investigation groups with explicit coverage and snapshot-bound reuse."""
+"""Cluster-based investigation groups with explicit coverage and snapshot-bound reuse."""
 from dataclasses import replace
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 import hashlib
 import json
 import os
@@ -9,6 +11,7 @@ import time
 from uuid import uuid4
 
 from bugfix_contracts import is_match_pool
+from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_contracts.code_knowledge import CodeKnowledge, DefectCodeMatch
 from bugfix_contracts.repair import AnalysisSearchRecord
 from bugfix_platform.workspace_fingerprint import workspace_digest
@@ -21,7 +24,7 @@ from bugfix_platform.agents.cartographer.investigation_store import (
     save_group_progress,
 )
 
-INVESTIGATION_PROTOCOL = "investigation-v7"
+INVESTIGATION_PROTOCOL = "investigation-v8"
 
 
 def plan_groups(ticket_ids: list[str], group_size: int = 8) -> list[list[str]]:
@@ -30,6 +33,16 @@ def plan_groups(ticket_ids: list[str], group_size: int = 8) -> list[list[str]]:
     ids = list(dict.fromkeys(ticket_ids))
     return [ids[i:i + group_size] for i in range(0, len(ids), group_size)]
 
+
+
+def plan_cluster_groups(tickets: list[BatchTicket], group_size: int) -> list[list[str]]:
+    """Preserve cluster boundaries, splitting oversized clusters in ticket order."""
+    buckets: dict[tuple[str, str], list[str]] = {}
+    for ticket in tickets:
+        # Unclassified tickets share a group within their module when available.
+        key = ("cluster", ticket.clusterId) if ticket.clusterId else ("unclustered", ticket.testModule or "")
+        buckets.setdefault(key, []).append(ticket.defectId)
+    return [group for ids in buckets.values() for group in plan_groups(ids, group_size)]
 
 def _complete(knowledge: CodeKnowledge, ids: list[str]) -> bool:
     matches = knowledge.defectCodeMatches
@@ -40,14 +53,20 @@ def _complete(knowledge: CodeKnowledge, ids: list[str]) -> bool:
     )
 
 
-def _identity(req: CartographyRequest) -> dict:
+def _settled(match: DefectCodeMatch) -> bool:
+    return match.storageStatus != "artifact_error" and (
+        match.investigationStatus == "complete" or match.investigationRetryable is False
+    )
+
+
+def _identity(req: CartographyRequest, *, exclude_dirs: frozenset[Path] = frozenset()) -> dict:
     from bugfix_platform.sdk.model_env import sdk_env_overrides
 
     # 平台注入的 OPENAI_* 会映射成 ANTHROPIC_*，缓存 key 必须算上映射结果，
     # 否则换了模型/网关仍会命中旧缓存。
     effective = {**os.environ, **sdk_env_overrides()}
     return {
-        "workspace": workspace_digest(Path(req.work_dir)),
+        "workspace": workspace_digest(Path(req.work_dir).resolve(), exclude_dirs=exclude_dirs),
         "model": req.model or effective.get("ANTHROPIC_MODEL"),
         "skills": [(s.repoId, s.name, hashlib.sha256(s.skill_md.read_bytes()).hexdigest())
                    for s in req.injected_skills],
@@ -66,6 +85,18 @@ def _identity(req: CartographyRequest) -> dict:
             "BUGFIX_MODEL_CONTEXT_WINDOW", "BUGFIX_MODEL_MODALITIES",
         )},
     }
+
+
+def _integration_digest(req: CartographyRequest) -> str:
+    project = req.project_mcp
+    config_root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    files = [config_root / "settings.json", config_root / "plugins" / "installed_plugins.json"]
+    files.extend(path / ".claude-plugin" / "plugin.json" for path in project.plugin_dirs)
+    content = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+               for path in files]
+    return hashlib.sha256(json.dumps(
+        {"servers": project.servers, "files": content}, sort_keys=True, default=str,
+    ).encode()).hexdigest()
 
 
 def _aggregate_billing(records: list[dict]) -> dict:
@@ -92,11 +123,20 @@ def investigate_groups(
     artifact_dir: str | Path | None = None,
     resume_dir: str | Path | None = None,
     ticket_ids: list[str] | None = None,
+    grouping: str = "fixed",
+    concurrency: int = 1,
 ) -> CartographyResult:
     tickets = {t.defectId: t for t in req.defect_batch.tickets if is_match_pool(t.pool)}
     selected = list(dict.fromkeys(ticket_ids)) if ticket_ids is not None else list(tickets)
     selected = [i for i in selected if i in tickets]
+    if grouping not in {"fixed", "cluster"} or concurrency not in {1, 2}:
+        raise ValueError("Expected fixed or cluster grouping and concurrency of 1 or 2")
+    clustered = grouping == "cluster"
+    if not clustered and concurrency != 1:
+        raise ValueError("Fixed investigation grouping requires concurrency of 1")
     groups = plan_groups(selected, group_size)
+    if clustered:
+        groups = plan_cluster_groups([tickets[i] for i in selected], group_size)
     cache = Path(cache_dir) if cache_dir else None
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
@@ -121,16 +161,39 @@ def investigate_groups(
     incomplete = False
     started = time.monotonic()
     seconds = float(os.environ.get("BUGFIX_INVESTIGATION_TIMEOUT_SECONDS", "1800"))
-    identity = _identity(req)
+    # A run's logs and checkpoints can live under the workspace on first run or resume.
+    excluded = frozenset(Path(path).resolve() for path in (artifacts, resume_dir, cache) if path is not None)
+    identity = _identity(req, exclude_dirs=excluded if clustered else frozenset())
+    if clustered:
+        identity["grouping"] = "cluster-v1"
+        if req.project_mcp.full_access:
+            try:
+                identity["integrationDigest"] = _integration_digest(req)
+            except OSError:
+                # Continue investigation without reusing a snapshot whose integrations cannot be identified.
+                identity["integrationDigest"] = uuid4().hex
     journal = load_group_progress(resume_dir) if resume_dir else None
     journal_by_key: dict[str, dict] = {}
     ticket_progress = {defect_id: {"state": "pending", "launched": False, "accepted": False}
                        for defect_id in tickets}
     launched_this_run: set[str] = set()
     reused_this_run: set[str] = set()
-    searches = {}
+    searches: dict[tuple[str, str], AnalysisSearchRecord] = {}
+    recovered: dict[str, tuple[DefectCodeMatch, dict]] = {}
+    repository_map: dict | None = None
     unselected_partial_ids: set[str] = set()
     identity_json = json.dumps(identity, sort_keys=True, default=str)
+    ticket_digests = {defect_id: hashlib.sha256(ticket.model_dump_json().encode()).hexdigest()
+                      for defect_id, ticket in tickets.items()}
+
+    def restore_searches(record: dict, target: dict[tuple[str, str], AnalysisSearchRecord]) -> None:
+        for raw in record.get("searches") or []:
+            try:
+                search = AnalysisSearchRecord.model_validate(raw)
+            except (ValueError, TypeError):
+                continue
+            target[search.identity] = search
+
     identity_ok = isinstance(journal, dict) and json.dumps(journal.get("identity") or {}, sort_keys=True, default=str) == identity_json
     if identity_ok:
         for item in list(journal.get("groups") or []):
@@ -147,10 +210,14 @@ def investigate_groups(
             expected_key = hashlib.sha256(json.dumps({
                 "identity": identity, "tickets": [t.model_dump() for t in current_tickets],
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            if expected_key != item.get("cacheKey"):
+            valid_ids = (set(ids) if expected_key == item.get("cacheKey") else {
+                i for i in ids if (item.get("ticketDigests") or {}).get(i) == ticket_digests[i]
+            })
+            if not valid_ids:
                 continue
+            restore_searches(item, searches)
             for defect_id, row in (item.get("ticketProgress") or {}).items():
-                if defect_id in ids and isinstance(row, dict):
+                if defect_id in valid_ids and isinstance(row, dict):
                     state = row.get("state")
                     if state in {"running", "interrupted", "complete", "partial", "failed", "pending"}:
                         ticket_progress[defect_id] = {
@@ -163,11 +230,22 @@ def investigate_groups(
                     restored_match = DefectCodeMatch.model_validate(raw)
                 except (ValueError, TypeError):
                     continue
+                if restored_match.defectId in valid_ids and (clustered or restored_match.investigationRetryable is not None):
+                    previous = recovered.get(restored_match.defectId)
+                    saved = restored_match.storageStatus == "saved"
+                    complete = item.get("status") == "complete" and restored_match.storageStatus != "artifact_error"
+                    if (saved or complete or _settled(restored_match)) and (
+                        previous is None or restored_match.investigationStatus == "complete"
+                        or previous[0].investigationStatus != "complete"
+                    ):
+                        recovered[restored_match.defectId] = (restored_match, item)
                 if restored_match.defectId in reset_ids:
                     continue
-                if restored_match.defectId in ids:
+                if restored_match.defectId in valid_ids:
                     merged[restored_match.defectId] = restored_match
-                    if item.get("partial") or item.get("status") != "complete":
+                    ticket_saved = (clustered and restored_match.investigationStatus == "complete"
+                                    and restored_match.storageStatus == "saved")
+                    if (item.get("partial") or item.get("status") != "complete") and not ticket_saved:
                         unselected_partial_ids.add(restored_match.defectId)
                     else:
                         unselected_partial_ids.discard(restored_match.defectId)
@@ -189,6 +267,7 @@ def investigate_groups(
         ids = list(record.get("ids") or [])
         return {
             "ids": ids,
+            "ticketDigests": {i: ticket_digests[i] for i in ids},
             "counts": _counts(ids),
             "ticketProgress": {defect_id: ticket_progress[defect_id] for defect_id in ids},
             "callId": record.get("callId"),
@@ -202,11 +281,14 @@ def investigate_groups(
             "detail": record.get("detail"),
             "turns": record.get("turns"),
             "cost": record.get("cost"),
+            "elapsedSeconds": record.get("elapsedSeconds"),
             "matches": [merged[i].model_dump() for i in ids if i in merged],
             "searches": record.get("searches", []),
         }
 
-    def _flush_journal(active: dict | None = None) -> bool:
+    active: dict[str, dict] = {}
+
+    def _flush_journal() -> bool:
         nonlocal journal_error
         if artifacts is None:
             return True
@@ -216,14 +298,17 @@ def investigate_groups(
             for item in list((journal or {}).get("groups") or []):
                 cache_key = item.get("cacheKey") if isinstance(item, dict) else None
                 if isinstance(cache_key, str) and cache_key:
-                    if item.get("status") == "running" and all(i in tickets for i in item.get("ids", [])):
-                        item = _group_payload({**item, "status": "interrupted", "stopReason": "interrupted"})
+                    if item.get("status") == "running":
+                        counts = dict(item.get("counts") or {})
+                        counts["interrupted"] = counts.get("interrupted", 0) + counts.get("running", 0)
+                        counts["running"] = 0
+                        per_ticket = {i: {**row, "state": "interrupted"} if row.get("state") == "running" else row
+                                      for i, row in (item.get("ticketProgress") or {}).items() if isinstance(row, dict)}
+                        item = {**item, "status": "interrupted", "stopReason": "interrupted",
+                                "counts": counts, "ticketProgress": per_ticket}
                     by_key[cache_key] = item
                     order.append(cache_key)
-        if active is not None:
-            indexed = [*records, active]
-        else:
-            indexed = records
+        indexed = [*records, *active.values()]
         for record in indexed:
             cache_key = record.get("cacheKey")
             payload = _group_payload(record)
@@ -238,7 +323,8 @@ def investigate_groups(
         try:
             save_group_progress(artifacts, {
                 "identity": identity,
-                "stopReason": "running" if active is not None else stop_reason,
+                "stopReason": "running" if active else stop_reason,
+                **({"repositoryMap": repository_map} if clustered else {}),
                 "counts": _counts(tickets),
                 "ticketProgress": ticket_progress,
                 "launchedThisRun": len(launched_this_run),
@@ -250,7 +336,49 @@ def investigate_groups(
             journal_error = str(err)
             return False
         return True
-    for n, ids in enumerate(groups):
+    if clustered and groups:
+        cached_map = journal.get("repositoryMap") if identity_ok else None
+        if isinstance(cached_map, dict) and cached_map.get("status") in {"complete", "partial"}:
+            try:
+                knowledge = CodeKnowledge.model_validate(cached_map["knowledge"])
+                repository_map = cached_map
+            except (KeyError, ValueError, TypeError):
+                pass
+        if repository_map is None and max_groups != 0 and time.monotonic() - started < seconds:
+            map_started = time.monotonic()
+            map_result = None
+            map_call_id = uuid4().hex[:12]
+            try:
+                map_result = runner(replace(
+                    req,
+                    defect_batch=req.defect_batch.model_copy(update={"tickets": [], "clusters": []}),
+                    baseline=req.baseline.model_copy(deep=True, update={"defectCodeMatches": []}),
+                    map_only=True,
+                    artifact_dir=artifacts,
+                    group_id="repository-map",
+                    call_id=map_call_id,
+                    deadline=started + seconds,
+                    input_digest=hashlib.sha256(identity_json.encode()).hexdigest(),
+                ))
+                if (map_result.ok and map_result.source == "sdk"
+                        and map_result.stop_reason in {None, "completed", "partial"}):
+                    knowledge = map_result.knowledge
+                    skill_reads.update(map_result.skill_reads)
+                    repository_map = {
+                        "status": "partial" if knowledge.partial else "complete",
+                        "knowledge": knowledge.model_dump(),
+                    }
+                else:
+                    repository_map = {"status": "fallback", "detail": map_result.detail}
+            except Exception as err:
+                repository_map = {"status": "fallback", "detail": str(err)}
+            repository_map.update(callId=map_call_id, elapsedSeconds=round(time.monotonic() - map_started, 3),
+                                  turns=map_result.turns if map_result else None, cost=map_result.cost if map_result else None)
+            _flush_journal()
+
+    def investigate_group(n: int, ids: list[str]) -> Generator[CartographyRequest, CartographyResult, None]:
+        nonlocal incomplete, knowledge, launched, stop_reason
+        group_started: float | None = None
         key = hashlib.sha256(json.dumps({
             "identity": identity, "tickets": [tickets[i].model_dump() for i in ids],
         }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -275,13 +403,7 @@ def investigate_groups(
                 if match.defectId in ids:
                     restored_by_id[match.defectId] = match
             merged.update(restored_by_id)
-            for item in journal_hit.get("searches", []):
-                try:
-                    search = AnalysisSearchRecord.model_validate(item)
-                except (ValueError, TypeError):
-                    continue
-                group_searches[search.identity] = search
-            searches.update(group_searches)
+            restore_searches(journal_hit, group_searches)
             cached_k = knowledge.model_copy(update={
                 "defectCodeMatches": list(restored_by_id.values()),
                 "partial": bool(journal_hit.get("partial")) or journal_hit.get("status") != "complete",
@@ -289,17 +411,37 @@ def investigate_groups(
             })
             if _complete(cached_k, ids):
                 result = CartographyResult(True, cached_k, "sdk", "resumed complete group")
+        if recovered and result is None:
+            for defect_id in ids:
+                if defect_id not in recovered:
+                    continue
+                restored, record = recovered[defect_id]
+                restored_by_id[defect_id] = restored
+                merged[defect_id] = restored
+                restore_searches(record, group_searches)
+            if set(restored_by_id) == set(ids) and _complete(
+                knowledge.model_copy(update={"partial": False, "defectCodeMatches": list(restored_by_id.values())}), ids,
+            ):
+                cached_group = knowledge.model_copy(update={
+                    "partial": False, "defectCodeMatches": list(restored_by_id.values()),
+                    "investigationSearches": list(group_searches.values()),
+                })
+                result = CartographyResult(True, cached_group, "sdk", "resumed completed tickets")
         run_ids = ids
         if result is None and restored_by_id:
             unfinished = [
                 i for i in ids
-                if i not in restored_by_id or restored_by_id[i].investigationStatus != "complete"
-                or restored_by_id[i].storageStatus != "saved"
+                if i not in restored_by_id or not _settled(restored_by_id[i])
+                or (restored_by_id[i].investigationRetryable is None and restored_by_id[i].storageStatus != "saved")
             ]
-            # A partial group with no unfinished tickets can still lack its shared outputs.
             if unfinished:
                 run_ids = unfinished
                 reused_this_run.update(set(ids) - set(run_ids))
+            elif all(m.investigationRetryable is not None for m in restored_by_id.values()):
+                result = CartographyResult(True, knowledge.model_copy(update={
+                    "defectCodeMatches": list(restored_by_id.values()),
+                    "partial": not all(m.investigationStatus == "complete" for m in restored_by_id.values()),
+                }), "sdk", "resumed settled tickets")
         call_id = None
         group_id = None
         reused = result is not None
@@ -312,7 +454,7 @@ def investigate_groups(
                     stop_reason = "time_budget" if timed_out else "group_budget"
                     incomplete = True
                     # Other groups may still have reusable records without spending budget.
-                    continue
+                    return
                 launched += 1
                 group_id = f"g{n:03d}-{key[:8]}"
                 call_id = uuid4().hex[:12]
@@ -321,21 +463,24 @@ def investigate_groups(
                     ticket_progress[defect_id] = {
                         **previous_progress[defect_id], "state": "running", "launched": True,
                     }
-                _flush_journal({"ids": ids, "cacheKey": key, "callId": call_id,
+                active[key] = {"ids": ids, "cacheKey": key, "callId": call_id,
                                 "groupId": group_id, "sdkLaunched": True,
                                 "status": "running", "stopReason": "running",
-                                "searches": [item.model_dump() for item in group_searches.values()]})
-                result = runner(replace(
+                                "searches": [item.model_dump() for item in group_searches.values()]}
+                _flush_journal()
+                group_started = time.monotonic()
+                result = yield replace(
                     req,
                     defect_batch=req.defect_batch.model_copy(update={"tickets": [tickets[i] for i in run_ids]}),
                     baseline=knowledge.model_copy(update={"defectCodeMatches": [merged[i] for i in run_ids]}),
-                    investigation_only=n > 0,
+                    investigation_only=clustered or n > 0,
                     artifact_dir=artifacts,
                     group_id=group_id,
                     call_id=call_id,
                     deadline=started + seconds,
                     input_digest=key,
-                ))
+                )
+                active.pop(key, None)
                 if result.launched_ids is not None:
                     launched_this_run.difference_update(set(run_ids) - set(result.launched_ids))
             else:
@@ -358,8 +503,9 @@ def investigate_groups(
                     match = match.model_copy(update={"facts": facts})
                 merged[match.defectId] = match
             if result.source == "sdk":
-                knowledge = result.knowledge
-                group_searches.update((item.identity, item) for item in knowledge.investigationSearches)
+                if not clustered:
+                    knowledge = result.knowledge
+                group_searches.update((item.identity, item) for item in result.knowledge.investigationSearches)
                 searches.update(group_searches)
             group_partial = artifact_failed or result.knowledge.partial or not result.ok or result.source != "sdk"
             incomplete |= group_partial
@@ -392,7 +538,8 @@ def investigate_groups(
                 "source": result.source, "detail": result.detail, "cacheKey": key,
                 "sdkLaunched": bool(set(ids) & launched_this_run) or bool(
                     reused and journal_hit and journal_hit.get("sdkLaunched")),
-                "stage": "map_and_investigation" if n == 0 else "investigation",
+                "stage": "map_and_investigation" if n == 0 and not clustered else "investigation",
+                "elapsedSeconds": round(time.monotonic() - group_started, 3) if group_started is not None else 0,
                 "maxTurns": resolve_cartography_max_turns(req.max_turns, ticket_count=len(run_ids)),
                 "stopReason": group_reason,
                 "status": group_status,
@@ -419,19 +566,65 @@ def investigate_groups(
                 except OSError as err:
                     record["detail"] = "; ".join(x for x in (record["detail"], f"cache write failed: {err}") if x)
         except Exception as err:
+            active.pop(key, None)
+            incomplete = True
             stop_reason = "internal_error"
             for defect_id in run_ids:
-                merged[defect_id] = merged[defect_id].model_copy(update={"investigationStatus": "failed"})
+                match = merged[defect_id]
+                merged[defect_id] = match.model_copy(update={"investigationStatus": "failed",
+                    "investigationRetryable": isinstance(err, TimeoutError),
+                })
                 ticket_progress[defect_id] = {**ticket_progress[defect_id], "state": "failed"}
             records.append({
                 "ids": ids, "source": "failed", "detail": str(err), "cacheKey": key,
                 "counts": _counts(ids), "callId": call_id, "groupId": group_id,
                 "sdkLaunched": bool(set(ids) & launched_this_run),
                 "stopReason": "internal_error", "status": "failed",
+                "elapsedSeconds": round(time.monotonic() - group_started, 3) if group_started is not None else 0,
                 "turns": None, "cost": None,
                 "searches": [item.model_dump() for item in group_searches.values()],
             })
             _flush_journal()
+    def finish_group(group: Generator[CartographyRequest, CartographyResult, None],
+                     result: CartographyResult | None, error: Exception | None) -> None:
+        try:
+            if error is not None:
+                group.throw(error)
+            else:
+                group.send(result)
+        except StopIteration:
+            pass
+
+    queue = (investigate_group(n, ids) for n, ids in enumerate(groups))
+    if concurrency == 1:
+        for group in queue:
+            job = next(group, None)
+            if job is None:
+                continue
+            try:
+                result = runner(job)
+            except Exception as err:
+                finish_group(group, None, err)
+            else:
+                finish_group(group, result, None)
+    else:
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="agent2") as executor:
+            pending = {}
+            for group in queue:
+                job = next(group, None)
+                if job is None:
+                    continue
+                future = executor.submit(copy_context().run, runner, job)
+                pending[future] = group
+                if len(pending) == concurrency:
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        error = future.exception()
+                        finish_group(pending.pop(future), None if error else future.result(), error)
+            for future, group in pending.items():
+                error = future.exception()
+                finish_group(group, None if error else future.result(), error)
+
     partial = incomplete or bool(unselected_partial_ids) or any(
         m.investigationStatus in {"not_investigated", "failed", "partial"}
         for m in merged.values()
@@ -449,6 +642,9 @@ def investigate_groups(
         ],
         "investigationSearches": list(searches.values()),
         "investigationProgress": {
+            **({"grouping": grouping, "concurrency": concurrency, "repositoryMap": {
+                k: v for k, v in (repository_map or {}).items() if k != "knowledge"
+            }} if clustered else {}),
             "counts": _counts(tickets), "stopReason": stop_reason,
             "launchedThisRun": len(launched_this_run), "reusedThisRun": len(reused_this_run),
         },

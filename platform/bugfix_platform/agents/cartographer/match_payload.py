@@ -210,6 +210,15 @@ def normalize_sdk_match(
                   for key in list_fields if item.get(key) is not None}
     accepted_fields.extend(key for key, values in text_lists.items() if values or item[key] == [])
     accepted_fields.extend(key for key in ("facts", "candidates") if item.get(key) == [])
+    disposition = item.get("investigationDisposition")
+    if disposition == "waiting_feedback" and not any(q.strip() for q in text_lists.get("openQuestions", [])):
+        _issue(issues, f"{raw_ref}.investigationDisposition", "missing_feedback_question", "drop")
+        disposition = None
+    elif disposition is not None and disposition not in ("handoff", "waiting_feedback"):
+        _issue(issues, f"{raw_ref}.investigationDisposition", "invalid_disposition", "drop")
+        disposition = None
+    if disposition:
+        accepted_fields.append("investigationDisposition")
     scalars = {}
     for key in ("title", "clusterId"):
         raw_scalar = item.get(key)
@@ -220,7 +229,7 @@ def normalize_sdk_match(
             _issue(issues, f"{raw_ref}.{key}", "bad_type", "drop")
     if gap is not None:
         accepted_fields.append("gap")
-    _unknown_fields(item, {"defectId", "title", "clusterId", "gap", *optional}, issues, raw_ref)
+    _unknown_fields(item, {"defectId", "title", "clusterId", "gap", "investigationDisposition", *optional}, issues, raw_ref)
 
     payload = {
         "defectId": str(defect_id),
@@ -228,6 +237,7 @@ def normalize_sdk_match(
         "candidates": [c.model_dump() for c in candidates],
         "confidence": confidence,
         "gap": gap,
+        "investigationDisposition": disposition,
         **text_lists,
         "facts": [f.model_dump() for f in facts],
         "investigationSource": "model_reported",
