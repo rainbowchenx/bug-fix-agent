@@ -1,5 +1,7 @@
 # 当前项目架构
 
+后续改造见[三类项目的自适应缺陷调查与修复架构](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[36 项实施计划与验收清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。两份文档均为待实施方案。
+
 Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这份产物，通过 Agent2 调查代码并通过 Agent3 交付报告。Pydantic 契约位于 `contracts/bugfix_contracts/`。
 
 ## 正式链路
