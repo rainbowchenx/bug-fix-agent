@@ -7,6 +7,7 @@ from typing import Any, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from bugfix_agent1.defect_batch.routing_inputs import populate_routing_inputs
 from bugfix_contracts.common import MATCH_POOLS, Confidence
 from bugfix_contracts.defect_batch import (
     DefectBatch,
@@ -116,7 +117,7 @@ def apply_intent_review(
             if ticket.intent is not None:
                 ticket.intentSource = "ai"
 
-    tickets = list(by_id.values())
+    tickets = [populate_routing_inputs(ticket) for ticket in by_id.values()]
     clusters = rebuild_clusters_from_tickets(tickets, batch.productLine)
     updated = batch.model_copy(
         update={

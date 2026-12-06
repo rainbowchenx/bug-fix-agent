@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
+from bugfix_contracts.routing import AcceptanceCriterion, SearchHint
 
 DEFECT_BATCH_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 
@@ -116,6 +117,19 @@ class BatchTicket(BaseModel):
     attachmentRefs: Optional[list[str]] = None
     sourceDocument: Optional[SourceDocument] = None
     inputQuality: InputQuality = Field(default_factory=InputQuality)
+
+    acceptanceCriteria: Optional[list[AcceptanceCriterion]] = None
+    searchHints: Optional[list[SearchHint]] = None
+    hintReasons: Optional[list[str]] = None
+
+
+    @model_serializer(mode="wrap")
+    def _serialize_ticket(self, handler):
+        payload = handler(self)
+        for field in ("acceptanceCriteria", "searchHints", "hintReasons"):
+            if payload.get(field) is None:
+                payload.pop(field, None)
+        return payload
 
 
 class BatchCluster(BaseModel):

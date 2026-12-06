@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+
+from bugfix_contracts.routing import AcceptanceCriterion, SearchHint, RouteDecision
 
 from bugfix_contracts.repair import (
     Claim,
@@ -37,6 +39,9 @@ class TicketBlockers(BaseModel):
 
 
 class TicketSlice(BaseModel):
+    acceptanceCriteria: Optional[list[AcceptanceCriterion]] = None
+    searchHints: Optional[list[SearchHint]] = None
+    hintReasons: Optional[list[str]] = None
     sourceDocument: Optional[SourceDocument] = None
     inputQuality: Optional[InputQuality] = None
     revisionId: Optional[str] = None
@@ -53,6 +58,14 @@ class TicketSlice(BaseModel):
     severity: Optional[str] = None
     reasonCode: Optional[str] = None
     reasonDetail: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_ticket_input(self, handler):
+        payload = handler(self)
+        for field in ("acceptanceCriteria", "searchHints", "hintReasons"):
+            if payload.get(field) is None:
+                payload.pop(field, None)
+        return payload
 
 
 class LocCandidate(BaseModel):
@@ -139,6 +152,13 @@ class AnalysisUsage(SdkUsage):
     upstreamReferencesUsed: int = 0
 
 class TicketReport(BaseModel):
+    routeDecision: Optional[RouteDecision] = None
+    @model_validator(mode="after")
+    def _route_decision_matches_ticket(self):
+        if self.routeDecision is not None and self.routeDecision.defectId != self.defectId:
+            raise ValueError("route decision belongs to a different defect")
+        return self
+
     attemptId: Optional[str] = None
     baselineShas: Optional[dict[str, str]] = None
     repairShas: Optional[dict[str, str]] = None
@@ -163,6 +183,13 @@ class TicketReport(BaseModel):
     suggestedVerify: SuggestedVerify = Field(default_factory=SuggestedVerify)
     confidence: Confidence = "low"
     verifyStatus: Literal["passed", "failed", "blocked", "skipped"] = "skipped"
+
+    @model_serializer(mode="wrap")
+    def _serialize_ticket_report(self, handler):
+        payload = handler(self)
+        if payload.get("routeDecision") is None:
+            payload.pop("routeDecision", None)
+        return payload
 
     @model_validator(mode="after")
     def _outcome_body(self) -> TicketReport:

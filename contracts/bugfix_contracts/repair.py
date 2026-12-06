@@ -6,6 +6,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from bugfix_contracts.routing import RouteDecision, VerificationCoverage
+
 REPAIR_SCHEMA_VERSION = "0.4.0"
 
 ExecutionStatus = Literal[
@@ -242,6 +244,7 @@ class PatchSet(BaseModel):
 
 
 class VerificationRun(BaseModel):
+    targetCoverage: Optional[VerificationCoverage] = None
     model_config = ConfigDict(extra="ignore")
 
     command: list[str] = Field(default_factory=list)
@@ -367,6 +370,13 @@ class AnalysisToolHistory(BaseModel):
 
 
 class AttemptRecord(BaseModel):
+    routeDecision: Optional[RouteDecision] = None
+    @model_validator(mode="after")
+    def _route_decision_matches_ticket(self):
+        if self.routeDecision is not None and self.routeDecision.defectId != self.defectId:
+            raise ValueError("route decision belongs to a different defect")
+        return self
+
     model_config = ConfigDict(extra="ignore")
 
     schemaVersion: str

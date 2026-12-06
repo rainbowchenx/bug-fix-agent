@@ -75,3 +75,9 @@ incomparable across batches, silently.
 - Empty template or「包括复现方法和现象描述等」→ `needs_info`.
 - Title starting with `问题描述:` → `titleTag=_code_review`; fat clusters split on a title token.
 - Field map SSOT: `agent1/bugfix_agent1/ingest/field_map.py` (includes platform typo `describle`).
+
+### 可选定位输入
+
+批次票面可携带 `acceptanceCriteria`、`searchHints` 和 `hintReasons`。
+验收目标保留出处和可信度。仅在原文明确分项时拆分预期，缺预期时保留空列表。
+检索线索保留票面原文及字段来源。仓库归属和调查级别由平台结合源码判断。

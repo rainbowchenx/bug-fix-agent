@@ -8,6 +8,7 @@ from bugfix_contracts.defect_batch import BatchTicket
 
 def slice_ticket(t: BatchTicket) -> dict[str, Any]:
     return {
+        **t.model_dump(include={"acceptanceCriteria", "searchHints", "hintReasons"}),
         "sourceDocument": t.sourceDocument.model_dump() if t.sourceDocument else None,
         "inputQuality": t.inputQuality.model_dump(),
         "revisionId": t.revisionId,
