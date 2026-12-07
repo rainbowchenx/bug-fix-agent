@@ -140,7 +140,9 @@ hct 每次提交有一条 `chore(codegraph)` 保留：它只改 `.codegraph/.git
 
 代价：`.codegraph/` 索引对应旧源码，需重建；业务仓停在缺陷时代，不能用于验证「已修复」结论。
 
-**模型：定为 `EB-DeepSeek-Flash`（2026-12-07 决定）。** 归档的上一轮基线实际用 `EB-Minimax-M4`（从归档包各报告 `runtimeProfile.modelId` 读出）；`~/.claude/settings.json` 早于本决定已把五个模型变量全部换成 `EB-DeepSeek-Flash`。换模型后旧对照不成立，因此三类各 1 票在与冻结一致的缺陷时代代码上重跑，票号、profile、`cartography-mode`/`analyze-mode`(=sdk)、预算与 `apply_fix=False` 全部保持一致，只有模型与基线两处不同，结果才可比。决定写进清单的 `platform.modelDecision`，两个模型值都保留、来源逐项标注。
+**模型：`EB-DeepSeek-Flash`（2026-12-07 决定）→ 2026-12-08 起改用 `DeepSeek-V4.1-flash-1017 [maas]`。** 归档的上一轮基线实际用 `EB-Minimax-M4`（从归档包各报告 `runtimeProfile.modelId` 读出）；`~/.claude/settings.json` 早于本决定已把五个模型变量全部换成 `EB-DeepSeek-Flash`。换模型后旧对照不成立，因此三类各 1 票在与冻结一致的缺陷时代代码上重跑，票号、profile、`cartography-mode`/`analyze-mode`(=sdk)、预算与 `apply_fix=False` 全部保持一致，只有模型与基线两处不同，结果才可比。决定写进清单的 `platform.modelDecision`，两个模型值都保留、来源逐项标注。
+
+**模型切换（2026-12-08）**：`~/.claude/settings.json` 的 `env` 全部改成 `DeepSeek-V4.1-flash-1017 [maas]`（`ANTHROPIC_MODEL` / `DEFAULT_SONNET` / `DEFAULT_OPUS` / `DEFAULT_HAIKU` / `CLAUDE_CODE_SUBAGENT_MODEL`），改前备份 `settings.json.bak-model-switch`。批次 B 之后的基线复跑一律用新模型，并与 `20261207-02` 那轮 DeepSeek 结果分开比较。
 
 DeepSeek 在缺陷时代代码上的重跑结果（每类 1 票，`--ticket-ids` 指定，`apply_fix=False`）：
 
