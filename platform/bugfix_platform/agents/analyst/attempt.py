@@ -16,6 +16,7 @@ from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
 from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.context import build_task_context
+from bugfix_platform.agents.analyst.effective import EffectiveState, build_effective_state
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
 from bugfix_platform.agents.analyst.ledger import TicketLedger, record_route
@@ -91,6 +92,12 @@ class TicketAttemptInputs:
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
     revision = inputs.revisions.get(raw.defectId)
     ticket = _promote_after_revision(_ticket_with_revision(raw, revision), revision)
+    # 分析与编辑共用同一份有效输入（任务 22）：目标变化会撤销旧候选与旧结论。
+    effective = build_effective_state(
+        inputs.out_dir or ".", ticket, revision=revision,
+        previous_target=raw.expected,
+    )
+    ticket = effective.ticket(ticket)
     if not is_match_pool(ticket.pool):
         entry = _sideline_entry(ticket)
         bases = inputs.batch.heads() if inputs.batch else None
@@ -110,6 +117,13 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
         )
     source = Path(inputs.source_dir or inputs.work_dir)
     match = inputs.matches.get(ticket.defectId)
+    if match is not None and not effective.allows_analysis_reuse():
+        # 目标变了：旧事实、旧引用、旧验证结论一律作废；候选留作线索。
+        match = match.model_copy(update={
+            "facts": [], "investigationStatus": "not_investigated",
+            "acceptanceStatus": None, "searchedScopes": [],
+        })
+        inputs.matches[ticket.defectId] = match
     batch = inputs.batch
     # Existing checkouts contain accepted repairs. Investigate source for tickets
     # whose Agent2 handoff still depends on a repo that has not been mounted.
@@ -126,7 +140,9 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     result: dict[str, Any] | None = None
     try:
         with workspace_snapshot(work_dir, freeze=False) as snapshot:
-            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout)
+            result = _run_matched_ticket(
+                ticket, inputs, revision, snapshot, checkout, effective=effective,
+            )
         return result
     finally:
         delivered = result and result.get("repairShas") and result.get("outcome") == "patch_ready"
@@ -299,6 +315,8 @@ def _run_matched_ticket(
     revision: InputRevision | None,
     snapshot: WorkspaceSnapshot,
     checkout: TicketCheckout,
+    *,
+    effective: Optional[EffectiveState] = None,
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
@@ -320,6 +338,7 @@ def _run_matched_ticket(
     entry: dict[str, Any] = {
         "defectId": ticket.defectId,
         "ticket": slice_ticket(ticket),
+        **({"effectiveState": effective.summary()} if effective is not None else {}),
         **routed,
     }
     analyze_session: Optional[str] = None

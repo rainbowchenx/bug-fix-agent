@@ -341,9 +341,16 @@ can_repair      = ... and salvage_turns > 0
 
 #### 22 · 生成跨轮有效状态并使冲突结果失效
 
-- [ ] 依赖 21。调整 `P/agents/analyst/{continuation,context,attempt,analysis_store,sessions}.py`。按父链合并原票和增量，输出有效目标、已确认事实、否定假设、失败补丁及应用状态、未决问题和来源。分析与编辑使用同一份有效输入。
-- [ ] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。
-- [ ] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。
+- [x] 依赖 21。调整 `P/agents/analyst/{continuation,context,attempt,analysis_store,sessions}.py`。按父链合并原票和增量，输出有效目标、已确认事实、否定假设、失败补丁及应用状态、未决问题和来源。分析与编辑使用同一份有效输入。
+- [x] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。
+- [x] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。
+  - 新增 `P/agents/analyst/effective.py`：`build_effective_state()` 把原票 + 父链 revision 合并成**唯一**有效输入，输出目标、已确认事实、否定假设、失败补丁（含 application/acceptance）、未决问题、已回答问题、父链 `provenance`、失效原因 `invalidations`。分析、收尾、编辑、报告都取这一份。
+  - **清空不回退**：`expected` 明确清空后目标为空，不再回退到旧 `confirmedTarget`（老实现会）。
+  - **目标变化即失效**：`target_changed` → `allows_analysis_reuse() == False`，attempt 里据此清掉旧 `facts`/`investigationStatus`/`searchedScopes`/`acceptanceStatus`（候选保留当线索，不当作根因）。
+  - **已应用补丁先核对工作区**：`workspace_digest` 与补丁摘要不一致 → `patch_unverified` + `workspaceNote`（"先核对用户自己的修改"），failedPatches 同时留档。
+  - **已回答问题重开有门槛**：`reopen_allowed()` 要求"新证据 + 明确理由"两者齐备；回答来源含 revision 的 `questionAnswers` 与上轮 `questionLedger`。
+  - 累积自由文本只作 `revision.feedbackText` 出处，**不再整段塞进 `observed`**（老实现会）；有效状态摘要写进 attempt 的 `effectiveState`，父链可审计，重启后只靠落盘记录重建即一致。
+  - 回归：`tests/platform/test_effective_state.py` 10 例（清空不回退、目标变化失效、否定方案不得再进编辑、三轮补事实/否定/改目标且未改动要求保留 + 重启一致、已应用补丁核对、问题重开门槛、回答来源合并、自由文本不作现象、票/分析同源幂等、值对象）。全量 1077 通过、4 跳过。
 
 **21/22 联合回归，以下全部属于 P0。** 复用 merge_revision、consume_question_answers、choose_session 和快照，不新建平行反馈数据库。捕获实际 AnalyzeRequest、收尾请求和 FixRequest，不能只断言导入 JSON。
 
