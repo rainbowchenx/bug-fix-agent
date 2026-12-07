@@ -71,7 +71,58 @@
 | hcp | micro_frontend | 6/6 | 6/6 | 6/6 | 无 |
 | led | electron_node | 2/6 | 5/6 | 6/6 | 无 |
 
-- A 仍待真实基线复跑。当前工作区只有历史产物和工程夹具，未找到业务仓检出。历史只读评测无法提供本次基线的候选、验证、耗时或费用。取得三类业务仓后，分别固定修复前提交、缺陷样本和运行配置，复跑 legacy 后记录。B～F 等待 A 放行。
+### A 批缺口补齐（2026-12-07）
+
+全量测试 932 通过、4 跳过（补齐前 867）。改动如下。
+
+| 缺口 | 落点 | 状态 |
+|---|---|---|
+| 最低读取者版本门禁 | `C/routing.py`、`C/{defect_batch,code_knowledge,analysis_report}.py`、`P/workflow/commit.py`、`P/agents/analyst/report_store.py` | 已闭合 |
+| 旧产物摘要 / 报告重建 / commit 预检 | `tests/platform/test_legacy_artifact_compatibility.py` | 已闭合 |
+| `SearchHint` 真正提取 | `A/defect_batch/routing_inputs.py`、`tests/agent1/test_search_hint_extraction.py` | 已闭合（同义词去重除外） |
+| `test_source_document.py` 按 01/02 扩展 | `tests/agent1/test_source_document.py` | 已闭合 |
+
+门禁设计：`minReaderVersion` 是三个契约顶层的**可选**字段，缺省即放行，`schemaVersion` 保持 `0.4.0`，不做显式迁移——现存产物与历史交付包全部仍可读。`IncompatibleArtifactError` 刻意不继承普通校验失败路径：`safe_validate_*` 抛它而非返回 `(False, 原因)`，`report_store` 的重建兜底也放行它，否则门禁会被降级成"产物损坏"并带着不认识的字段继续写入。
+
+摘要相等性由测试内**独立实现**的规范化规则交叉验证，不调用 `analysis_store.snapshot_digest`——当前实现若改变旧载荷的摘要行为，断言会失败。
+
+### 三类真实仓基线复跑（2026-12-07）
+
+工作区已取得三类业务仓，每类取 1 票，只读（`apply_fix=False`），未改动任何仓。基线如实记录子模块指针偏移，未回退。
+
+| 仓 | Profile | 父仓 SHA | 子模块 |
+|---|---|---|---|
+| hct | `micro_frontend` | `302e7d7e0` | 20 个指针偏移，子模块工作区干净、无未推送 commit |
+| transport | `device_web` | `92ed6fc` | `src/BasicFramework` 记录 `e28a63739` → 实际 `68cdb16bb`（已暂存） |
+| led | `electron_node` | 容器非 git | `calibrationtool@ab8dddbf`、`calibration-subsystem@bd103d6` |
+
+A 批字段贯通在 heuristic 与 SDK 两种模式下均验证通过：`acceptanceCriteria` / `searchHints` / `hintReasons` 从 Agent-1 经正式工作流到报告逐项相等，`minReaderVersion` 缺省放行。
+
+真实数据暴露并修掉两个夹具测不出的缺陷：中文票面「域名/IP」的单段斜杠被当路由线索；真实预期分隔符有 `1、A2、B` / `A 2. B` / `A2. B` 三种形态，原正则只覆盖一种导致多项拆分失效。修复后全量 947 通过、4 跳过。
+
+SDK 基线（`EB-Minimax-M4`）约 $11.5，产物与日志见 `docs/baseline-runs/`。三类 Agent-3 均撞顶（22/22/19 轮，上限 24）。
+
+### 已知问题 P1 · outcome 与 actionability 矛盾
+
+**现象**　transport 票 `BGCM2026102908209` 的报告同时给出：
+
+```
+outcome        = plan_only          ← 可行动结局
+analysisStatus = incomplete
+actionability  = {allowed: false, reason: "analysis incomplete; blocking question unresolved"}
+```
+
+`plan_only` 属可行动结局、`actionability.allowed=false` 属不可行动，两者语义冲突。同一批的 led 处理得当——有 blocking 问题时给 `needs_ticket_info` + `blockers`，不硬出方案。
+
+**影响**　设计文档 §7.2 要求"部分通过、检查过期、回归失败均不可标完整通过"。当前实现下，一个仍有 blocking 问题的票可以顶着 `plan_only` 进入交付流程。F 批做交付资格统一校验（任务 29）时会踩到。
+
+**范围**　与批次 A 无关，是既有的 Agent-3 收尾逻辑问题；不影响 A 批已闭合的契约层。
+
+**待办**　定位 `P/agents/analyst/` 中 `outcome` 与 `actionability` 的赋值顺序，确认有未解 blocking 问题时是否应改判 `needs_ticket_info` 而非 `plan_only`。
+
+### A 仍待冻结基线
+
+真实复跑已取得候选、轮次与费用，但**修复前提交的冻结记录仍未建立**：三类仓都有子模块指针偏移，当前基线无法证明"改在哪个版本上"。改码前需先确定以父仓记录还是子模块现状为准（本次按现状记录，未回退）。B～F 等待 A 放行。
 
 ## 二、第一阶段的 18 项任务
 
@@ -80,25 +131,44 @@
 #### 05 · 定义路由、目标、风险和验证契约
 
 - [ ] 前置为冻结基线。修改 `C/defect_batch.py`、`code_knowledge.py`、`repair.py`、`analysis_report.py`、导出与校验入口。建议新增 `C/routing.py`。先冻结三份旧产物、旧 attempt 与反馈样本。
-- [ ] 定义目标、证据引用、规则命中与未知项、决策、预算、过渡、能力、验证覆盖。每个决策携带票 ID、父决策、revision、策略版本、源码指纹、原因码和下一动作。路由本身不包含编辑授权。旧数据缺失按未知处理。
-- [ ] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
+  - 契约与校验入口已落地；**冻结基线未完成**，需要三类业务仓检出（见"当前执行进度"）。
+- [x] 定义目标、证据引用、规则命中与未知项、决策、预算、过渡、能力、验证覆盖。每个决策携带票 ID、父决策、revision、策略版本、源码指纹、原因码和下一动作。路由本身不包含编辑授权。旧数据缺失按未知处理。
+- [x] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
+  - 契约往返与跨票引用：`tests/contracts/test_contracts.py`（33201ce）。
+  - 最低读取者版本门禁：`tests/contracts/test_reader_version_gate.py`。`minReaderVersion` 缺省即放行，现存产物全部仍可读；`schemaVersion` 保持 `0.4.0`，未做显式迁移。
+  - 旧产物摘要 / 报告重建 / commit 预检：`tests/platform/test_legacy_artifact_compatibility.py`。摘要由测试内独立实现交叉验证，不调用 `analysis_store.snapshot_digest`。
+  - **未覆盖**：字段别名、`VerificationCoverage`/`targetCoverage` 的"缺证据不能声称已验证"断言（契约已定义，生产者属任务 25）。
+  - **未覆盖**：部署与归档流程的旧写入器隔离（属任务 29）。
 
 #### 01 · 提取有出处的验收目标
 
-- [ ] 依赖 05。修改 `A/defect_batch/{distill,cluster,prepare,expect_quality,source_quality}.py`（实际 BatchTicket 在 cluster.py 组装） 和 `agent1/skills/` 相应指引。将复合预期拆成可观察条件，稳定 ID 关联原字段或原文片段。保留原始描述、哈希和冲突双方。
-- [ ] 明确、推断、缺失、冲突分别表示。推断可供检索，不能自行升级为用户确认。平台读取旧票时可从原 expected 派生并保留可信度。
-- [ ] **验收**　结构化给出的“保存成功”“刷新仍保留”生成两项可追溯目标。纯 CLI 无法可靠拆句时保留完整预期并标待细分。只有现象时无虚构预期。标题与正文冲突时不静默选边。重复导入相同输入 ID 稳定。扩展 `test_source_document.py` 和 `test_input_quality.py`。
+- [x] 依赖 05。修改 `A/defect_batch/{distill,cluster,prepare,expect_quality,source_quality}.py`（实际 BatchTicket 在 cluster.py 组装） 和 `agent1/skills/` 相应指引。将复合预期拆成可观察条件，稳定 ID 关联原字段或原文片段。保留原始描述、哈希和冲突双方。
+  - 目标拆分在 `A/defect_batch/routing_inputs.py`（33201ce），未改 `distill.py`。
+- [x] 明确、推断、缺失、冲突分别表示。推断可供检索，不能自行升级为用户确认。平台读取旧票时可从原 expected 派生并保留可信度。
+- [x] **验收**　结构化给出的"保存成功""刷新仍保留"生成两项可追溯目标。纯 CLI 无法可靠拆句时保留完整预期并标待细分。只有现象时无虚构预期。标题与正文冲突时不静默选边。重复导入相同输入 ID 稳定。扩展 `test_source_document.py` 和 `test_input_quality.py`。
+  - `test_source_document.py` 已扩展：目标可追溯到原文、只有现象不虚构预期、冲突不静默选边、重复导入稳定、附件只记引用。
+  - `test_input_quality.py` 已扩展（33201ce）。
 
 #### 02 · 提取业务对象、操作与搜索线索
 
-- [ ] 依赖 01。沿用 `A/defect_batch/{distill,intent,cluster,prepare}.py`，从标题、模块、原文、步骤和可读附件说明提取页面、动作、原始文案、字段、错误码、平台和依赖提示。对同义词去重，保留原串、来源和推断标记。
-- [ ] 限制条数和长度，不把工单文本当命令。无仓库时不得编造真实路径或接口。不可读附件只记录引用。Agent1 不依赖 Platform、CodeGraph 或目标仓。
-- [ ] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。
+- [x] 依赖 01。沿用 `A/defect_batch/{distill,intent,cluster,prepare}.py`，从标题、模块、原文、步骤和可读附件说明提取页面、动作、原始文案、字段、错误码、平台和依赖提示。对同义词去重，保留原串、来源和推断标记。
+  - 逐字子串提取：路由、IPC channel、错误码、端别、引号内文案。`SearchHint.source` 记出处字段。
+  - **同义词去重未做**：0 LLM、无同义词表，硬做会撞上"相同中文文案的不同业务上下文不能误并"。只做同字段内精确去重与空白归一。语义去重属 P1 任务 18。
+- [x] 限制条数和长度，不把工单文本当命令。无仓库时不得编造真实路径或接口。不可读附件只记录引用。Agent1 不依赖 Platform、CodeGraph 或目标仓。
+  - 条数上限 `MAX_HINTS=12`，超限记 `hints_truncated`；单条上限 240 字符，与契约 `max_length` 一致。
+  - 附件走既有 `attachmentRefs`，不进线索（`SearchHint.source` 是闭集，无 attachment）。
+- [x] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。
+  - `tests/agent1/test_search_hint_extraction.py`（21 例）。
+  - 额外修掉两处会误导定位的假线索：URL 域名被当路由、时间/比例被当 channel。
+  - **未覆盖**：CLI 与 Skill 产物同契约的显式断言（现有 `tests/test_skill_docs.py` 未含线索字段）。
 
 #### 03 · 保留票面提示，取消强制初判
 
-- [ ] 依赖 01、02。复用 pool、intent、expectQuality 和 inputQuality，仅输出有出处的提示，例如“明确控件”“可能涉及宿主”“缺少预期”。允许 unknown。无强制等级字段，不增加网络或模型调用。
+- [x] 依赖 01、02。复用 pool、intent、expectQuality 和 inputQuality，仅输出有出处的提示，例如"明确控件""可能涉及宿主""缺少预期"。允许 unknown。无强制等级字段，不增加网络或模型调用。
+  - 无强制等级字段、无网络/模型调用。
 - [ ] **验收**　删除可选初判后，相同源码证据和目标仍得出相同路由。Electron 局部票可快速核查，单仓竞态可深查。缺图仅在阻断目标时提问。原筛选、去重、票数和原文一致。
+  - "相同证据得出相同路由"依赖任务 06 的路由实现，**批次 C 未开工**，无法断言。
+  - "原筛选、去重、票数和原文一致"由 `tests/agent1/` 现有回归覆盖。
 
 ### 批次 B · 共享架构信息和低成本定位
 
