@@ -150,7 +150,7 @@ DeepSeek 在缺陷时代代码上的重跑结果（每类 1 票，`--ticket-ids`
 | transport | 3 | 7 | 3 | `plan_only` | completed | true | 542s |
 | led | 3 | 8 | 2 | `plan_only` | incomplete | false | 433s |
 
-合计约 $18.24。绕开下面那个撞顶缺陷后（Agent-2 显式 24 轮），三仓才拿到候选；默认单票 13 轮时三仓**全部** `output_invalid`、0 候选 0 事实，$3.91 基本作废。
+合计约 $18.24。产物与日志归档在 `docs/baseline-runs/20261207-02-deepseek-baseline.zip`（55 个文件，含撞顶失败那轮的日志与 24 轮对照实验记录）。绕开下面那个撞顶缺陷后（Agent-2 显式 24 轮），三仓才拿到候选；默认单票 13 轮时三仓**全部** `output_invalid`、0 候选 0 事实，$3.91 基本作废。
 
 ### Agent-2 撞顶丢输出（2026-12-07 已修）
 
