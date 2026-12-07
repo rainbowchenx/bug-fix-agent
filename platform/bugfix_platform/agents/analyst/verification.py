@@ -1,0 +1,301 @@
+"""验证等级 V0～V4：把"到底验证到什么程度"算成一个可复核的等级。
+
+设计 §7.2 的判据，逐条落地：
+
+===========  ==========================================================
+V0           仅分析，或已有候选但没有通过的有效检查（另列候选状态）
+V1           当前候选的构建 / 语法 / 静态检查通过
+V2           覆盖指定目标的组件 / 单元 / 契约检查通过
+V3           原业务操作在注明环境中"修改前失败、同条件修改后通过"
+V4           真机或业务验收人明确确认，并绑定目标/版本/候选/覆盖
+===========  ==========================================================
+
+不许算通过的东西：建议命令（``suggested_only``）、工具缺失（``missing_binary``）、
+非零退出、旧候选摘要上的通过、纯模型结论。构建通过最多到 V1；V3 必须有同场景
+的"前失败"证据；V4 必须有可追溯的人工验收。部分通过 / 过期 / 回归失败都不能
+标完整通过，检查缺失只记缺口，不据此判定根因错误。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Optional, Sequence
+
+LEVELS = ("V0", "V1", "V2", "V3", "V4")
+_LEVEL_RANK = {level: index for index, level in enumerate(LEVELS)}
+
+BUILD_HINTS = ("build", "tsc", "typecheck", "compile", "lint", "eslint", "prettier", "stylelint")
+TARGETED_HINTS = ("test", "spec", "vitest", "jest", "pytest", "mocha", "karma")
+
+
+@dataclass(frozen=True)
+class TargetGrade:
+    targetId: str
+    level: str
+    evidence: tuple[str, ...] = ()
+    gaps: tuple[str, ...] = ()
+    failed: bool = False
+    stale: bool = False
+    blocked: bool = False
+    source: str = "check"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "targetId": self.targetId,
+            "level": self.level,
+            "evidence": list(self.evidence),
+            "gaps": list(self.gaps),
+            "failed": self.failed,
+            "stale": self.stale,
+            "blocked": self.blocked,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class VerificationGrade:
+    targets: tuple[TargetGrade, ...] = ()
+    gaps: tuple[str, ...] = ()
+    automatedChecksRun: bool = False
+
+    @property
+    def minLevel(self) -> str:
+        if not self.targets:
+            return "V0"
+        return min((t.level for t in self.targets), key=lambda level: _LEVEL_RANK[level])
+
+    @property
+    def allPassed(self) -> bool:
+        """整票通过：每个目标都至少到 V2，且没有失败/过期/阻断。"""
+        if not self.targets:
+            return False
+        return all(
+            _LEVEL_RANK[t.level] >= _LEVEL_RANK["V2"] and not (t.failed or t.stale or t.blocked)
+            for t in self.targets
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "targets": [t.as_dict() for t in self.targets],
+            "minLevel": self.minLevel,
+            "allPassed": self.allPassed,
+            # 交付资格 ≠ 业务验收：候选可交付不代表用户已接受。
+            "deliverable": any(_LEVEL_RANK[t.level] >= _LEVEL_RANK["V1"] for t in self.targets),
+            "automatedChecksRun": self.automatedChecksRun,
+            "gaps": list(self.gaps),
+        }
+
+
+def classify_runs(
+    runs: Iterable[Any],
+    *,
+    candidate_digest: Optional[str] = None,
+    targets: Sequence[str] = (),
+    acceptance: Optional[dict[str, Any]] = None,
+    baseline_runs: Iterable[Any] = (),
+) -> VerificationGrade:
+    """按目标算等级。
+
+    Args:
+        runs: 当前轮检查回执（``VerificationRun`` 或 dict）。
+        candidate_digest: 当前候选摘要；``None`` 表示无法绑定 → 一律过期。
+        targets: 本票的目标 ID（多目标时逐个算，任一未达标则整票不通过）。
+        acceptance: 人工验收（``{"targetId","candidateDigest","environment","confirmedBy"}``）。
+        baseline_runs: 修改前的检查回执，V3 的"前失败"证据来源。
+    """
+    current = [_row(run) for run in runs]
+    baseline = [_row(run) for run in baseline_runs]
+    target_ids = list(dict.fromkeys(t for t in targets if t)) or ["ticket"]
+    graded: list[TargetGrade] = []
+    for target_id in target_ids:
+        graded.append(_grade_one(
+            target_id, current, baseline,
+            candidate_digest=candidate_digest, acceptance=acceptance,
+        ))
+    gaps: list[str] = []
+    for grade in graded:
+        gaps.extend(grade.gaps)
+    return VerificationGrade(
+        targets=tuple(graded),
+        gaps=tuple(dict.fromkeys(gaps)),
+        automatedChecksRun=any(run.get("exitCode") is not None for run in current),
+    )
+
+
+def _row(run: Any) -> dict[str, Any]:
+    if isinstance(run, dict):
+        data = dict(run)
+    else:
+        data = {name: getattr(run, name, None) for name in (
+            "command", "cwd", "result", "coverage", "exitCode", "candidateDigest", "logRef",
+        )}
+    coverage = getattr(run, "targetCoverage", None) if not isinstance(run, dict) else run.get("targetCoverage")
+    if coverage is not None:
+        data.setdefault("targetId", getattr(coverage, "criterionId", None)
+                        or (coverage.get("criterionId") if isinstance(coverage, dict) else None))
+    if not data.get("targetId") and isinstance(run, dict):
+        data["targetId"] = run.get("targetId")
+    return data
+
+
+def _kind(run: dict[str, Any]) -> str:
+    command = " ".join(str(part) for part in (run.get("command") or ())).lower()
+    coverage = str(run.get("coverage") or "").lower()
+    if coverage in {"suggested_only"}:
+        return "suggested"
+    if coverage in {"unit", "component", "contract", "regression", "target"}:
+        return "targeted"
+    if any(hint in command for hint in TARGETED_HINTS):
+        return "targeted"
+    if any(hint in command for hint in BUILD_HINTS):
+        return "build"
+    return "unknown"
+
+
+def _grade_one(
+    target_id: str,
+    runs: Sequence[dict[str, Any]],
+    baseline: Sequence[dict[str, Any]],
+    *,
+    candidate_digest: Optional[str],
+    acceptance: Optional[dict[str, Any]],
+) -> TargetGrade:
+    evidence: list[str] = []
+    gaps: list[str] = []
+    failed = stale = blocked = False
+
+    def _ref(run: dict[str, Any]) -> str:
+        command = " ".join(str(part) for part in (run.get("command") or ()))
+        return f"check:{command}@{run.get('cwd') or '.'}#{run.get('candidateDigest') or 'unknown'}"
+
+    multi = len({str(r.get("targetId") or "") for r in runs} - {""}) > 0
+    usable: list[dict[str, Any]] = []
+    for run in runs:
+        bound = str(run.get("targetId") or "")
+        if multi and bound != target_id:
+            # 多目标时必须能说明这条检查覆盖了哪个目标，否则不算这一目标的证据。
+            continue
+        kind = _kind(run)
+        if kind == "suggested":
+            gaps.append(f"{target_id}: suggested command was never executed")
+            continue
+        if run.get("result") == "blocked":
+            blocked = True
+            gaps.append(f"{target_id}: check blocked ({run.get('coverage') or 'environment'})")
+            continue
+        if run.get("result") == "failed":
+            failed = True
+            evidence.append(_ref(run) + " -> failed")
+            continue
+        if run.get("result") != "passed":
+            gaps.append(f"{target_id}: check not run ({kind})")
+            continue
+        if candidate_digest is None or run.get("candidateDigest") != candidate_digest:
+            stale = True
+            gaps.append(f"{target_id}: passing check is from a stale candidate digest")
+            continue
+        if run.get("exitCode") in (None,) or run.get("exitCode") not in (0,):
+            # 契约也拦这个：passed 必须有执行记录且退出码为 0。
+            gaps.append(f"{target_id}: passed without a clean exit code")
+            continue
+        usable.append(run)
+
+    level = "V0"
+    if any(_kind(run) == "targeted" for run in usable):
+        level = "V2"
+        evidence.extend(_ref(run) for run in usable if _kind(run) == "targeted")
+    elif any(_kind(run) == "build" for run in usable):
+        level = "V1"
+        evidence.extend(_ref(run) for run in usable if _kind(run) == "build")
+
+    if level in {"V1", "V2"} and _reproduced(target_id, usable, baseline, candidate_digest):
+        level = "V3"
+        evidence.append(f"{target_id}: failed before, passed after in the same environment")
+
+    if _manual_accepts(target_id, acceptance, candidate_digest):
+        level = "V4"
+        evidence.append(
+            f"acceptance:{target_id}@{acceptance.get('candidateDigest')}"
+            f"#{(acceptance or {}).get('confirmedBy') or 'unknown'}"
+        )
+        if not usable:
+            gaps.append(f"{target_id}: manual acceptance without automated checks")
+
+    if failed:
+        gaps.append(f"{target_id}: regression failed; ticket cannot pass completely")
+    if stale:
+        level = "V0" if level != "V4" else level
+    if not usable and not _manual_accepts(target_id, acceptance, candidate_digest):
+        gaps.append(f"{target_id}: no valid passing check for the current candidate")
+    return TargetGrade(
+        targetId=target_id,
+        level=level,
+        evidence=tuple(dict.fromkeys(evidence)),
+        gaps=tuple(dict.fromkeys(gaps)),
+        failed=failed,
+        stale=stale,
+        blocked=blocked,
+        source="manual" if _manual_accepts(target_id, acceptance, candidate_digest) else "check",
+    )
+
+
+def _key(run: dict[str, Any]) -> tuple[str, str]:
+    return (" ".join(str(p) for p in (run.get("command") or ())), str(run.get("cwd") or "."))
+
+
+def _reproduced(
+    target_id: str,
+    usable: Sequence[dict[str, Any]],
+    baseline: Sequence[dict[str, Any]],
+    candidate_digest: Optional[str],
+) -> bool:
+    """V3：同一命令、同一环境，修改前失败、修改后通过。"""
+    if candidate_digest is None:
+        return False
+    failing = {
+        _key(run) for run in baseline
+        if run.get("result") == "failed" and _kind(run) in {"targeted", "build"}
+    }
+    if not failing:
+        return False
+    return any(
+        _key(run) in failing and run.get("candidateDigest") == candidate_digest
+        for run in usable
+    )
+
+
+def _manual_accepts(
+    target_id: str, acceptance: Optional[dict[str, Any]], candidate_digest: Optional[str]
+) -> bool:
+    """V4：人工验收必须绑定目标、候选摘要与确认人，缺一不算。"""
+    if not acceptance:
+        return False
+    if str(acceptance.get("targetId") or "") not in {"", target_id}:
+        return False
+    if not acceptance.get("confirmedBy"):
+        return False
+    bound = acceptance.get("candidateDigest")
+    if candidate_digest and bound != candidate_digest:
+        return False
+    return True
+
+
+def summarize(grades: Iterable[VerificationGrade]) -> dict[str, Any]:
+    """批次汇总：覆盖数、最低等级、失败与缺口统计。"""
+    rows = list(grades)
+    counts: dict[str, int] = {level: 0 for level in LEVELS}
+    failures = 0
+    gaps: list[str] = []
+    for grade in rows:
+        for target in grade.targets:
+            counts[target.level] = counts.get(target.level, 0) + 1
+            failures += int(target.failed)
+        gaps.extend(grade.gaps)
+    return {
+        "tickets": len(rows),
+        "levels": counts,
+        "minLevel": min((g.minLevel for g in rows), key=lambda level: _LEVEL_RANK[level], default="V0"),
+        "failedTargets": failures,
+        "gaps": list(dict.fromkeys(gaps))[:40],
+        "complete": bool(rows) and all(g.allPassed for g in rows),
+    }

@@ -177,6 +177,8 @@ class TicketReport(BaseModel):
     """整票轮次预算的实际值：上限、来源、已用、每次调用的四口径明细。"""
     decisionLedger: Optional[dict[str, Any]] = None
     """决策账本摘要：按类型耗时、每票首候选与用量来源（明细在 ledger.json）。"""
+    verificationCoverage: Optional[dict[str, Any]] = None
+    """验证等级（V0~V4）与目标覆盖：等级、证据、缺口、是否可交付/已验收。"""
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")
@@ -199,7 +201,7 @@ class TicketReport(BaseModel):
         if payload.get("routeDecision") is None:
             payload.pop("routeDecision", None)
         # 新增可选字段"空即不写"：旧产物重算摘要逐字节不变。
-        for key in ("sdkTurnBudget", "decisionLedger"):
+        for key in ("sdkTurnBudget", "decisionLedger", "verificationCoverage"):
             if payload.get(key) is None:
                 payload.pop(key, None)
         return payload

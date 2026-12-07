@@ -1478,6 +1478,7 @@ def _feedback_application(
 
 
 def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
+    entry = _attach_verification_grade(entry, attempt)
     verify = dict(entry.get("suggestedVerify") or {})
     commands = []
     for run in attempt.checks:
@@ -1515,6 +1516,26 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
         entry["verifyStatus"] = "passed"
     else:
         entry["verifyStatus"] = "skipped"
+    return entry
+
+
+def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
+    """按目标算 V0~V4：等级、证据、缺口；缺检查只记缺口，不判根因错。"""
+    from bugfix_platform.agents.analyst.verification import classify_runs
+
+    runs = list(attempt.checks or ())
+    targets = [
+        str(item.get("criterionId") or item.get("targetId"))
+        for item in (entry.get("acceptanceCriteria") or ())
+        if isinstance(item, dict) and (item.get("criterionId") or item.get("targetId"))
+    ]
+    digest = _patchset_digest(attempt.patchSet)
+    acceptance = entry.get("manualAcceptance")
+    grade = classify_runs(
+        runs, candidate_digest=digest, targets=targets or ["ticket"],
+        acceptance=acceptance if isinstance(acceptance, dict) else None,
+    )
+    entry["verificationCoverage"] = grade.as_dict()
     return entry
 
 
