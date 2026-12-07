@@ -143,9 +143,12 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
     hint = next(h for h in knowledge.secondaryHints if h.startswith("enrich="))
     assert hint.startswith("enrich=sdk; "), hint
     assert "sdk_fallback" not in hint
-    assert "turns=18" in hint
+    # 两次会话各报 18 轮：主调用撞顶 + 兜底输出轮，合计写入计费行。
+    assert "turns=36" in hint
     assert "reason=max_turns" in hint
-    assert "cost=$1.50" in hint
+    # 兜底轮让 resumed 成本是否累计变得不确定，按设计 §9「计费语义未知时标未知」
+    # 只记 unknown，不再把主调用那段的 $1.50 当成总额。
+    assert "billing=unknown" in hint
     assert knowledge.partial is True
     assert "heuristic mode" not in knowledge.architecture.summary
     assert knowledge.architecture.entryPoints

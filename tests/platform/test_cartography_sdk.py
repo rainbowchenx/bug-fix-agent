@@ -11,6 +11,9 @@ from bugfix_platform.sdk.cartography import (
     DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET,
     DISALLOWED_TOOLS,
     MAX_PROMPT_TICKETS,
+    MIN_CARTOGRAPHY_TURNS,
+    SALVAGE_RESERVE_TURNS,
+    SALVAGE_TURNS,
     CartographyRequest,
     CartographyResult,
     _SYSTEM_PROMPT,
@@ -18,8 +21,11 @@ from bugfix_platform.sdk.cartography import (
     bash_command_allowed,
     cartography_mode_from_env,
     cartography_turns_for_tickets,
+    investigated_ids_from_parsed,
     is_weak_match,
+    main_call_turns,
     resolve_cartography_max_turns,
+    salvage_turns_for,
     select_prompt_tickets,
 )
 from bugfix_platform.workflow import run_three_agent_workflow
@@ -215,8 +221,9 @@ def test_cartography_turns_scale_with_ticket_count(monkeypatch):
     monkeypatch.delenv("BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", raising=False)
     assert DEFAULT_CARTOGRAPHY_BASE_TURNS == 6
     assert DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET == 7
-    assert cartography_turns_for_tickets(0) == 6
-    assert cartography_turns_for_tickets(1) == 13
+    # 单票不再按 6+7×1=13 砍：低于实测所需的 24 轮统一抬到下限。
+    assert cartography_turns_for_tickets(0) == MIN_CARTOGRAPHY_TURNS
+    assert cartography_turns_for_tickets(1) == MIN_CARTOGRAPHY_TURNS
     assert cartography_turns_for_tickets(8) == 62
     assert resolve_cartography_max_turns(ticket_count=8) == 62
     # Absolute env still wins over ticket budget.
@@ -225,7 +232,7 @@ def test_cartography_turns_scale_with_ticket_count(monkeypatch):
     monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_BASE_TURNS", "4")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", "5")
-    assert cartography_turns_for_tickets(3) == 19
+    assert cartography_turns_for_tickets(10) == 54
 
 
 def test_bash_command_allowed_readonly_vs_mutating():
@@ -904,3 +911,116 @@ def test_prompt_gives_genuinely_weak_tickets_priority(tmp_path: Path):
     assert '"defectId": "EMPTY"' in prompt  # 真弱票一定在
     assert '"defectId": "S0"' in prompt
     assert f'"defectId": "S{MAX_PROMPT_TICKETS}"' not in prompt
+
+
+def _install_fake_sdk(monkeypatch, options_cls, query_fn, result_message_cls):
+    import sys
+    import types
+
+    fake = types.ModuleType("claude_agent_sdk")
+    fake.ClaudeAgentOptions = options_cls
+    fake.ResultMessage = result_message_cls
+    fake.query = query_fn
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
+
+
+def test_single_ticket_budget_meets_measured_need(monkeypatch):
+    """单票实测 MiniMax 18~19 轮、DeepSeek 22~30 轮；6+7×1=13 会把三仓全撞成空输出。"""
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_BASE_TURNS", raising=False)
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", raising=False)
+    assert MIN_CARTOGRAPHY_TURNS == 24
+    for n in (0, 1, 2):
+        assert cartography_turns_for_tickets(n) == 24, n
+    # 多票斜率不变：3 票起高于下限。
+    assert cartography_turns_for_tickets(3) == 27
+    assert cartography_turns_for_tickets(8) == 62
+    # 环境覆盖仍然生效（高于下限时）。
+    monkeypatch.setenv("BUGFIX_CARTOGRAPHY_BASE_TURNS", "4")
+    monkeypatch.setenv("BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", "5")
+    assert cartography_turns_for_tickets(10) == 54
+
+
+def test_main_call_reserves_turns_for_output_recovery():
+    """主调用先让出兜底轮，撞顶后仍有额度再发一次结构化输出。"""
+    assert SALVAGE_RESERVE_TURNS == 3
+    assert main_call_turns(24) == 21
+    assert main_call_turns(13) == 10
+    # 极小预算也要能发出一次调用。
+    assert main_call_turns(2) == 1
+    assert main_call_turns(None) is None
+    # 兜底额度固定，不受撞顶时 SDK 报的 num_turns 影响。
+    assert salvage_turns_for(24) == 2
+    assert salvage_turns_for(13) == 2
+    assert salvage_turns_for(None) == 2
+
+
+def test_salvage_budget_ignores_num_turns_ruler():
+    """``num_turns`` 数 API 往返，与 ``--max-turns`` 不是同一把尺子。"""
+    import inspect
+
+    from bugfix_platform.sdk import cartography
+
+    source = inspect.getsource(cartography.query_cartography)
+    # 旧实现：max(0, max_turns - turns)，撞顶时恒为 0 → 一次兜底都不发。
+    assert "max(0, max_turns - turns)" not in source
+    assert "salvage_turns_for(max_turns)" in source
+
+
+def test_hitting_turn_cap_still_emits_structured_output(tmp_path, monkeypatch):
+    """撞顶丢掉结构化输出时，必须再发起一次兜底并拿到产物。"""
+    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
+
+    from bugfix_platform.sdk.cartography import (
+        CartographyRequest,
+        main_call_turns,
+        query_cartography,
+        resolve_cartography_max_turns,
+    )
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_BASE_TURNS", raising=False)
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", raising=False)
+
+    batch = _batch()
+    ticket_id = batch.tickets[0].defectId
+    payload = {
+        "partial": True,
+        "defectCodeMatches": [
+            {"defectId": ticket_id, "title": "t", "confidence": "low",
+             "candidates": [{"path": "app/boot.py"}]},
+        ],
+    }
+    offered: list[int] = []
+
+    async def query(*, prompt, options):
+        offered.append(options.max_turns)
+        if options.resume:
+            # 兜底轮：这次给出结构化输出。
+            yield ResultMessage(
+                subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                num_turns=1, session_id="s1", structured_output=payload,
+            )
+            return
+        # 主调用撞顶：num_turns 比 max_turns 还大，且没有任何结构化输出。
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=(options.max_turns or 0) + 6, session_id="s1",
+            structured_output=None, result="",
+        )
+
+    _install_fake_sdk(monkeypatch, ClaudeAgentOptions, query, ResultMessage)
+    response = query_cartography(CartographyRequest(
+        work_dir=str(tmp_path), defect_batch=batch,
+        baseline=_knowledge_with_matches(tmp_path, []),
+    ))
+
+    budget = resolve_cartography_max_turns(None, ticket_count=1)
+    # 主调用先让出兜底轮；撞顶后兜底仍然发出，且拿到结构化输出。
+    assert offered == [main_call_turns(budget), SALVAGE_TURNS], offered
+    assert response.parsed is None  # 主调用撞顶，确实没有任何业务输出
+    assert response.repair_status == "returned"
+    assert response.repair_parsed is not None
+    assert ticket_id in investigated_ids_from_parsed(response.repair_parsed)
+    assert response.repair_ids == [ticket_id]

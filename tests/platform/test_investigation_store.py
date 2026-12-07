@@ -560,7 +560,9 @@ def test_missing_tickets_never_trigger_unbounded_followup(tmp_path, monkeypatch,
     req = replace(request(work, 2), max_turns=4, artifact_dir=tmp_path / "out",
                   deadline=time.monotonic() - 1 if limit == "deadline" else None)
     result = run_claude_cartography(req)
-    assert calls == ([None, "offline"] if limit == "one_retry" else [None])
+    # 撞顶（turns）也要给一次有界兜底输出轮（``SALVAGE_TURNS``），与调查重试一样
+    # 只再发一次；成本闸 / 过期 / 无会话则一次都不补发。
+    assert calls == ([None, "offline"] if limit in ("one_retry", "turns") else [None])
     assert result.knowledge.partial
     assert result.knowledge.defectCodeMatches[0].facts[0].claim == "retain the only observation"
     assert result.knowledge.defectCodeMatches[1].investigationStatus == "failed"

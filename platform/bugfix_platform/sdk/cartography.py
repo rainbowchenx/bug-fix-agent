@@ -34,6 +34,13 @@ DEFAULT_CARTOGRAPHY_MAX_TURNS = 24
 # led 实测（40 票 / 16 进 prompt）：2 轮/票 = 38 轮，摸不完 16 张；7 轮/票 = 118 轮。
 DEFAULT_CARTOGRAPHY_BASE_TURNS = 6
 DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET = 7
+# 单票实测：MiniMax 18~19 轮、DeepSeek 22~30 轮才把一张票查完。`6 + 7×1 = 13`
+# 不够，所以给出下限；多票斜率保持不变（led 40 票那条调过）。
+MIN_CARTOGRAPHY_TURNS = 24
+# 撞顶也要能再发一次结构化输出：2 个可用轮 + 1 个 CLI 计在 `--max-turns` 之外的
+# 终止轮（与 ``sdk/turn_budget.py`` 同一口径）。主调用先让出这些轮。
+SALVAGE_RESERVE_TURNS = 3
+SALVAGE_TURNS = 2
 # 候选集完全相同的票达到这个数，说明打分并列、路径 token 没区分度（假 medium）。
 SHARED_SIGNATURE_MIN_TICKETS = 3
 _SALVAGE_PROMPT = (
@@ -75,7 +82,7 @@ def _env_positive_int(name: str, default: int) -> int:
 
 
 def cartography_turns_for_tickets(ticket_count: int) -> int:
-    """``base + per_ticket * n`` — n is the match-pool count that enters the prompt."""
+    """``base + per_ticket * n``，且不低于单票实测所需的下限。"""
     n = max(0, int(ticket_count))
     base = _env_positive_int(
         "BUGFIX_CARTOGRAPHY_BASE_TURNS", DEFAULT_CARTOGRAPHY_BASE_TURNS
@@ -83,7 +90,26 @@ def cartography_turns_for_tickets(ticket_count: int) -> int:
     per = _env_positive_int(
         "BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET", DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET
     )
-    return base + per * n
+    return max(MIN_CARTOGRAPHY_TURNS, base + per * n)
+
+
+def main_call_turns(max_turns: Optional[int]) -> Optional[int]:
+    """主调用实际用多少 ``--max-turns``：先把兜底输出轮让出来。"""
+    if max_turns is None:
+        return None
+    return max(1, max_turns - SALVAGE_RESERVE_TURNS)
+
+
+def salvage_turns_for(max_turns: Optional[int]) -> int:
+    """撞顶后还能给兜底输出多少轮。
+
+    额度只看主调用让出了多少，**不**拿 ``num_turns`` 去减 ``--max-turns``：
+    ``ResultMessage.num_turns`` 数的是 API 往返（含 ``--json-schema`` 校验重试），
+    与 ``--max-turns`` 不是同一把尺子——实测 ``--max-turns 24`` 的单轮返回
+    ``num_turns=30`` 且 ``subtype=success``。早先按两者相减算剩余，撞顶时恒为 0，
+    于是最需要兜底的时候一次结构化输出都发不出去，整轮调查作废。
+    """
+    return SALVAGE_TURNS
 
 
 def resolve_cartography_max_turns(
@@ -359,6 +385,9 @@ def query_cartography(
     )
     if req.map_only:
         max_turns = min(max_turns or 8, 8)
+    # 主调用让出兜底轮；salvage 用剩下的额度显式发起。
+    main_turns = main_call_turns(max_turns)
+    salvage_turns = salvage_turns_for(max_turns)
 
     cg = req.codegraph
     searches = SearchObservations(req.work_dir, cg.mcp_default_root() if cg else None)
@@ -376,7 +405,7 @@ def query_cartography(
             "allowed_tools": [*tools, *project.allowed_tools()],
             "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if project.full_access else list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
-            "max_turns": turns if turns is not None else max_turns,
+            "max_turns": turns if turns is not None else main_turns,
             "model": model,
             "can_use_tool": _can_use_cartography_tool,
             "hooks": hooks,
@@ -574,11 +603,16 @@ def query_cartography(
     returned = Counter(investigated_ids_from_parsed(parsed))
     missing = [defect_id for defect_id in prompt_ids if returned[defect_id] != 1]
     repair_parsed, repair_ref, repair_status = None, "repair-response.json", None
-    remaining_turns = 2 if max_turns is None else max(0, max_turns - turns) if turns is not None else 0
-    salvage_turns = min(2, remaining_turns)
+    # 兜底额度只看主调用让出了多少（见 ``salvage_turns_for``），不再拿
+    # ``num_turns`` 去减 ``--max-turns``。
     needs_repair = bool(missing) or parsed is None
     if needs_repair:
-        repair_status = "no_session" if not session_id else "budget_exhausted"
+        if not session_id:
+            repair_status = "no_session"
+        elif terminal == "max_budget_usd" or cost_budget_stop:
+            repair_status = "budget_exhausted"
+        elif req.deadline is not None and time.monotonic() >= req.deadline:
+            repair_status = "deadline_exceeded"
     can_repair = (needs_repair and session_id and salvage_turns > 0
                   and terminal != "max_budget_usd" and not cost_budget_stop
                   and (req.deadline is None or time.monotonic() < req.deadline))
