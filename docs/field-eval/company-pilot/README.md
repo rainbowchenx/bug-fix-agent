@@ -4,4 +4,6 @@
 
 - [Claude Code 执行手册](runbook.md)
 - [数据准备与验收清单](data-and-acceptance.md)
+- [2026-12-04 hct 运行问题分析](2026-12-04-hct-run-findings.md) — 子模块基线错位、Agent-2 落盘风暴、分析轮次封顶
+- [2026-12-04 transport 运行问题分析](2026-12-04-transport-run-findings.md) — 改码状态词表致 3 票重跑、预算预留算错致 2 票 blocked、305 个 MCP 工具只用到 1 个
 - [仓库验收状态](../../architecture.md#验收状态)

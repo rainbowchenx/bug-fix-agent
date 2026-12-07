@@ -240,3 +240,145 @@ def test_fix_recovers_missing_report_without_tools_or_more_edits(tmp_path, monke
     assert result.ok, result.detail
     assert result.payload["semanticReviewStatus"] == "passed"
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("status", ["pass", "passed_with_notes", "passed-with-notes", "PASS"])
+def test_near_miss_review_status_does_not_rerun_the_whole_repair(tmp_path, monkeypatch, status):
+    """模型把 ``passed`` 写成 ``pass`` / ``passed_with_notes`` 时不能整段重跑改码。
+
+    实测（transport 20261204T094102Z-cca8）：3 张票因为 ``pass`` 被判
+    ``_has_fix_report`` False → ``ValueError`` → ``ok=False`` → ``run_ticket``
+    开全新会话复核一遍，浪费 $6.40 / 12.4 分钟。
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        yield SimpleNamespace(
+            is_error=False, session_id="repair-session", num_turns=3,
+            result=json.dumps({
+                "semanticReviewStatus": status,
+                "semanticReviewExecuted": True,
+                "semanticReview": "edit restores the expected behavior",
+                "commitMessage": "fix: restore behavior (D1)",
+            }),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+    assert result.ok, result.detail
+    assert result.payload["semanticReviewStatus"] == "passed"
+    assert len(calls) == 1, "主轮已给出可识别状态，不应再发补救轮"
+
+
+def test_unknown_review_status_still_reruns_recovery(tmp_path, monkeypatch):
+    """含义不确定的状态（``ok``）不能当 passed 放行 —— 仍走补救轮。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        if len(calls) == 1:
+            body = json.dumps({
+                "semanticReviewStatus": "ok", "semanticReviewExecuted": True,
+                "semanticReview": "looks fine",
+            })
+        else:
+            body = json.dumps({
+                "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                "semanticReview": "edit restores behavior",
+            })
+        yield SimpleNamespace(is_error=False, result=body, session_id="repair-session", num_turns=1)
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+    assert result.ok, result.detail
+    assert len(calls) == 2
+    assert result.payload["semanticReviewStatus"] == "passed"
+
+
+def test_repair_session_pins_the_status_vocabulary_with_json_schema(tmp_path, monkeypatch):
+    """改码主轮与补救轮都带 ``--json-schema``，状态词表在生成阶段就锁死。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        if len(calls) == 1:
+            yield SimpleNamespace(is_error=False, result="The edit is complete.", session_id="s", num_turns=1)
+            return
+        yield SimpleNamespace(
+            is_error=False, session_id="s", num_turns=1,
+            result=json.dumps({
+                "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                "semanticReview": "edit restores behavior",
+            }),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+    assert result.ok, result.detail
+    assert len(calls) == 2
+    for options in calls:
+        schema = options["output_format"]
+        assert schema["type"] == "json_schema"
+        assert schema["schema"]["properties"]["semanticReviewStatus"]["enum"] == [
+            "failed", "not_executed", "passed",
+        ]
+
+
+def test_fix_falls_back_to_text_json_when_cli_rejects_json_schema(tmp_path, monkeypatch):
+    """CLI 不认 ``output_format`` 时退回纯文本 JSON，不能让整段改码白跑。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        if len(calls) == 1:
+            raise ValueError("output_format: json-schema is not supported by this CLI")
+        yield SimpleNamespace(
+            is_error=False, session_id="s", num_turns=1,
+            result=json.dumps({
+                "semanticReviewStatus": "pass", "semanticReviewExecuted": True,
+                "semanticReview": "edit restores behavior",
+            }),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+    assert result.ok, result.detail
+    assert len(calls) == 2
+    assert "output_format" in calls[0] and "output_format" not in calls[1]
+    assert result.payload["semanticReviewStatus"] == "passed"
+
+
+def test_bugfix_fix_schema_env_disables_structured_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("BUGFIX_FIX_SCHEMA", "0")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        yield SimpleNamespace(
+            is_error=False, session_id="s", num_turns=1,
+            result=json.dumps({
+                "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                "semanticReview": "edit restores behavior",
+            }),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+    assert result.ok, result.detail
+    assert "output_format" not in calls[0]

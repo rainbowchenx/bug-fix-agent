@@ -870,7 +870,7 @@ def test_analysis_preserves_usable_evidence_after_failed_validation(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path / "art"),
         max_turns=limit, turn_budget=TicketTurnBudget(configured_limit=limit),
     ))
-    assert calls == ([2, 1] if salvage_returns_invalid_fields else [1])
+    assert calls == ([1, 1] if salvage_returns_invalid_fields else [1])
     assert result.source == "sdk_fallback" and result.payload["outcome"] == "other_blocked"
     assert "state cleared too early" in result.payload["rootCause"]["summary"]
     assert [claim["claimId"] for claim in result.payload["rootCause"]["claims"]] == ["C1"]
@@ -1093,8 +1093,8 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
 
 
 @pytest.mark.parametrize("limit,initial_turns,retry_turns", [
-    (None, 18, 14),
-    (28, 26, 18),
+    (None, 18, 12),
+    (28, 24, 16),
 ])
 def test_analysis_retry_and_salvage_share_the_ticket_budget(
     tmp_path, monkeypatch, limit, initial_turns, retry_turns,
@@ -1103,6 +1103,9 @@ def test_analysis_retry_and_salvage_share_the_ticket_budget(
 
     改码曾被算进这个池子：``agent3_max_turns`` 既被分析吃掉，又要给改码留 6 轮，
     结果多改动一次就撞 ``can_edit``。现在改码不发 ``--max-turns``、也不扣预算。
+
+    首轮预留按「扣完仍够 salvage 发满 2 轮」算，所以 ``retry_turns`` 比旧值少 2；
+    ``budget.used`` 仍是 20 —— salvage 那 2 轮照发。
     """
     from claude_agent_sdk import ResultMessage
     from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
@@ -1203,8 +1206,8 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
 
 @pytest.mark.parametrize("limit,apply_fix,offered", [
     (None, False, 18), (None, True, 18),
-    (48, False, 46), (48, True, 46),
-    (6, False, 4), (6, True, 4),
+    (48, False, 44), (48, True, 44),
+    (6, False, 2), (6, True, 2),
 ])
 def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, apply_fix, offered):
     """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""
@@ -1324,3 +1327,53 @@ def test_analyze_recovers_from_schema_or_optional_startup_failure(tmp_path, monk
     assert result.source == "sdk", result.detail
     assert len(calls) == 2 and budget.used <= 24
     assert result.payload["localization"]["candidates"][0]["path"] == "route.ts"
+
+
+@pytest.mark.parametrize("limit", [24, 40, 48])
+def test_first_pass_always_leaves_room_to_send_salvage(tmp_path, monkeypatch, limit):
+    """首轮最坏扣完（CLI 多算一个终止轮）后，salvage 必须还发得出满 2 轮。
+
+    实测（transport 20261204T094102Z-cca8，``agent3_max_turns=40``）：首轮拿 38、
+    报 39、扣 39、remaining=1 → ``can_start`` False → 两张票的 salvage 一轮都没发，
+    直接判 ``other_blocked``。旧算术只留 ``reserve=2``，扣掉 ``offer()`` 内部的
+    ``-1`` 和终止轮的 ``+1`` 后正好归零 —— 预算给得越多越容易全丢。
+    """
+    from claude_agent_sdk import ResultMessage
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    budget = TicketTurnBudget(configured_limit=limit)
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options["max_turns"])
+        yield ResultMessage(
+            subtype="error_max_turns" if len(calls) == 1 else "success",
+            duration_ms=1, duration_api_ms=1, is_error=len(calls) == 1,
+            num_turns=options["max_turns"] + 1 if len(calls) == 1 else 2,
+            session_id="analysis",
+            structured_output=None if len(calls) == 1 else _sdk_routed(),
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(
+        str(tmp_path), _sdk_ticket(), _sdk_routed(),
+        max_turns=limit, turn_budget=budget,
+    ))
+    # 首轮撞顶 + CLI 多算一个终止轮，正是本轮两张票的实际情况。
+    assert len(calls) == 2, f"salvage was never sent (offered={calls})"
+    assert calls[1] == 2, "salvage must get its full 2 turns"
+    assert result.ok
+
+
+def test_salvage_reserve_is_not_spent_by_the_cli_terminal_turn(tmp_path, monkeypatch):
+    """逐轮核对预留：扣完 ``offered + 1`` 之后余额仍够 ``offer(2)``。"""
+    from bugfix_platform.sdk.analyze import SALVAGE_RESERVE_TURNS
+    from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+
+    for limit in (24, 40, 48):
+        budget = TicketTurnBudget(configured_limit=limit)
+        offered = budget.offer(min(limit, max(1, budget.remaining - SALVAGE_RESERVE_TURNS - 2)))
+        budget.charge(offered, offered + 1)
+        assert budget.can_start, f"limit={limit}: salvage blocked after first pass"
+        assert budget.offer(2) == 2, f"limit={limit}: salvage got fewer than 2 turns"

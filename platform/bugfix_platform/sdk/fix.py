@@ -14,7 +14,7 @@ from bugfix_contracts.analysis_report import SdkUsage
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
-from bugfix_platform.sdk.parse import message_text, parse_json_payload
+from bugfix_platform.sdk.parse import message_text, parse_json_payload, unsupported_schema
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
@@ -108,6 +108,13 @@ def create_fix_runner() -> FixRunner:
     return run_claude_fix
 
 
+def fix_schema_enabled() -> bool:
+    """``BUGFIX_FIX_SCHEMA=0`` 可关掉改码会话的 CLI 结构化输出，回退纯文本解析。"""
+    return (os.environ.get("BUGFIX_FIX_SCHEMA") or "1").strip().lower() not in (
+        "0", "false", "no", "off", "disable", "disabled",
+    )
+
+
 def run_claude_fix(req: FixRequest) -> FixResult:
     """Edit inside the worktree; PatchSet collection judges the actual files."""
     if not has_credentials():
@@ -161,6 +168,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     started = False
     repair_activity = False
     analysis_session = req.analysis_session_id
+    native_schema = fix_schema_enabled()
 
     async def _run(text: str, options: Any, turns: int | None, phase: str) -> None:
         nonlocal session, started, repair_activity
@@ -212,6 +220,9 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             **integrations,
             **trace.sdk_options(ClaudeAgentOptions),
         }
+        # CLI 原生 --json-schema：生成阶段就把状态词表锁死，比事后解析再补救省一轮。
+        if native_schema:
+            options_kwargs["output_format"] = {"type": "json_schema", "schema": _REVIEW_SCHEMA}
         if offered is not None:
             options_kwargs["max_turns"] = offered
         if analysis_session:
@@ -221,10 +232,19 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     detail = None
 
     def run_repair(project: ProjectMcp, phase: str) -> None:
-        nonlocal analysis_session, detail, offered, session, started
+        nonlocal analysis_session, detail, offered, session, started, native_schema
         try:
             anyio.run(_run, prompt, repair_options(project), offered, phase)
         except Exception as err:
+            if not started and native_schema and unsupported_schema(err):
+                # 这个 CLI 不认 --json-schema：退回纯文本 JSON，词表靠
+                # canonical_review_status 兜住，不让整段改码白跑。
+                trace.error(err)
+                native_schema = False
+                detail = f"native JSON schema unavailable; using text JSON: {err}"
+                started = False
+                anyio.run(_run, prompt, repair_options(project), offered, phase)
+                return
             if not analysis_session or repair_activity or not _analysis_session_unavailable(err):
                 raise
             trace.error(err)
@@ -248,7 +268,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             run_repair(ProjectMcp(), "repair without optional integrations")
         if session and not _has_fix_report(texts):
             try:
-                options = ClaudeAgentOptions(**sdk_options_env({
+                recovery_kwargs: dict[str, Any] = {
                     "cwd": req.worktree_path,
                     "resume": session,
                     "model": model,
@@ -258,7 +278,12 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                     "max_turns": REPAIR_REPORT_TURNS,
                     **ProjectMcp().sdk_options(req.worktree_path),
                     **trace.sdk_options(ClaudeAgentOptions),
-                }))
+                }
+                # 补救轮同样要 schema：它存在的唯一理由就是回填这份 JSON，
+                # 纯文本再吐一次 ``pass`` 等于这一轮白花。
+                if native_schema:
+                    recovery_kwargs["output_format"] = {"type": "json_schema", "schema": _REVIEW_SCHEMA}
+                options = ClaudeAgentOptions(**sdk_options_env(recovery_kwargs))
                 anyio.run(
                     _run, "Return the final repair report as plain JSON with semanticReviewStatus, "
                     "semanticReviewExecuted, semanticReview, commitMessage and verificationToolIds. "
@@ -325,6 +350,7 @@ Include the defect ID. Omit it when no files changed.
 verificationToolIds: list of recorded Bash tool IDs for checks of the final
 edited files, including failed and blocked checks. Omit setup and checks of earlier edits.
 semanticReviewStatus: passed | failed | not_executed
+Use exactly one of those three words. Do not write pass, ok, or passed_with_notes.
 semanticReviewExecuted: true only if you judged the actual edited lines
 semanticReview: how THIS diff restores expected behavior, whether success /
 fail / retry paths remain, and which changed lines are the basis.
@@ -335,6 +361,34 @@ Do not emit a generic template. If you cannot judge, status=not_executed.
 
 
 _REVIEW_STATUSES = frozenset({"passed", "failed", "not_executed"})
+# 模型实际吐过的近义值。``pass`` / ``passed_with_notes`` 语义上就是 ``passed``，
+# 判不出来的代价实测是整段改码重跑一遍（3 票、$6.40、12.4 分钟），比放行同义词贵得多。
+# 只收编形态变体：``ok`` 这类判断词含义不确定，仍然按未知处理。
+_REVIEW_STATUS_ALIASES = {
+    "pass": "passed",
+    "passed_with_notes": "passed",
+    "passedwithnotes": "passed",
+    "fail": "failed",
+}
+_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "commitMessage": {"type": "string"},
+        "verificationToolIds": {"type": "array", "items": {"type": "string"}},
+        "semanticReviewStatus": {"type": "string", "enum": sorted(_REVIEW_STATUSES)},
+        "semanticReviewExecuted": {"type": "boolean"},
+        "semanticReview": {"type": ["string", "object", "array"]},
+    },
+    "required": ["semanticReviewStatus", "semanticReviewExecuted", "semanticReview"],
+    "additionalProperties": True,
+}
+
+
+def canonical_review_status(raw: Any) -> str:
+    """把模型给的状态收敛到契约三值；认不出来返回空串。"""
+    status = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    status = _REVIEW_STATUS_ALIASES.get(status, status)
+    return status if status in _REVIEW_STATUSES else ""
 
 
 def _annotate_review(review: str, reason: str) -> str:
@@ -345,7 +399,7 @@ def _annotate_review(review: str, reason: str) -> str:
 
 def _has_fix_report(texts: list[str]) -> bool:
     return any(
-        str(parsed.get("semanticReviewStatus") or parsed.get("reviewStatus")).lower() in _REVIEW_STATUSES
+        canonical_review_status(parsed.get("semanticReviewStatus") or parsed.get("reviewStatus"))
         for text in texts if (parsed := parse_json_payload(text)) is not None
     )
 
@@ -366,7 +420,8 @@ def _parse_semantic_review(texts: list[str]) -> dict[str, Any]:
         raw_status = parsed.get("semanticReviewStatus")
         if raw_status is None:
             raw_status = parsed.get("reviewStatus")
-        status = str(raw_status or "").strip().lower()
+        raw_text = str(raw_status or "").strip().lower()
+        status = canonical_review_status(raw_status)
         if executed is False:
             return {
                 **message_fields,
@@ -389,7 +444,7 @@ def _parse_semantic_review(texts: list[str]) -> dict[str, Any]:
             **message_fields,
             "status": "not_executed",
             "text": _annotate_review(
-                review, f"semantic review not executed (unknown semanticReviewStatus={status})"
+                review, f"semantic review not executed (unknown semanticReviewStatus={raw_text})"
             ),
         }
     return {"status": "not_executed", "text": "semantic review not executed"}

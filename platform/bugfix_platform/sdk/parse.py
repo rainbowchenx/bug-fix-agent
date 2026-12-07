@@ -33,6 +33,18 @@ def budget_exhausted(message: Any) -> bool:
     return subtype in _BUDGET_SUBTYPES or terminal in {"max_turns", "max_budget_usd"}
 
 
+def unsupported_schema(error: Exception) -> bool:
+    """CLI 不认 ``output_format`` / ``--json-schema`` 时的报错特征。
+
+    Agent-3 分析与改码两条路径都要判断，判据必须一致 —— 否则同一次升级会让
+    一条路径回退、另一条直接失败。
+    """
+    message = str(error).lower()
+    return any(label in message for label in ("output_format", "json-schema", "json schema")) and any(
+        word in message for word in ("unsupported", "not supported", "unknown", "unexpected keyword", "invalid")
+    )
+
+
 def parse_json_payload(raw: Any) -> Optional[dict[str, Any]]:
     """Extract a JSON object from SDK structured_output, raw dict, or fenced text."""
     if isinstance(raw, dict):

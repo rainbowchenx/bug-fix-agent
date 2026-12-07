@@ -18,7 +18,9 @@ from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
 )
 from bugfix_platform.sdk.analyze_tools import AnalysisTools
-from bugfix_platform.sdk.parse import budget_exhausted, message_text, parse_json_payload
+from bugfix_platform.sdk.parse import (
+    budget_exhausted, message_text, parse_json_payload, unsupported_schema,
+)
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
@@ -39,6 +41,8 @@ _SALVAGE_PROMPT = (
     "Return plain JSON when no structured output tool is available. Do not edit files."
 )
 DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
+# salvage / format-repair 一轮要 2 轮，首轮按 ``offered + 1`` 扣完必须还留得出这么多。
+SALVAGE_RESERVE_TURNS = 2
 
 
 @dataclass
@@ -211,10 +215,7 @@ def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _unsupported_schema(error: Exception) -> bool:
-    message = str(error).lower()
-    return any(label in message for label in ("output_format", "json-schema", "json schema")) and any(
-        word in message for word in ("unsupported", "not supported", "unknown", "unexpected keyword", "invalid")
-    )
+    return unsupported_schema(error)
 
 
 def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
@@ -296,9 +297,18 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         output_only: bool = False,
     ) -> tuple[Any, str | None, int]:
         requested = turns if turns is not None else max_turns
-        # Leave room for output recovery. Repair runs outside this budget with no turn cap.
-        reserve = 2 if turns is None else 0
-        offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
+        if turns is None:
+            # 首轮最坏按 ``offered + 1`` 扣（CLI 多算一个终止轮），扣完必须还剩
+            # ``SALVAGE_RESERVE_TURNS + 1`` 轮 —— 而 ``offer()`` 自己还要再留 1 轮给
+            # 补救轮自己的终止轮，所以这里要减 ``SALVAGE_RESERVE_TURNS + 2``。
+            # 少算这两轮的后果实测过：``agent3_max_turns=40`` 时首轮拿 38、扣 39、
+            # remaining=1，两张票的 salvage 一轮都发不出去，直接判 ``other_blocked``
+            # —— 预算给得越多越容易全丢。
+            offered = budget.offer(
+                min(requested, max(1, budget.remaining - SALVAGE_RESERVE_TURNS - 2))
+            )
+        else:
+            offered = budget.offer(min(requested, max(1, budget.remaining)))
         shell = req.repair_skill is not None and not req.apply_fix and not output_only
         integrations, extra_tools = skill_options(
             project, req.work_dir, req.repair_skill, shell=shell,
