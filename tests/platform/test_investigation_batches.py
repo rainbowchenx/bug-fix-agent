@@ -99,7 +99,8 @@ def test_formal_cartographer_entry_dispatches_all_ticket_groups(tmp_path,monkeyp
     from bugfix_platform.agents.cartographer import run_cartographer
     from bugfix_platform.sdk.codegraph import CodeGraphStatus
     ensure_git_repo(tmp_path)
-    monkeypatch.setattr('bugfix_platform.agents.cartographer.run.ensure_codegraph',lambda *a,**kw:CodeGraphStatus(ready=False))
+    # 建图属于共享基线（cartographer.shared），逐票调查不再各自调用。
+    monkeypatch.setattr('bugfix_platform.agents.cartographer.shared.ensure_codegraph',lambda *a,**kw:CodeGraphStatus(ready=False))
     calls=[]
     def runner(req):
         calls.extend(t.defectId for t in req.defect_batch.tickets)

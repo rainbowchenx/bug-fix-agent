@@ -1,43 +1,35 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
+import time
 from pathlib import Path
 from typing import Optional, Sequence
 
-from bugfix_platform.agents.cartographer.architecture import (
-    attach_spec_pointers,
-    map_architecture,
-)
-from bugfix_platform.agents.cartographer.detect import (
-    detect_cartography_profile,
-    discover_repo_roots,
-    normalize_cartography_profile,
-    read_conventions,
-)
-from bugfix_platform.agents.cartographer.match import (
-    _walk_files,
-    filter_existing_candidates,
-    match_tickets,
-    ticket_variant,
-)
-from bugfix_contracts import (
-    CODE_KNOWLEDGE_SCHEMA_VERSION,
-    CodeKnowledge,
-    DefectBatch,
-    is_match_pool,
-    validate_code_knowledge,
-)
-from bugfix_contracts.code_knowledge import Architecture, CartographyProfile, SpecAtlas, SpecEntry
+from bugfix_contracts import CodeKnowledge, DefectBatch, validate_code_knowledge
 from bugfix_platform.agents.cartographer.handoff import create_cartography_runner
+from bugfix_platform.agents.cartographer.shared import (
+    SharedBaseline,
+    baseline_knowledge,
+    bind_injected_skills,
+    build_shared_baseline,
+    match_selected,
+    select_tickets,
+)
 from bugfix_platform.sdk.project_mcp import load_project_mcp
 from bugfix_platform.sdk.cartography import (
     CartographyRequest,
     CartographyRunner,
     cartography_mode_from_env,
 )
-from bugfix_platform.sdk.codegraph import ensure_codegraph
-from bugfix_platform.sdk.skill_inject import InjectedSkill, discover_cartography_skills
+
+__all__ = [
+    "SharedBaseline",
+    "baseline_knowledge",
+    "build_shared_baseline",
+    "match_selected",
+    "run_cartographer",
+    "select_tickets",
+]
 
 
 def run_cartographer(
@@ -57,9 +49,12 @@ def run_cartographer(
 
     管线（禁止跨 Agent import）::
 
-        发现仓根 → 采用调用方 cartographyProfile → 按类型读清单建图
-            → 吃图的路径匹配 →（可选）Claude SDK 加厚
+        共享基线（发现仓根 → 采用调用方 cartographyProfile → 按类型读清单建图）
+            → 选票 → 只对选中的票做路径匹配 →（可选）Claude SDK 加厚
             → validate_code_knowledge
+
+    前两步在 :func:`build_shared_baseline` / :func:`select_tickets` 里，可按
+    批次做一次；本函数把它们和调查组合起来，行为与拆分前一致。
 
     软匹配只是起点提示；Agent-3 可改写定位结论。仓型**不探测**：由
     ``cartography_profile`` 输入；缺省为 ``unknown``。
@@ -81,102 +76,21 @@ def run_cartographer(
     Returns:
         通过 ``validate_code_knowledge`` 的 ``CodeKnowledge``。
     """
-    work_dir = str(work_dir)
-    profile: CartographyProfile = normalize_cartography_profile(cartography_profile)
-    # 1) 扫描目标 workDir 结构（支持多根 monorepo）。
-    repo_roots = discover_repo_roots(work_dir)
-    # 文件表只建一次：detect（判 TS）与 match（打分）共用，慢盘上少走一趟盘。
-    files_by_root = {
-        rr.path: _walk_files(Path(work_dir) / rr.path) for rr in repo_roots
-    }
-    _ignored, hints, tech = detect_cartography_profile(
-        work_dir, repo_roots, files_by_root
+    shared = build_shared_baseline(
+        work_dir=work_dir,
+        defect_batch=defect_batch,
+        cartography_profile=cartography_profile,
+        extra_skill_dirs=extra_skill_dirs,
     )
-    if profile != "unknown":
-        hints = [f"caller:{profile}", *hints]
-        tech = dict(tech)
-        tech["notes"] = f"profile={profile} (caller-supplied)"
-    conventions = read_conventions(work_dir, repo_roots)
-    injected = discover_cartography_skills(work_dir, repo_roots, extra_skill_dirs)
-    bound_skills, atlas_entries = _bind_injected_skills(
-        work_dir, conventions, injected
-    )
-    mapped = map_architecture(work_dir, repo_roots, profile)
-    attach_spec_pointers(mapped.modules, conventions.get("entries") or [])
-    architecture = Architecture(
-        summary=mapped.summary,
-        entryPoints=mapped.entry_points,
-        modules=mapped.modules,
-    )
+    if shared.cg_status.detail:
+        print(f"[agent2] codegraph={shared.cg_status.detail[:240]}", file=sys.stderr)
 
-    # 2) CodeGraph：有本地索引就用；没有就 init；供 capabilities + SDK MCP。
-    cg_status = ensure_codegraph(work_dir, repo_roots)
-    if cg_status.detail:
-        print(f"[agent2] codegraph={cg_status.detail[:240]}", file=sys.stderr)
+    # 选票前移：只对要调查的票做软定位，其余票保留合法交接记录。
+    selected = select_tickets(defect_batch, ticket_ids)
+    defect_code_matches = match_selected(shared, selected)
+    baseline = baseline_knowledge(shared, matches=defect_code_matches)
 
-    # 3) 对匹配池票做软定位（strict / locatable_only / needs_info）。
-    match_list = [t for t in defect_batch.tickets if is_match_pool(t.pool)]
-    code_graph = bool(conventions["codeGraph"]) or cg_status.ready
-    defect_code_matches = filter_existing_candidates(
-        work_dir,
-        match_tickets(
-            work_dir,
-            repo_roots,
-            match_list,
-            code_graph=code_graph,
-            profile=profile,
-            architecture=architecture,
-            bindings=mapped.bindings,
-        ),
-        code_graph=code_graph,
-        profile=profile,
-        architecture=architecture,
-        variant_by_id={t.defectId: ticket_variant(t) for t in match_list},
-    )
-
-    partial = profile == "unknown" or all(len(m.candidates) == 0 for m in defect_code_matches)
-
-    atlas = SpecAtlas(
-        frameworkId=conventions["frameworkId"],
-        entries=atlas_entries,
-        bindings=mapped.bindings,
-    )
-    arch_summary = (
-        mapped.summary
-        if profile == "unknown"
-        else f"{mapped.summary} across {len(repo_roots)} repo root(s)"
-    )
-    baseline = validate_code_knowledge(
-        {
-            "schemaVersion": CODE_KNOWLEDGE_SCHEMA_VERSION,
-            "productLine": defect_batch.productLine,
-            "workDir": work_dir,
-            "partial": partial,
-            "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "repoRoots": [r.model_dump() for r in repo_roots],
-            "cartographyProfile": profile,
-            "secondaryHints": hints,
-            "techStack": tech,
-            "architecture": {
-                "summary": arch_summary,
-                "entryPoints": architecture.entryPoints,
-                "modules": [m.model_dump() for m in architecture.modules],
-            },
-            "conventions": {
-                "fromClaudeMd": conventions["fromClaudeMd"][:30],
-                "fromRules": conventions["fromRules"],
-            },
-            "boundSkills": bound_skills,
-            "specAtlas": atlas.model_dump(),
-            "capabilities": {
-                "codeGraph": code_graph,
-                "runtimeVerify": False,
-            },
-            "defectCodeMatches": [m.model_dump() for m in defect_code_matches],
-        }
-    )
-
-    # 4) 可选 LLM 加厚（无 key / SDK 失败时回退 heuristic）；SDK 挂 CodeGraph MCP。
+    # 可选 LLM 加厚（无 key / SDK 失败时回退 heuristic）；SDK 挂 CodeGraph MCP。
     runner = cartography_fn or create_cartography_runner(
         cartography_mode_from_env(cartography_mode)
     )
@@ -188,19 +102,23 @@ def run_cartographer(
         except OSError as err:
             raise RuntimeError(f"Agent-2 artifact directory is not writable: {persist_root}: {err}") from err
     request = CartographyRequest(
-            work_dir=work_dir,
-            defect_batch=defect_batch,
-            baseline=baseline,
-            injected_skills=tuple(injected),
-            codegraph=cg_status,
-            artifact_dir=persist_root,
-        project_mcp=load_project_mcp(work_dir, repo_roots, full_access=project_integrations),
-        )
+        work_dir=work_dir,
+        defect_batch=defect_batch,
+        baseline=baseline,
+        injected_skills=shared.injected,
+        codegraph=shared.cg_status,
+        artifact_dir=persist_root,
+        project_mcp=load_project_mcp(
+            work_dir, shared.repo_roots, full_access=project_integrations
+        ),
+    )
     import os
+    sdk_seconds: float | None = None
     if cartography_fn is None and cartography_mode_from_env(cartography_mode) == "sdk":
         from bugfix_platform.agents.cartographer.investigation import investigate_groups
         grouping = os.environ.get("BUGFIX_INVESTIGATION_GROUPING", "cluster")
         concurrency = int(os.environ.get("BUGFIX_INVESTIGATION_CONCURRENCY", "2" if grouping == "cluster" else "1"))
+        sdk_started = time.monotonic()
         result = investigate_groups(
             request,
             runner,
@@ -213,15 +131,33 @@ def run_cartographer(
             grouping=grouping,
             concurrency=concurrency,
         )
+        sdk_seconds = time.monotonic() - sdk_started
     else:
+        sdk_seconds = None
         result = runner(request)
+    timings = dict(shared.timings)
+    if sdk_seconds is not None:
+        timings["sdk"] = round(sdk_seconds, 3)
+    knowledge_progress = {
+        **dict(result.knowledge.investigationProgress),
+        "sharedBaseline": {
+            "fingerprint": shared.fingerprint,
+            "repoRoots": len(shared.repo_roots),
+            "timings": dict(shared.timings),
+        },
+        "timings": timings,
+    }
     # 有没真的调用 LLM，必须能从产物读出来：否则 heuristic 与
     # sdk_fallback（缺 key / 缺 SDK / 输出不可解析）在 JSON 上完全同形。
     print(_enrich_line(result.source, result.detail), file=sys.stderr)
     from bugfix_platform.sdk.runtime_profile import runtime_profile, skill_discovery
     knowledge = result.knowledge.model_copy(update={
+        "investigationProgress": knowledge_progress,
         "runtimeProfile": runtime_profile().model_dump(),
-        "skillDiscovery": skill_discovery(work_dir, result.knowledge.repoRoots, injected, result.skill_reads, profile="cartography"),
+        "skillDiscovery": skill_discovery(
+            work_dir, result.knowledge.repoRoots, shared.injected,
+            result.skill_reads, profile="cartography",
+        ),
     })
     return _with_enrich_hint(knowledge, result.source, result.detail)
 
@@ -251,31 +187,3 @@ def _with_enrich_hint(
     hints.append(note)
     data["secondaryHints"] = hints
     return validate_code_knowledge(data)
-
-
-def _bind_injected_skills(
-    work_dir: str,
-    conventions: dict,
-    injected: Sequence[InjectedSkill],
-) -> tuple[list[str], list[SpecEntry]]:
-    """把 cartography skill 写入 ``boundSkills`` / ``specAtlas``。
-
-    包内置 skill 只记名字；仓内 / ``.bugfix`` / 显式目录记路径，供 Agent-3 看见。
-    """
-    bound = list(dict.fromkeys(s.name for s in injected))[:40]
-    entries = list(conventions.get("entries") or [])
-    seen = {e.path for e in entries}
-    root = Path(work_dir)
-    for skill in injected:
-        if skill.source == "package":
-            continue
-        try:
-            rel = str(skill.skill_md.relative_to(root)).replace("\\", "/")
-        except ValueError:
-            rel = str(skill.skill_md)
-        if rel in seen:
-            continue
-        seen.add(rel)
-        source = "claude_dir" if skill.source == "claude_dir" else "explicit"
-        entries.append(SpecEntry(path=rel, kind="skill", source=source))
-    return bound, entries

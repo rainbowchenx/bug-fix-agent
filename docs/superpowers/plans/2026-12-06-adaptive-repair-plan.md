@@ -237,9 +237,15 @@ can_repair      = ... and salvage_turns > 0
 
 #### 11 · 分离仓库摘要与逐票模型调查
 
-- [ ] 依赖 05。拆解 `P/agents/cartographer/{run,architecture,investigation,handoff}.py` 的公开调用边界。抽出批内共享的仓库发现、架构、约定、能力和基线，再用选中 ID 请求调查。旧入口组合两步，保持原行为。
-- [ ] 复用现有工作区指纹和组进度。将选票前移至逐票匹配前。沿用文件表、map_architecture、bindings 和 match_tickets。分别计时遍历、匹配、建图、SDK。只在基线有效时共享摘要。新模式尚未调查的票仍有合法交接记录，明确调查状态。
-- [ ] **验收**　同一未变基线的十票只构建一次共享摘要，单独生成摘要时 SDK 调用为零。选三票只调查三票。故意变更子模块版本后旧证据不再直接采用。回归 `test_cartography_architecture.py`、`test_investigation_store.py`。
+- [x] 依赖 05。拆解 `P/agents/cartographer/{run,architecture,investigation,handoff}.py` 的公开调用边界。抽出批内共享的仓库发现、架构、约定、能力和基线，再用选中 ID 请求调查。旧入口组合两步，保持原行为。
+- [x] 复用现有工作区指纹和组进度。将选票前移至逐票匹配前。沿用文件表、map_architecture、bindings 和 match_tickets。分别计时遍历、匹配、建图、SDK。只在基线有效时共享摘要。新模式尚未调查的票仍有合法交接记录，明确调查状态。
+- [x] **验收**　同一未变基线的十票只构建一次共享摘要，单独生成摘要时 SDK 调用为零。选三票只调查三票。故意变更子模块版本后旧证据不再直接采用。回归 `test_cartography_architecture.py`、`test_investigation_store.py`。
+  - 新增 `P/agents/cartographer/shared.py`：`SharedBaseline` 冻结基线 + `build_shared_baseline()`（零 SDK）/ `select_tickets()` / `match_selected()` / `baseline_knowledge()`。`run_cartographer` 只做组合，公开签名与旧行为不变；skill 绑定也从 `run.py` 移到 `shared.py`，消除重复实现。
+  - 选票前移：旧实现先对**整个匹配池**跑 `match_tickets`，选中票是后置过滤；现在 `select_tickets()` 先算选中集，只匹配这些票。未选票在 `investigate_groups` 里落 `DefectCodeMatch(investigationStatus="not_investigated")`，交接记录合法且状态明确。
+  - 分段计时写进 `investigationProgress.timings`（`discover/walk/conventions/skills/architecture/codegraph/fingerprint/match/sdk`），基线指纹写进 `investigationProgress.sharedBaseline.fingerprint`。
+  - 实测（heuristic，零模型成本，缺陷时代代码）：hct 10 票 25.06s（walk 2.3 / 建图 4.96 / 匹配 10.42）；transport 10 票 5.46s（匹配 1.94 / 建图 1.92）；led 40 票 5.65s（匹配 1.55 / 建图 3.08）。对照 DeepSeek SDK 段 433~542s ——**建图和匹配合计不到 SDK 的 3%**，Agent-2 的时间几乎全在模型调查。
+  - 基线有效性：`_identity()` 早已含 `workspace_digest` 与 `navigation`，指纹变化即换缓存 key；新增测试证明改文件后组进度不再复用、必须重查。
+  - 回归：`tests/platform/test_shared_baseline.py` 7 例（零 SDK 建模、十票只建一次、三票只查三票、指纹变化失效、计时字段、空票集合约）。全量 969 通过、4 跳过。
 
 #### 07 · 建立三种 profile 的边界识别
 
