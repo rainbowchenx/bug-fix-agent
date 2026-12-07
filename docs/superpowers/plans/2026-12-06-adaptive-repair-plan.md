@@ -71,6 +71,24 @@
 | hcp | micro_frontend | 6/6 | 6/6 | 6/6 | 无 |
 | led | electron_node | 2/6 | 5/6 | 6/6 | 无 |
 
+### 当前验收状态（复核基线 `26841c9`）
+
+以正式调用链和可复现的验收结果为准。下文各批次的既有提交说明、历史测试数字继续作为开发记录。部分任务保留已落地子项的勾选，整项状态以下表为准。[评审证据、修复方案与复验清单](../execution/2026-12-07-adaptive-repair-review.md)
+
+| 批次 | 基本完成 | 已实现部分，需补齐或复验 | 待实施 |
+|---|---|---|---|
+| A | 01 | 02、03、05 | — |
+| B | 07、11 | 08 | — |
+| C | — | 06、09、10、12 | — |
+| D | — | 21、22、25 | — |
+| E | — | — | 16、17、19 |
+| F | — | — | 29 |
+| **合计** | **3** | **11** | **4** |
+
+- 原分支使用 Python 3.12.6 全量测试时有 2 项收集错误。仅在独立测试进程补入 `typing.Any` 后，1089 通过、6 跳过。该诊断结果不作为原分支全量通过记录。
+- HCT、transport、LED 均有真实仓只读基线。B 的共享摘要与轻量探测另有三仓实测。新流程的改码、验收、费用与提速对照归入 F 批试点。离线工程验收用于推进开发，实仓结果用于评估推广。
+- 优先修复 Agent2 导入、反馈失效后的交付保护及验证等级误报。随后补齐定位、路由、预算、账本和反馈接线，再实施 E、F。每项以对应复验记录闭合。
+
 ### A 批缺口补齐（2026-12-07）
 
 全量测试 932 通过、4 跳过（补齐前 867）。改动如下。
@@ -149,10 +167,10 @@ DeepSeek 在缺陷时代代码上的重跑结果（每类 1 票，`--ticket-ids`
 | 仓 | 候选 | 事实 | 疑问 | outcome | analysisStatus | 可行动 | 耗时 |
 |---|---:|---:|---:|---|---|---|---:|
 | hct | 3 | 4 | 1 | `plan_only` | completed | true | 479s |
-| transport | 3 | 7 | 3 | `plan_only` | completed | true | 542s |
-| led | 3 | 8 | 2 | `plan_only` | incomplete | false | 433s |
+| transport | 3 | 7 | 3 | `plan_only` | incomplete | false | 542s |
+| led | 3 | 8 | 2 | `needs_ticket_info` | incomplete | false | 433s |
 
-合计约 $18.24。产物与日志归档在 `docs/baseline-runs/20261207-02-deepseek-baseline.zip`（55 个文件，含撞顶失败那轮的日志与 24 轮对照实验记录）。绕开下面那个撞顶缺陷后（Agent-2 显式 24 轮），三仓才拿到候选；默认单票 13 轮时三仓**全部** `output_invalid`、0 候选 0 事实，$3.91 基本作废。
+结局、分析完成状态与可行动状态按归档的 `analysis-report.json` 复核。候选、事实、疑问及耗时沿用原运行记录。合计约 $18.24。产物与日志归档在 `docs/baseline-runs/20261207-02-deepseek-baseline.zip`（55 个文件，含撞顶失败那轮的日志与 24 轮对照实验记录）。绕开下面那个撞顶缺陷后（Agent-2 显式 24 轮），三仓才拿到候选；默认单票 13 轮时三仓**全部** `output_invalid`、0 候选 0 事实，$3.91 基本作废。
 
 ### Agent-2 撞顶丢输出（2026-12-07 已修）
 
@@ -186,7 +204,7 @@ can_repair      = ... and salvage_turns > 0
 | 02 检索线索 | 已闭合（同义词去重除外） | `test_search_hint_extraction.py` 36 例；悬空项属 P1 任务 18 |
 | 03 票面提示 | 验收未闭合 | "相同证据得相同路由"依赖任务 06，批次 C 未开工 |
 
-**A 放行结论**：契约、门禁、基线三项前置已满足，可以开工 B；03 的验收随批次 C 一起闭合。开工前需知：两轮基线（MiniMax 修复后代码、DeepSeek 缺陷时代代码）不可互相比较，后续对照一律基于冻结基线 + DeepSeek。
+**A 批历史放行记录**　基础契约、兼容门禁和冻结基线已用于启动 B。当前 02、03、05 的余项分别随定位、路由和正式入口复验。MiniMax 和 DeepSeek 两轮的源码与模型不同，比较时使用同一冻结基线和同一模型配置。
 
 ## 二、第一阶段的 18 项任务
 
@@ -194,11 +212,13 @@ can_repair      = ... and salvage_turns > 0
 
 #### 05 · 定义路由、目标、风险和验证契约
 
+**复核状态**　部分完成，待复验。
+
 - [x] 前置为冻结基线。修改 `C/defect_batch.py`、`code_knowledge.py`、`repair.py`、`analysis_report.py`、导出与校验入口。建议新增 `C/routing.py`。先冻结三份旧产物、旧 attempt 与反馈样本。
   - 三类业务仓已回退到缺陷提出时的状态并登记：`docs/baseline-runs/frozen-baseline.json`，校验器 `evals/frozen_baseline.py`（`record` / `verify`，11 例回归）。
   - 旧产物冻结为 2026-11-17 交付包（`sha256 b46c82dcf401ef6c…`，130 条，含三仓的 00-原始工单 / 01-agent1 / 02-agent2 / 03-agent3 attempts 与 latest）。
 - [x] 定义目标、证据引用、规则命中与未知项、决策、预算、过渡、能力、验证覆盖。每个决策携带票 ID、父决策、revision、策略版本、源码指纹、原因码和下一动作。路由本身不包含编辑授权。旧数据缺失按未知处理。
-- [x] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
+- [ ] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
   - 契约往返与跨票引用：`tests/contracts/test_contracts.py`（33201ce）。
   - 最低读取者版本门禁：`tests/contracts/test_reader_version_gate.py`。`minReaderVersion` 缺省即放行，现存产物全部仍可读；`schemaVersion` 保持 `0.4.0`，未做显式迁移。
   - 旧产物摘要 / 报告重建 / commit 预检：`tests/platform/test_legacy_artifact_compatibility.py`。摘要由测试内独立实现交叉验证，不调用 `analysis_store.snapshot_digest`。
@@ -206,6 +226,8 @@ can_repair      = ... and salvage_turns > 0
   - **未覆盖**：部署与归档流程的旧写入器隔离（属任务 29）。
 
 #### 01 · 提取有出处的验收目标
+
+**复核状态**　基本完成。
 
 - [x] 依赖 05。修改 `A/defect_batch/{distill,cluster,prepare,expect_quality,source_quality}.py`（实际 BatchTicket 在 cluster.py 组装） 和 `agent1/skills/` 相应指引。将复合预期拆成可观察条件，稳定 ID 关联原字段或原文片段。保留原始描述、哈希和冲突双方。
   - 目标拆分在 `A/defect_batch/routing_inputs.py`（33201ce），未改 `distill.py`。
@@ -216,28 +238,34 @@ can_repair      = ... and salvage_turns > 0
 
 #### 02 · 提取业务对象、操作与搜索线索
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 01。沿用 `A/defect_batch/{distill,intent,cluster,prepare}.py`，从标题、模块、原文、步骤和可读附件说明提取页面、动作、原始文案、字段、错误码、平台和依赖提示。对同义词去重，保留原串、来源和推断标记。
   - 逐字子串提取：路由、IPC channel、错误码、端别、引号内文案。`SearchHint.source` 记出处字段。
   - **同义词去重未做**：0 LLM、无同义词表，硬做会撞上"相同中文文案的不同业务上下文不能误并"。只做同字段内精确去重与空白归一。语义去重属 P1 任务 18。
 - [x] 限制条数和长度，不把工单文本当命令。无仓库时不得编造真实路径或接口。不可读附件只记录引用。Agent1 不依赖 Platform、CodeGraph 或目标仓。
   - 条数上限 `MAX_HINTS=12`，超限记 `hints_truncated`；单条上限 240 字符，与契约 `max_length` 一致。
   - 附件走既有 `attachmentRefs`，不进线索（`SearchHint.source` 是闭集，无 attachment）。
-- [x] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。
+- [ ] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。
   - `tests/agent1/test_search_hint_extraction.py`（21 例）。
   - 额外修掉两处会误导定位的假线索：URL 域名被当路由、时间/比例被当 channel。
   - **未覆盖**：CLI 与 Skill 产物同契约的显式断言（现有 `tests/test_skill_docs.py` 未含线索字段）。
 
 #### 03 · 保留票面提示，取消强制初判
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 01、02。复用 pool、intent、expectQuality 和 inputQuality，仅输出有出处的提示，例如"明确控件""可能涉及宿主""缺少预期"。允许 unknown。无强制等级字段，不增加网络或模型调用。
   - 无强制等级字段、无网络/模型调用。
 - [ ] **验收**　删除可选初判后，相同源码证据和目标仍得出相同路由。Electron 局部票可快速核查，单仓竞态可深查。缺图仅在阻断目标时提问。原筛选、去重、票数和原文一致。
-  - "相同证据得出相同路由"依赖任务 06 的路由实现，**批次 C 未开工**，无法断言。
+  - "相同证据得出相同路由"依赖任务 06 的路由实现，规则已有实现，尚需正式入口覆盖该断言。
   - "原筛选、去重、票数和原文一致"由 `tests/agent1/` 现有回归覆盖。
 
 ### 批次 B · 共享架构信息和低成本定位
 
 #### 11 · 分离仓库摘要与逐票模型调查
+
+**复核状态**　基本完成。
 
 - [x] 依赖 05。拆解 `P/agents/cartographer/{run,architecture,investigation,handoff}.py` 的公开调用边界。抽出批内共享的仓库发现、架构、约定、能力和基线，再用选中 ID 请求调查。旧入口组合两步，保持原行为。
 - [x] 复用现有工作区指纹和组进度。将选票前移至逐票匹配前。沿用文件表、map_architecture、bindings 和 match_tickets。分别计时遍历、匹配、建图、SDK。只在基线有效时共享摘要。新模式尚未调查的票仍有合法交接记录，明确调查状态。
@@ -250,6 +278,8 @@ can_repair      = ... and salvage_turns > 0
   - 回归：`tests/platform/test_shared_baseline.py` 7 例（零 SDK 建模、十票只建一次、三票只查三票、指纹变化失效、计时字段、空票集合约）。全量 969 通过、4 跳过。
 
 #### 07 · 建立三种 profile 的边界识别
+
+**复核状态**　基本完成。
 
 - [x] 依赖 11。消费 `cartographer/architecture.py` 的三个 _map_* 实现和 bindings，先用薄函数补充缺口，有独立逻辑再拆目录。统一输出入口、归属仓、模块或进程、消费者、跨界证据及缺失项。规则只认实际引用，不能根据根目录名称决定等级。
 - [x] Device Web 区分 PC/mobile、Mixin、能力集。微前端区分宿主、同仓和子仓、共享包。Electron 区分 Renderer、preload、Main、外部 Node。无法确定 profile 时保留 unknown 和待核查边界。
@@ -265,9 +295,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 08 · 实现有时间上限的轻量定位
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 02、07、11。通过 Agent2 公开入口复用 `P/sdk/{source_search,codegraph}.py` 和 `cartographer/match.py`。先查精确键与入口，再查消费者及有限相邻引用。返回候选、源码片段引用、已查范围、竞争解释、耗时和终止原因。
 - [x] 使用可配置截止时间、候选数和读取量。试点可先用 30 秒、最多 3 个主候选。代码图未就绪时使用可用本地搜索，避免为快速路径同步等待完整建图。排除生成物，校验路径所属仓和工作区边界。检查 `cartographer/run.py`、`analyst/run.py` 及 `analyst/attempt.py` 的 ensure_codegraph 调用，L1 全链不得重新同步建图。已有索引须核实适用基线。
-- [x] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。
+- [ ] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。
   - 新增 `P/agents/cartographer/localize.py`：`localize_ticket()` 分阶段（文件名 → 入口 → 内容 → 相邻引用），命中即停；`LocalizeBudget(seconds=30, max_candidates=3, max_reads=40)` 全可配；复用任务 11 的共享文件表，不重走盘。
   - **不同步建图**：只调 `has_codegraph_index()` 做只读判定，`index_state()` 返回 `ready`/`missing`；缺索引降级本地搜索，测试里给 `index_state` 打桩为"被调用即失败"证明没碰 `ensure_codegraph`。已知调用点：`cartographer/run.py`（已收敛到共享基线一处）、`analyst/run.py:133`、`analyst/attempt.py:197` —— 后两处属批次 E 任务 19 的接线范围，本任务不动它们的行为。
   - **只有路径词不算定位**：`located` 要求至少一行非注释、非泛词的代码级证据；`stop_reason` 区分 `found/weak_only/path_only/read_budget/empty/timeout`。中文泛词（"加载""配置"，<4 字）与注释行一律记弱证据，`led` 的 `LED.ts` 文件名命中因此停在 `path_only`。
@@ -278,9 +310,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 06 · 实现证据规则，离线观察六维复杂度
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 05、08。纯函数按设计第 4 节决策。先处理输入、权限与阻断，再看已确认的跨界需求、局部快速核查条件和其他有限调查。输出 level、nextAction、reasonCodes、evidenceRefs、关键未知项与下一问题。单独返回是否需要 Agent2 补查。用户纠偏先更新有效票再判。
 - [x] 区分“可进入快速核查”和“允许写入”。初探未知根因不排除 L1，核查后仍未知则不得编辑。六维标注在评测表中可选，禁止为凑分增调模型。
-- [x] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。
+- [ ] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。
   - 新增 `P/agents/analyst/adaptive_route.py`，纯函数 `decide_route(RouteInput) -> AdaptiveRoute`，`POLICY_VERSION = adaptive-route/1`。输出走批次 A 的 `C/routing.py::RouteDecision`（该契约此前无生产者）。
   - 关口一（`_hard_block`）先判：排除池 / 重复 / 安全挂起 → `stop` + `ineligible`；无授权 → `ask`；输入缺口按"实际结果、可判定的期望、复现入口"逐项提问，`readiness=needs_information`。
   - 关口二按设计 §4.1 表从上往下：已确认跨界（`cross_boundary` 含 ipc-domain/external-node、候选跨仓、`protocol_change`、竞争时序）→ **L3**；入口已核实 + 单一归属 + 无共享消费者 + 有低成本区分假设 → **L1**（`needs_agent2=False`）；其余（入口不明/多候选/影响未知）→ **L2**，仅当共享消费者或多归属仓时才要 Agent2 补查并给具体问题。
@@ -290,9 +324,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 09 · 共用已有预算并限制重复补查
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 06。复用 `P/sdk/turn_budget.py`。将同一逻辑尝试的已用量传过局部核查、补查后分析、问答收尾和恢复。保留已有 CLI、环境变量及默认值解析，记录实际值。区分请求上限、整票上限、原始 SDK turns 和实际扣量。
 - [x] P0 最多一次额外 Agent2 补查。直接进入所需范围，范围收窄后继续当前修复。用动作返回值和现有进度实现。复用原候选循环。重复导入同一反馈不得刷新预算。Agent2 组调用单列。
-- [x] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。
+- [ ] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。
   - `sdk/turn_budget.py` 扩成四个口径分开记：`requested`（请求上限）/ `configured_limit + source`（整票上限及来源）/ `reported`（原始 SDK turns）/ `charged`（实际扣量），每次调用连同 `stage` 进 `history`，`describe()` 写进 attempt 的 `sdkTurnBudget`。
   - `resolve_ticket_limit(cli, env)`：`cli > 环境 BUGFIX_AGENT3_MAX_TURNS > 默认 24`，非法值（非数字、<2）忽略；来源写入产物。
   - `probe_offer()`：L1 局部核查单独短请求 `PROBE_MAX_TURNS = 6`，仍受整票余额与预留约束（剩 2 轮时只给 1，剩 1 轮给 0）。
@@ -302,9 +338,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 10 · 持久化决策链与最小指标
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 09。扩展调查进度、attempt 和报告存储。每次决定记录输入引用、规则版本、前后级别、原因、时间、预算、调用次数及用量来源。首期记录 CSV、探测、调查、分析、编辑、检查、等待、发布的起止事件。内容脱敏。
 - [x] 对组请求和尝试分配稳定 ID，重放时去重。分级误判由复评者或后续反证标记，单次升级不自动等于误判。保留变化前的理由。
-- [x] **验收**　离线重放相同输入能重建等级和原因。中断一次再恢复无重复计费事件。共享请求只记一次，缺失用量显示未知。能够从单张报告追溯到判级证据，汇总首候选及整批耗时。
+- [ ] **验收**　离线重放相同输入能重建等级和原因。中断一次再恢复无重复计费事件。共享请求只记一次，缺失用量显示未知。能够从单张报告追溯到判级证据，汇总首候选及整批耗时。
   - 新增 `P/agents/analyst/ledger.py`：`TicketLedger` + `LedgerEvent`。八类事件（csv/probe/investigate/analyze/edit/check/wait/publish）× 三种阶段（start/end/point），字段含输入引用、策略版本、前后级别、原因、时间、预算、调用次数、用量来源、耗时。
   - **稳定 ID 去重**：`eventId = sha256(内容)[:24]`，重放/中断恢复同一事件只记一次；`scope="shared"` 的组请求只记一条（`summarize()["sharedEvents"]`）。
   - **脱敏**：工作区与 home 换 `<work>`/`<home>`，邮箱与疑似 token 打码，明细截断 240 字。
@@ -315,9 +353,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 12 · 按深度调用 Agent2 并无损交接
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 10、11。修改 `P/agents/cartographer/{run,investigation,investigation_store,handoff}.py`。L1 直接返回探测证据，L2 仅在归属或共享影响需补查时传入目标模块、问题和范围，否则直接交接。L3 跟踪相关跨边界路径，已有充分证据也可直接交接。分组身份纳入深度、范围、策略版本及源码版本。
 - [x] 保留既有逐票解析、补查、来源校验与有效条目恢复。L2 越界需求返回升级原因。合法零候选允许继续调查。L1 仍执行摘要和交接校验。保留现有参数约束，单独指定 skip_agent2 并继续 Agent3 仍应拒绝，不能用它实现 L1。
-- [x] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。
+- [ ] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。
   - `investigate_groups()` 新增 `route_by_id`（`defectId -> L1/L2/L3`）与 `probe_evidence`：L1 直接从组队列表剔除，落 `investigationStatus="not_investigated"` + `investigationDisposition="handoff"`，探测范围写进 `openQuestions`，模型调用为零；缺省（不给 `route_by_id`）行为与旧版完全一致。
   - `run_cartographer()` 透传 `routes` / `probe_evidence`；`investigationProgress` 记录 `routes` 与 `delegatedToAgent3`。
   - **分组身份纳入分级**：`identity["routes"]` / `policyVersion` / `depth`，源码版本沿用既有 workspace 摘要——同一批票在不同分级下不会复用彼此结论。
@@ -329,9 +369,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 21 · 规范化用户反馈
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 01、05。扩展 `P/agents/analyst/{feedback,feedback_document,revisions}.py` 和 `workflow/resume.py` 的导入路径。复用 `Feedback.kind`、application、acceptance 和问答 ID，区分补事实、改目标、否定假设、报告失败、验收和未知。保留原文，一条消息允许多项变化。
 - [x] 优先使用显式字段。自由文本仅在可明确识别时生成有出处的更新，无法确定时保留歧义。区分未提供、明确清空和附件删除。锁内先核对票 ID、父轮、显式 parentRevisionId、表单和补丁归属，再推进最新指针。当前导入器会用最新版本替换传入父版本，校验须在替换前。已成功的同 ID 同内容重试只返回原记录，不回拨指针。同 ID 不同内容拒绝。旧输入无父版本时仅允许唯一绑定。
-- [x] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。
+- [ ] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。
   - `Feedback.kind` 契约补 `report_failure`（枚举扩展，旧产物照读）；`classify_feedback()` 把一条消息拆成多项 `DetectedChange(kind, field, source, evidence)`：显式字段记 `source="explicit"`，自由文本只认明确线索（仍失败/预期改为/排除/验证通过…）记 `source="text"` 并保留原文引用，认不出就 `unknown` 不猜。
   - `is_negative_acceptance()` 覆盖"已应用仍失败"（`acceptance=rejected`/`regression_reported` 或文本线索）；与 `change_expected` 同时成立，因此负验收和新目标会一起落进同一 revision。
   - **过期父轮拦截前移**：原来导入器直接用最新版本替换调用方传入的 `parentRevisionId`，校验永不生效。现在在替换前比对——不同且不在父链上 → `stale feedback` 拒绝；是祖先（同一张表单的后续补充）则照常合并到最新。
@@ -341,9 +383,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 22 · 生成跨轮有效状态并使冲突结果失效
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 21。调整 `P/agents/analyst/{continuation,context,attempt,analysis_store,sessions}.py`。按父链合并原票和增量，输出有效目标、已确认事实、否定假设、失败补丁及应用状态、未决问题和来源。分析与编辑使用同一份有效输入。
-- [x] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。
-- [x] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。
+- [ ] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。
+- [ ] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。
   - 新增 `P/agents/analyst/effective.py`：`build_effective_state()` 把原票 + 父链 revision 合并成**唯一**有效输入，输出目标、已确认事实、否定假设、失败补丁（含 application/acceptance）、未决问题、已回答问题、父链 `provenance`、失效原因 `invalidations`。分析、收尾、编辑、报告都取这一份。
   - **清空不回退**：`expected` 明确清空后目标为空，不再回退到旧 `confirmedTarget`（老实现会）。
   - **目标变化即失效**：`target_changed` → `allows_analysis_reuse() == False`，attempt 里据此清掉旧 `facts`/`investigationStatus`/`searchedScopes`/`acceptanceStatus`（候选保留当线索，不当作根因）。
@@ -367,9 +411,11 @@ can_repair      = ... and salvage_turns > 0
 
 #### 25 · 统一验证等级与成功判据
 
+**复核状态**　部分完成，待复验。
+
 - [x] 依赖 05、22。扩展 `P/agents/analyst/{checks,claims,report}.py`、`C/repair.py` 及报告模型。复用现有检查执行和收据。按目标关联基线、候选摘要、工作区、执行结果、覆盖、环境和验收来源。设计文档第 7 节定义 V0～V4。
 - [x] 区分验证能力、已执行等级、交付资格和业务验收。报告列出通过、失败、阻断、过期、未运行及缺口。回归失败保留原证据并阻止完整通过。首期调用已有检查和人工验收入口。
-- [x] **验收**　建议命令、工具缺失、非零退出、旧摘要和纯模型结论都不能算通过。构建通过最多支持 V1。V3 需要同场景前失败后通过。V4 需可追溯验收。双目标只通过一项不得整票通过。检查缺失不自动判定根因错误。
+- [ ] **验收**　建议命令、工具缺失、非零退出、旧摘要和纯模型结论都不能算通过。构建通过最多支持 V1。V3 需要同场景前失败后通过。V4 需可追溯验收。双目标只通过一项不得整票通过。检查缺失不自动判定根因错误。
   - 新增 `P/agents/analyst/verification.py`：`classify_runs()` 逐目标算 V0~V4，输出等级、可复核证据引用、缺口、失败/过期/阻断标记；`VerificationGrade.allPassed` 要求每个目标 ≥V2 且无失败/过期/阻断，`deliverable`（可交付）与 `allPassed`（整票通过）分开，业务验收另记。
   - 判据按设计 §7.2：建议命令（`suggested_only`）→ 记缺口不算；工具缺失（`missing_binary`）→ `blocked` 不算通过；非零退出/无执行记录 → 不算；旧候选摘要 → `stale` 降回 V0；纯模型结论 → 无执行记录即 V0；构建/静态 → 最多 V1；目标级组件/单元/契约 → V2；**V3 必须有同命令同环境的前失败**；**V4 必须绑定目标 + 候选摘要 + 确认人**，且保留"未跑自动检查"这个事实。
   - 多目标按 `VerificationRun.targetCoverage.criterionId` 归属：只通过一项 → 整票 `allPassed=False`、`minLevel=V0`。回归失败保留原证据并阻止完整通过，但只记缺口，不据此判定根因错误。
@@ -379,6 +425,8 @@ can_repair      = ... and salvage_turns > 0
 
 #### 19 · 在已有候选循环内消费验证结果
 
+**复核状态**　待实施。
+
 - [ ] 依赖 09、22、25。扩展 `P/agents/analyst/{attempt,loop,checks,workspace}.py` 和 `P/sdk/fix.py`。先确定目标、假设、允许范围、可区分假设的检查。能复现则先保存失败。每次写入前执行已有授权、工作区和编辑资格检查。
 - [ ] 当前 `attempt.py` 给 `loop.run_ticket` 的回调只有 analyze、edit、review，Skill 回执在循环后汇总。将回执按本次工作区指纹筛选并与候选绑定，在下一次编辑前分类。沿用单一最多三次候选循环。保留末次交付检查，禁止嵌套重试。
 - [ ] 分别测试 repair skill 开关。普通路径只有明确可用且已授权的检查才执行。现有 check 在无 runs 时会继续尝试，须区分没有检查、环境阻断和功能失败。同一摘要上的失败回执即使被模型遗漏也不能隐藏。不同摘要的旧通过不能沿用。修改前已有失败记录为基线，单独判断目标和新回归。
@@ -387,12 +435,16 @@ can_repair      = ... and salvage_turns > 0
 
 #### 16 · 实现 L1 快速路径
 
+**复核状态**　待实施。
+
 - [ ] 依赖 12、19。调整 `P/agents/analyst/{route,attempt,context}.py` 和 `P/sdk/{analyze,fix}.py`。传入有效目标、少量已验证源码、影响范围和检查计划。合并重复探索与说明，保留最小根因证据、编辑决定和正式报告。
 - [ ] 验证轻量交接真实可用。`context.py` 的候选起始为 pending_review。路径命中只作线索。能提供源码事实时使用现有引用结构，经 `sdk/analyze_evidence.py::select_investigation` 在当前树核对摘要，或由 Agent3 新读源码并绑定。决策 ID 不能替代证据 ID。测试旧摘要、未读附件支撑视觉结论和无证据时 `validate_edit_decision` 拒绝编辑。
 - [ ] 快速路径可复用同一分析上下文。若 SDK 无法在同会话安全切换工具权限，保留独立编辑调用，仅传递已核查证据。禁止为了减少调用提前授予写权限。
 - [ ] **验收**　三类局部票都能绕过 Agent2 调查模型并进入 Agent3。无独立全仓复查。只读返回可复核报告。授权时可生成候选和真实检查记录。发现共享消费者时停止局部写入并请求升级。对照日志能证明减少了哪些调用。
 
 #### 17 · 实现 L2/L3 分析和动态重入
+
+**复核状态**　待实施。
 
 - [ ] 依赖 12、16、19。通过 `P/agents/analyst/{attempt,evidence,analysis_store}.py` 返回结构化补查请求，包含问题、范围、触发证据、预算和父尝试。仅需扩大 Agent3 局部检查时留在原尝试。确需补查时由 workflow 调 Agent2 并回传新证据。采用保留上下文的一次请求和一次返回，禁止把中间状态发布为最终结果。保留原始引用、已排除范围、反馈和候选状态。
 - [ ] L2 对有限假设做区分检查。L3 记录跨边界调用双方、数据或事件、版本和失败条件。降级需新证据消除所有强制原因。已编辑后升级先核对候选状态。
@@ -401,6 +453,8 @@ can_repair      = ... and salvage_turns > 0
 ### 批次 F · 接入正式工作流
 
 #### 29 · 按票调度、恢复和灰度切换
+
+**复核状态**　待实施。
 
 - [ ] 依赖 A～E。修改 `P/workflow/{graph,state,run,gates,persist,resume,langgraph_app}.py`、`P/agents/analyst/run.py`、CLI、HTTP 首跑配置和部署图。建议 `routing_mode` 默认 legacy，显式 adaptive 才走新路径。记录实际模式与版本。保持原图 ID、旧退出语义、HTTP stage 兼容，可新增子阶段。
 - [ ] 批次准备共享摘要，按就绪度和路径组织串行队列。先交付就绪 L1，L2/L3 只对相应选票调查。每个切片先走契约校验，末尾按原顺序合并全批结果。不能让单票调用覆盖其他票的汇总。新增队列状态只保存可序列化引用。优先在原图内调用共享协调函数。保留批次级 analyze_limit、分支命名、选票和锁，避免逐票反复调用完整 run_analyst 导致限额重置、分支变化或汇总覆盖。
