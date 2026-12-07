@@ -1,0 +1,294 @@
+{
+ "frozenAt": "2026-12-07T15:21:11+08:00",
+ "policy": {
+  "businessRepos": "以父仓记录的 gitlink 为准（CI 按记录值拉子模块，记录值即缺陷提出时被测构建使用的代码）",
+  "baseCommitChoice": "父仓取每类最早一张缺陷提出之前的最后一次提交",
+  "submodules": "detached 停在记录值；禁止 git submodule update 漂移",
+  "codegraph": "保留 .codegraph/ 索引；回退后索引对应旧源码，需重建",
+  "modelSwap": "换模型必须重新冻结并重跑基线，legacy 对照随之失效",
+  "readonlyBaselineShas": "只读模式平台不填 baselineShas（无批次 worktree），基线记录由本清单承担"
+ },
+ "reposRoot": "E:/working_code_webfront/bug-fix-demo-project",
+ "business": {
+  "hct": {
+   "name": "hct",
+   "profile": "micro_frontend",
+   "path": "E:/working_code_webfront/bug-fix-demo-project/hct/hct",
+   "branch": "dev-v7.0.0",
+   "baseCommit": "d625ad418",
+   "defectWindow": {
+    "earliest": "2026-09-16T11:22:32+08:00",
+    "latest": "2026-09-18T11:53:53+08:00"
+   },
+   "tickets": 10,
+   "allowedExtraCommits": [
+    "chore(codegraph): 更新 .codegraph/.gitignore 为通配忽略模板"
+   ],
+   "head": "69687eec2d727afea225c01bc1f5fcd8323f3b37",
+   "headBranch": "dev-v7.0.0",
+   "headTime": "2026-12-03T10:17:56+08:00",
+   "baseTime": "2026-09-15T20:20:45-07:00",
+   "businessDiffVsBase": [
+    ".codegraph/.gitignore"
+   ],
+   "nonToolDiffVsBase": [],
+   "commitsAboveBase": [
+    "chore(codegraph): 更新 .codegraph/.gitignore 为通配忽略模板"
+   ],
+   "submodules": [
+    {
+     "path": "src/HCBANPR",
+     "gitlink": "1944589f9b070d17b0174d8dfdb578115d03c4c1",
+     "checkedOut": "1944589f9b070d17b0174d8dfdb578115d03c4c1",
+     "codeDate": "2026-05-27T11:07:24+08:00"
+    },
+    {
+     "path": "src/HCBAccessControl",
+     "gitlink": "02948f049c1bd320726d77455817b56195d1c10f",
+     "checkedOut": "02948f049c1bd320726d77455817b56195d1c10f",
+     "codeDate": "2026-08-03T15:49:38+08:00"
+    },
+    {
+     "path": "src/HCBAttendance",
+     "gitlink": "34f4ac37f315961106bcfd0daa9fbdea75e860e1",
+     "checkedOut": "34f4ac37f315961106bcfd0daa9fbdea75e860e1",
+     "codeDate": "2025-01-16T10:09:37+08:00"
+    },
+    {
+     "path": "src/HCBBI",
+     "gitlink": "8ed2c187f736a78796aea59c6d075c170df8f593",
+     "checkedOut": "8ed2c187f736a78796aea59c6d075c170df8f593",
+     "codeDate": "2025-03-27T09:58:32+08:00"
+    },
+    {
+     "path": "src/HCBCommercialDisplay",
+     "gitlink": "87140179d5f7e0b5f09ce9da0dbdf717f770aa77",
+     "checkedOut": "87140179d5f7e0b5f09ce9da0dbdf717f770aa77",
+     "codeDate": "2025-02-27T15:34:33+08:00"
+    },
+    {
+     "path": "src/HCBEvent",
+     "gitlink": "7e47dc17e2798acdb6b0be5ed1d8df9e21931ad4",
+     "checkedOut": "7e47dc17e2798acdb6b0be5ed1d8df9e21931ad4",
+     "codeDate": "2025-01-21T14:58:39+08:00"
+    },
+    {
+     "path": "src/HCBEvidence",
+     "gitlink": "1c1b9bc391f10e99cf96a095429821892fd541ed",
+     "checkedOut": "1c1b9bc391f10e99cf96a095429821892fd541ed",
+     "codeDate": "2026-09-10T16:16:09+08:00"
+    },
+    {
+     "path": "src/HCBIPSpeaker",
+     "gitlink": "f7041f0150e98bf2e8c349043b261c2b1244d541",
+     "checkedOut": "f7041f0150e98bf2e8c349043b261c2b1244d541",
+     "codeDate": "2024-08-27T07:30:57Z"
+    },
+    {
+     "path": "src/HCBIntruder",
+     "gitlink": "221ec89fcf30c93b29424c636e71de500a84d09a",
+     "checkedOut": "221ec89fcf30c93b29424c636e71de500a84d09a",
+     "codeDate": "2025-04-01T15:43:18+08:00"
+    },
+    {
+     "path": "src/HCBLogin",
+     "gitlink": "ba5afacf2bef18014a7f0d41936d6ecb170b2e36",
+     "checkedOut": "ba5afacf2bef18014a7f0d41936d6ecb170b2e36",
+     "codeDate": "2026-09-04T10:24:24+08:00"
+    },
+    {
+     "path": "src/HCBMaintenance",
+     "gitlink": "c8fdc6f1be8b6066fd82bda83e49b1679ac769d7",
+     "checkedOut": "c8fdc6f1be8b6066fd82bda83e49b1679ac769d7",
+     "codeDate": "2025-06-24T20:56:07+08:00"
+    },
+    {
+     "path": "src/HCBManageCenter",
+     "gitlink": "21c130c4f5acafdad0e5da3e11b021e31725fe7e",
+     "checkedOut": "21c130c4f5acafdad0e5da3e11b021e31725fe7e",
+     "codeDate": "2024-11-19T02:31:22Z"
+    },
+    {
+     "path": "src/HCBMap",
+     "gitlink": "dc3353591887865c28dcc4f22937f94d2ed050e4",
+     "checkedOut": "dc3353591887865c28dcc4f22937f94d2ed050e4",
+     "codeDate": "2026-05-26T10:32:38+08:00"
+    },
+    {
+     "path": "src/HCBMobilesurveillance",
+     "gitlink": "c7d77f5bae92e60c2c184cf2d81f53e4465750ff",
+     "checkedOut": "c7d77f5bae92e60c2c184cf2d81f53e4465750ff",
+     "codeDate": "2026-06-11T14:45:10+08:00"
+    },
+    {
+     "path": "src/HCBPerson",
+     "gitlink": "bd33f99724722159a88fb175ebd172fe30da14bb",
+     "checkedOut": "bd33f99724722159a88fb175ebd172fe30da14bb",
+     "codeDate": "2026-06-25T19:38:17+08:00"
+    },
+    {
+     "path": "src/HCBPortal",
+     "gitlink": "f1fa5c636f4c3f0ab4bb996db1f5119108fef631",
+     "checkedOut": "f1fa5c636f4c3f0ab4bb996db1f5119108fef631",
+     "codeDate": "2026-09-09T11:42:55+08:00"
+    },
+    {
+     "path": "src/HCBResource",
+     "gitlink": "923dc0a0c7e578957be6818c22c1716d5079257c",
+     "checkedOut": "923dc0a0c7e578957be6818c22c1716d5079257c",
+     "codeDate": "2026-06-30T15:20:56+08:00"
+    },
+    {
+     "path": "src/HCBSecurity",
+     "gitlink": "2321f667f037ad8bf206af6af854862c8da087cf",
+     "checkedOut": "2321f667f037ad8bf206af6af854862c8da087cf",
+     "codeDate": "2025-06-27T16:51:18+08:00"
+    },
+    {
+     "path": "src/HCBSystem",
+     "gitlink": "51dc602396123bf5e7cfa387bb0e6cb825a108b7",
+     "checkedOut": "51dc602396123bf5e7cfa387bb0e6cb825a108b7",
+     "codeDate": "2026-07-31T17:04:21+08:00"
+    },
+    {
+     "path": "src/HCBVideo",
+     "gitlink": "7a3e6d4d328d18cc39c38d625c61ed35111940a2",
+     "checkedOut": "7a3e6d4d328d18cc39c38d625c61ed35111940a2",
+     "codeDate": "2026-09-11T10:29:47+08:00"
+    },
+    {
+     "path": "src/HCBVis",
+     "gitlink": "ce6b556bc48f8417de65a02f719d66afaa65f2d8",
+     "checkedOut": "ce6b556bc48f8417de65a02f719d66afaa65f2d8",
+     "codeDate": "2025-01-21T14:36:03+08:00"
+    }
+   ],
+   "worktreeDirty": []
+  },
+  "transport": {
+   "name": "transport",
+   "profile": "device_web",
+   "path": "E:/working_code_webfront/bug-fix-demo-project/transport",
+   "branch": "master",
+   "baseCommit": "92ed6fc0c",
+   "defectWindow": {
+    "earliest": "2026-10-29T18:45:23+08:00",
+    "latest": "2026-10-30T17:32:12+08:00"
+   },
+   "tickets": 10,
+   "allowedExtraCommits": [],
+   "head": "92ed6fc0cf03035523dc8d6da656b083a60722cb",
+   "headBranch": "master",
+   "headTime": "2026-10-27T11:38:26+08:00",
+   "baseTime": "2026-10-27T11:38:26+08:00",
+   "businessDiffVsBase": [],
+   "nonToolDiffVsBase": [],
+   "commitsAboveBase": [],
+   "submodules": [
+    {
+     "path": ".trellis/spec/FrontendCommon",
+     "gitlink": "4cdf8fd44f12c658b9bc29200fd2c28d09fdf672",
+     "checkedOut": "4cdf8fd44f12c658b9bc29200fd2c28d09fdf672",
+     "codeDate": "2026-10-14T14:40:12+08:00"
+    },
+    {
+     "path": "src/BasicFramework",
+     "gitlink": "e28a63739d1528d533c9dfbb6c3bf8403452b0c9",
+     "checkedOut": "e28a63739d1528d533c9dfbb6c3bf8403452b0c9",
+     "codeDate": "2026-10-13T14:39:11+08:00"
+    }
+   ],
+   "worktreeDirty": []
+  },
+  "led": {
+   "name": "led",
+   "profile": "electron_node",
+   "path": "E:/working_code_webfront/bug-fix-demo-project/led",
+   "branch": null,
+   "baseCommit": null,
+   "defectWindow": {
+    "earliest": "2026-05-11T15:17:25+08:00",
+    "latest": "2026-06-05T16:24:17+08:00"
+   },
+   "tickets": 40,
+   "allowedExtraCommits": [],
+   "repos": [
+    {
+     "name": "calibrationtool",
+     "path": "E:/working_code_webfront/bug-fix-demo-project/led/calibrationtool",
+     "branch": "state-2026-04-30",
+     "baseCommit": "ab8dddbfd",
+     "head": "ab8dddbfd91d137701f0ee0f062885e3774c6f69",
+     "headTime": "2026-04-30T17:46:43+08:00",
+     "matchesBase": true,
+     "worktreeDirty": []
+    },
+    {
+     "name": "calibration-subsystem",
+     "path": "E:/working_code_webfront/bug-fix-demo-project/led/calibration-subsystem",
+     "branch": "state-2026-04-30",
+     "baseCommit": "bd103d619",
+     "head": "bd103d619341dbb36de0fa357d85cd417542701e",
+     "headTime": "2026-04-30T17:44:43+08:00",
+     "matchesBase": true,
+     "worktreeDirty": []
+    }
+   ]
+  }
+ },
+ "platform": {
+  "head": "a53508ad4770df7ab8594b5c38d9a20de1ab8e2c",
+  "branch": "review/adaptive-repair",
+  "worktreeDirty": [
+   "?? docs/baseline-runs/frozen-baseline.json",
+   "?? docs/baseline-runs/pre-rollback-backup-20261207.json",
+   "?? evals/frozen_baseline.py",
+   "?? tests/platform/test_frozen_baseline.py"
+  ],
+  "model": {
+   "ANTHROPIC_MODEL": {
+    "value": "EB-DeepSeek-Flash",
+    "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
+   },
+   "ANTHROPIC_DEFAULT_SONNET_MODEL": {
+    "value": "EB-DeepSeek-Flash",
+    "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
+   },
+   "ANTHROPIC_DEFAULT_OPUS_MODEL": {
+    "value": "EB-DeepSeek-Flash",
+    "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
+   },
+   "ANTHROPIC_DEFAULT_HAIKU_MODEL": {
+    "value": "EB-DeepSeek-Flash",
+    "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
+   },
+   "CLAUDE_CODE_SUBAGENT_MODEL": {
+    "value": "EB-DeepSeek-Flash",
+    "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
+   }
+  },
+  "modelUsedByArchivedBaseline": {
+   "value": "EB-Minimax-M4",
+   "evidence": "docs/baseline-runs/20261207-01-sdk-baseline.zip 内各仓 analysis-report.json 的 runtimeProfile.modelId",
+   "note": "2026-12-07 已跑的 SDK 基线用 MiniMax；当前配置若已换成别的模型，legacy 对照不再成立，必须重跑基线才能比较"
+  },
+  "sdk": {
+   "claude-agent-sdk": "0.2.182"
+  },
+  "python": "3.14.6",
+  "budgets": {
+   "effectiveAnalyzeMaxTurns": 24,
+   "needsInfoMaxTurns": 8,
+   "source": "TicketTurnBudget 默认值，未用 CLI/环境覆盖"
+  },
+  "permissions": {
+   "apply_fix": false,
+   "mode": "只读，不改业务仓"
+  },
+  "legacyArtifact": {
+   "path": "bugfix-runs-2026-11-17-交付包.zip",
+   "sha256": "b46c82dcf401ef6c1d5cdf4da0cddde7b95c7ab6244670135855fa3c7596b3dd",
+   "note": "2026-11-17 交付包，供旧产物读回与逐票复算"
+  }
+ }
+}

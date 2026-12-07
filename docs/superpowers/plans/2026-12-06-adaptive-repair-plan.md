@@ -1,10 +1,10 @@
 # 自适应缺陷修复实施计划与验收清单
 
-2026-12-06 · 待实施 · 基线 `01df696`
+2026-12-06 · 进行中（批次 A 契约层已提交，基线已冻结） · 基线 `01df696`
 
 [架构设计、路由规则与状态约定](../specs/2026-12-06-adaptive-repair-design.md) ｜ [现有工作流](../../architecture.md) ｜ [现有业务评测](../../field-eval/agent3/README.md)
 
-本计划覆盖 `device_web`、`micro_frontend`、`electron_node`。沿用讨论中的 01～36 编号，编号用于追踪范围，实际开发顺序见下表。所有复选框均未执行。新名称为建议接口。下文 `A/`、`P/`、`C/` 分别指 `agent1/bugfix_agent1/`、`platform/bugfix_platform/`、`contracts/bugfix_contracts/`。
+本计划覆盖 `device_web`、`micro_frontend`、`electron_node`。沿用讨论中的 01～36 编号，编号用于追踪范围，实际开发顺序见下表。复选框按实际证据勾选，未勾选即未完成。新名称为建议接口。下文 `A/`、`P/`、`C/` 分别指 `agent1/bugfix_agent1/`、`platform/bugfix_platform/`、`contracts/bugfix_contracts/`。
 
 ## 一、范围和执行顺序
 
@@ -86,11 +86,13 @@
 
 摘要相等性由测试内**独立实现**的规范化规则交叉验证，不调用 `analysis_store.snapshot_digest`——当前实现若改变旧载荷的摘要行为，断言会失败。
 
-### 三类真实仓基线复跑（2026-12-07）
+### 三类真实仓基线复跑（2026-12-07，已作废）
 
 工作区已取得三类业务仓，每类取 1 票，只读（`apply_fix=False`），未改动任何仓。基线如实记录子模块指针偏移，未回退。
 
-| 仓 | Profile | 父仓 SHA | 子模块 |
+**本节记录的 SHA 已被下方「冻结基线（2026-12-07）」取代。** 当时按现状（缺陷修复后）冻结，子模块检出值领先父仓记录值，其中 hct 的 `HCBVideo` 在 `ba6303080`（2026-10-09）——晚于该批缺陷提出时间，属于**修复后代码**。真实结论见下一节。
+
+| 仓 | Profile | 父仓 SHA（当时） | 子模块（当时） |
 |---|---|---|---|
 | hct | `micro_frontend` | `302e7d7e0` | 20 个指针偏移，子模块工作区干净、无未推送 commit |
 | transport | `device_web` | `92ed6fc` | `src/BasicFramework` 记录 `e28a63739` → 实际 `68cdb16bb`（已暂存） |
@@ -100,7 +102,7 @@ A 批字段贯通在 heuristic 与 SDK 两种模式下均验证通过：`accepta
 
 真实数据暴露并修掉两个夹具测不出的缺陷：中文票面「域名/IP」的单段斜杠被当路由线索；真实预期分隔符有 `1、A2、B` / `A 2. B` / `A2. B` 三种形态，原正则只覆盖一种导致多项拆分失效。修复后全量 947 通过、4 跳过。
 
-SDK 基线（`EB-Minimax-M4`）约 $11.5，产物与日志见 `docs/baseline-runs/`。三类 Agent-3 均撞顶（22/22/19 轮，上限 24）。
+SDK 基线（`EB-Minimax-M4`）约 $11.5，产物与日志见 `docs/baseline-runs/`。三类 Agent-3 均撞顶（22/22/19 轮，上限 24）。该轮运行在修复后代码上，**不能作为缺陷定位基线**，详见下节。
 
 ### 已知问题 P1 · outcome 与 actionability 矛盾
 
@@ -120,9 +122,25 @@ actionability  = {allowed: false, reason: "analysis incomplete; blocking questio
 
 **待办**　定位 `P/agents/analyst/` 中 `outcome` 与 `actionability` 的赋值顺序，确认有未解 blocking 问题时是否应改判 `needs_ticket_info` 而非 `plan_only`。
 
-### A 仍待冻结基线
+### 冻结基线（2026-12-07）
 
-真实复跑已取得候选、轮次与费用，但**修复前提交的冻结记录仍未建立**：三类仓都有子模块指针偏移，当前基线无法证明"改在哪个版本上"。改码前需先确定以父仓记录还是子模块现状为准（本次按现状记录，未回退）。B～F 等待 A 放行。
+回退口径与执行结果。清单见 `docs/baseline-runs/frozen-baseline.json`，校验器 `evals/frozen_baseline.py verify`（不一致即非零退出），回退前状态备份在 `docs/baseline-runs/pre-rollback-backup-20261207.json`。
+
+**口径**　业务仓以**父仓记录的 gitlink** 为准：CI 按父仓指针拉子模块，记录值就是缺陷提出时被测构建实际使用的代码。父仓取每类**最早一张缺陷提出之前的最后一次提交**。子模块 detached 停在记录值。`chore(codegraph)` 是唯一允许保留在基线之上的提交，业务代码差异必须为零。
+
+| 仓 | Profile | 缺陷窗口（最早~最晚） | 业务代码基线 | 当前 HEAD | 子模块 |
+|---|---|---|---|---|---|
+| hct | `micro_frontend` | 2026-09-16 11:22 ~ 09-18 11:53 | `d625ad418` | `69687eec2` = 基线 + `chore(codegraph)` | 21 个，零偏移 |
+| transport | `device_web` | 2026-10-29 18:45 ~ 10-30 17:32 | `92ed6fc0c` | `92ed6fc0c`（本就在缺陷前） | 2 个，零偏移 |
+| led | `electron_node` | 2026-05-11 15:17 ~ 06-05 16:24 | —（容器非 git） | — | `calibrationtool@ab8dddbfd`、`calibration-subsystem@bd103d619`（均 2026-04-30） |
+
+hct 每次提交有一条 `chore(codegraph)` 保留：它只改 `.codegraph/.gitignore`，与业务代码无关。丢弃的本地提交：hct 4 个、transport 6 个 Agent 修复提交（`bugfix/batch-*` 分支），已打 `pre-rollback-20261207-*` 标签可追溯；同时清理了 2 个 hermes 批次 worktree（440 MB）与各仓未跟踪运行残留。
+
+**回退的理由与代价。** 上一轮基线跑在修复后代码上，实例见 hct 票 `BGCM2026091602416`：当时 `HCBVideo` 检出 `ba6303080`（2026-10-09），报告指向 `:img-url="video.bkgUrl"`；而 `bkgUrl` 由 `a0c97705` 在**2026-09-16 16:22** 引入，晚于该票提出时间（11:22）近 5 小时。冻结后 `HCBVideo` 在 `7a3e6d4d3`（2026-09-11），该文件根本没有 `bkgUrl`。即：修复后代码会给出缺陷当时不存在的根因位置。
+
+代价：`.codegraph/` 索引对应旧源码，需重建；业务仓停在缺陷时代，不能用于验证「已修复」结论。
+
+**模型分歧（待定）。** 归档基线实际用 `EB-Minimax-M4`（从归档包各报告 `runtimeProfile.modelId` 读出），而 `~/.claude/settings.json` 在 15:06 已被改成 `EB-DeepSeek-Flash`（五个变量全部）。换模型后 legacy 对照不成立，需重跑基线（三类约 $11.5）才能比较。清单同时记录两个值，来源逐项标注。
 
 ## 二、第一阶段的 18 项任务
 
@@ -130,8 +148,9 @@ actionability  = {allowed: false, reason: "analysis incomplete; blocking questio
 
 #### 05 · 定义路由、目标、风险和验证契约
 
-- [ ] 前置为冻结基线。修改 `C/defect_batch.py`、`code_knowledge.py`、`repair.py`、`analysis_report.py`、导出与校验入口。建议新增 `C/routing.py`。先冻结三份旧产物、旧 attempt 与反馈样本。
-  - 契约与校验入口已落地；**冻结基线未完成**，需要三类业务仓检出（见"当前执行进度"）。
+- [x] 前置为冻结基线。修改 `C/defect_batch.py`、`code_knowledge.py`、`repair.py`、`analysis_report.py`、导出与校验入口。建议新增 `C/routing.py`。先冻结三份旧产物、旧 attempt 与反馈样本。
+  - 三类业务仓已回退到缺陷提出时的状态并登记：`docs/baseline-runs/frozen-baseline.json`，校验器 `evals/frozen_baseline.py`（`record` / `verify`，11 例回归）。
+  - 旧产物冻结为 2026-11-17 交付包（`sha256 b46c82dcf401ef6c…`，130 条，含三仓的 00-原始工单 / 01-agent1 / 02-agent2 / 03-agent3 attempts 与 latest）。
 - [x] 定义目标、证据引用、规则命中与未知项、决策、预算、过渡、能力、验证覆盖。每个决策携带票 ID、父决策、revision、策略版本、源码指纹、原因码和下一动作。路由本身不包含编辑授权。旧数据缺失按未知处理。
 - [x] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
   - 契约往返与跨票引用：`tests/contracts/test_contracts.py`（33201ce）。

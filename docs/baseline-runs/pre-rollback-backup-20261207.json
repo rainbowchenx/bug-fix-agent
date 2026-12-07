@@ -1,0 +1,285 @@
+{
+ "frozenAt": "2026-12-07T15:12:01+08:00",
+ "purpose": "回退前备份：记录回退前各仓分支、工作区与残留，便于精确恢复",
+ "repos": {
+  "hct/hct": {
+   "head": "302e7d7e0e68c8d7f876b22d03caf92a8f944871",
+   "headBranch": "dev-v7.0.0",
+   "branches": {
+    "bugfix/batch-pj14pd20260512128-10tickets-20261204": {
+     "sha": "416199f7225bef9e99ed6229e59dcb7737a9086d",
+     "tipDate": "2026-12-04",
+     "unpushed": 4
+    },
+    "dev-v7.0.0": {
+     "sha": "302e7d7e0e68c8d7f876b22d03caf92a8f944871",
+     "tipDate": "2026-12-03",
+     "unpushed": 1
+    },
+    "master": {
+     "sha": "8c0e17bcc0c80acd0cc45c9f2eae8a43ccee94de",
+     "tipDate": "2026-10-28",
+     "unpushed": 0
+    }
+   },
+   "untracked": [
+    ".bugfix-runs/20261204T013353Z-c2b0/.bugfix/batch-worktree.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602514/df13c92d0a43/1/bundle.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602514/df13c92d0a43/1/patches/src__HCBVideo__components__FocusView__composables__useTimeline.js.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602600/c19a37afeea6/1/bundle.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602600/c19a37afeea6/1/patches/src__HCBVideo__components__OverView__TargetSelectPopover.vue.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602600/c19a37afeea6/1/patches/src__HCBVideo__i18n__en__hccLang_name.json.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091602600/c19a37afeea6/1/patches/src__HCBVideo__i18n__zh_CN__hccLang_name.json.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091604698/be9786a33d23/1/bundle.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/BGCM2026091604698/be9786a33d23/1/patches/src__HCBVideo__components__FocusView__FocusTimeBar.vue.diff",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/groups/g000-51d82fb4/attempts/246dbaf050df/manifest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/groups/g000-51d82fb4/attempts/246dbaf050df/parse-candidates.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/groups/g000-51d82fb4/attempts/246dbaf050df/parse-result.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/groups/g000-51d82fb4/attempts/246dbaf050df/response.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/groups/g000-51d82fb4/attempts/246dbaf050df/transcript.jsonl",
+    ".bugfix-runs/20261204T013353Z-c2b0/agent2/progress.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/code-knowledge.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defect-batch.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602416/attempts/9e545844cf57/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602416/attempts/9e545844cf57/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602416/attempts/9e545844cf57/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602416/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602416/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602514/attempts/df13c92d0a43/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602514/attempts/df13c92d0a43/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602514/attempts/df13c92d0a43/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602514/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602514/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602600/attempts/c19a37afeea6/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602600/attempts/c19a37afeea6/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602600/attempts/c19a37afeea6/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602600/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602600/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602681/attempts/33ad101bcf25/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602681/attempts/33ad101bcf25/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602681/attempts/33ad101bcf25/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602681/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091602681/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091604698/attempts/be9786a33d23/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091604698/attempts/be9786a33d23/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091604698/attempts/be9786a33d23/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091604698/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091604698/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091705641/attempts/bcbad014820e/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091705641/attempts/bcbad014820e/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091705641/attempts/bcbad014820e/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091705641/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091705641/latest.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091706048/attempts/496b8fa1674b/analysis.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091706048/attempts/496b8fa1674b/attempt.json",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091706048/attempts/496b8fa1674b/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091706048/feedback-form.md",
+    ".bugfix-runs/20261204T013353Z-c2b0/defects/BGCM2026091706048/latest.json",
+    "defect-batch.json",
+    "defect-batch.rules-snapshot.json",
+    "review.json"
+   ],
+   "dirty": [
+    "M src/HCBANPR"
+   ],
+   "submodules": {
+    "src/HCBANPR": {
+     "gitlink": "1944589f9b070d17b0174d8dfdb578115d03c4c1",
+     "checkedOut": "-1944589f9b070d17b0174d8dfdb578115d03c4c1"
+    },
+    "src/HCBAccessControl": {
+     "gitlink": "02948f049c1bd320726d77455817b56195d1c10f",
+     "checkedOut": "-02948f049c1bd320726d77455817b56195d1c10f"
+    },
+    "src/HCBAttendance": {
+     "gitlink": "34f4ac37f315961106bcfd0daa9fbdea75e860e1",
+     "checkedOut": "-34f4ac37f315961106bcfd0daa9fbdea75e860e1"
+    },
+    "src/HCBBI": {
+     "gitlink": "8ed2c187f736a78796aea59c6d075c170df8f593",
+     "checkedOut": "-8ed2c187f736a78796aea59c6d075c170df8f593"
+    },
+    "src/HCBCommercialDisplay": {
+     "gitlink": "87140179d5f7e0b5f09ce9da0dbdf717f770aa77",
+     "checkedOut": ""
+    },
+    "src/HCBEvent": {
+     "gitlink": "7e47dc17e2798acdb6b0be5ed1d8df9e21931ad4",
+     "checkedOut": "-7e47dc17e2798acdb6b0be5ed1d8df9e21931ad4"
+    },
+    "src/HCBEvidence": {
+     "gitlink": "1c1b9bc391f10e99cf96a095429821892fd541ed",
+     "checkedOut": "-1c1b9bc391f10e99cf96a095429821892fd541ed"
+    },
+    "src/HCBIPSpeaker": {
+     "gitlink": "f7041f0150e98bf2e8c349043b261c2b1244d541",
+     "checkedOut": "-f7041f0150e98bf2e8c349043b261c2b1244d541"
+    },
+    "src/HCBIntruder": {
+     "gitlink": "221ec89fcf30c93b29424c636e71de500a84d09a",
+     "checkedOut": "-221ec89fcf30c93b29424c636e71de500a84d09a"
+    },
+    "src/HCBLogin": {
+     "gitlink": "ba5afacf2bef18014a7f0d41936d6ecb170b2e36",
+     "checkedOut": "-ba5afacf2bef18014a7f0d41936d6ecb170b2e36"
+    },
+    "src/HCBMaintenance": {
+     "gitlink": "c8fdc6f1be8b6066fd82bda83e49b1679ac769d7",
+     "checkedOut": "-c8fdc6f1be8b6066fd82bda83e49b1679ac769d7"
+    },
+    "src/HCBManageCenter": {
+     "gitlink": "21c130c4f5acafdad0e5da3e11b021e31725fe7e",
+     "checkedOut": "-21c130c4f5acafdad0e5da3e11b021e31725fe7e"
+    },
+    "src/HCBMap": {
+     "gitlink": "dc3353591887865c28dcc4f22937f94d2ed050e4",
+     "checkedOut": "-dc3353591887865c28dcc4f22937f94d2ed050e4"
+    },
+    "src/HCBMobilesurveillance": {
+     "gitlink": "c7d77f5bae92e60c2c184cf2d81f53e4465750ff",
+     "checkedOut": "-c7d77f5bae92e60c2c184cf2d81f53e4465750ff"
+    },
+    "src/HCBPerson": {
+     "gitlink": "bd33f99724722159a88fb175ebd172fe30da14bb",
+     "checkedOut": "-bd33f99724722159a88fb175ebd172fe30da14bb"
+    },
+    "src/HCBPortal": {
+     "gitlink": "f1fa5c636f4c3f0ab4bb996db1f5119108fef631",
+     "checkedOut": "-f1fa5c636f4c3f0ab4bb996db1f5119108fef631"
+    },
+    "src/HCBResource": {
+     "gitlink": "923dc0a0c7e578957be6818c22c1716d5079257c",
+     "checkedOut": "-923dc0a0c7e578957be6818c22c1716d5079257c"
+    },
+    "src/HCBSecurity": {
+     "gitlink": "2321f667f037ad8bf206af6af854862c8da087cf",
+     "checkedOut": "-2321f667f037ad8bf206af6af854862c8da087cf"
+    },
+    "src/HCBSystem": {
+     "gitlink": "51dc602396123bf5e7cfa387bb0e6cb825a108b7",
+     "checkedOut": "-51dc602396123bf5e7cfa387bb0e6cb825a108b7"
+    },
+    "src/HCBVideo": {
+     "gitlink": "7a3e6d4d328d18cc39c38d625c61ed35111940a2",
+     "checkedOut": "-7a3e6d4d328d18cc39c38d625c61ed35111940a2"
+    },
+    "src/HCBVis": {
+     "gitlink": "ce6b556bc48f8417de65a02f719d66afaa65f2d8",
+     "checkedOut": "-ce6b556bc48f8417de65a02f719d66afaa65f2d8"
+    }
+   }
+  },
+  "transport": {
+   "head": "92ed6fc0cf03035523dc8d6da656b083a60722cb",
+   "headBranch": "master",
+   "branches": {
+    "bugfix/batch-pj01pm20260711040-10tickets-20261204": {
+     "sha": "2718038bb722d4ab3b71aca21a69cfa3a689b6cb",
+     "tipDate": "2026-12-04",
+     "unpushed": 6
+    },
+    "master": {
+     "sha": "92ed6fc0cf03035523dc8d6da656b083a60722cb",
+     "tipDate": "2026-10-27",
+     "unpushed": 0
+    }
+   },
+   "untracked": [
+    ".bugfix-runs1204.zip"
+   ],
+   "dirty": [
+    "M  src/BasicFramework"
+   ],
+   "submodules": {
+    ".trellis/spec/FrontendCommon": {
+     "gitlink": "4cdf8fd44f12c658b9bc29200fd2c28d09fdf672",
+     "checkedOut": ""
+    },
+    "src/BasicFramework": {
+     "gitlink": "68cdb16bbe868cf8e72f77cc31585d7ec94797b3",
+     "checkedOut": ""
+    }
+   }
+  },
+  "transport/src/BasicFramework": {
+   "head": "68cdb16bbe868cf8e72f77cc31585d7ec94797b3",
+   "headBranch": "master",
+   "branches": {
+    "bugfix/BGCM2026102908209-logic-10tickets": {
+     "sha": "e28a63739d1528d533c9dfbb6c3bf8403452b0c9",
+     "tipDate": "2026-10-13",
+     "unpushed": 0
+    },
+    "bugfix/batch-757c7d046a05473793e5ea758b2add6d": {
+     "sha": "e28a63739d1528d533c9dfbb6c3bf8403452b0c9",
+     "tipDate": "2026-10-13",
+     "unpushed": 0
+    },
+    "master": {
+     "sha": "68cdb16bbe868cf8e72f77cc31585d7ec94797b3",
+     "tipDate": "2026-11-25",
+     "unpushed": 0
+    }
+   },
+   "untracked": [],
+   "dirty": [],
+   "submodules": {}
+  },
+  "transport/.trellis/spec/FrontendCommon": {
+   "head": "4cdf8fd44f12c658b9bc29200fd2c28d09fdf672",
+   "headBranch": "(detached)",
+   "branches": {
+    "master": {
+     "sha": "f82ab163ce51dcf49087aa9b7c9c7d96b63b217e",
+     "tipDate": "2026-11-30",
+     "unpushed": 0
+    }
+   },
+   "untracked": [],
+   "dirty": [],
+   "submodules": {}
+  },
+  "led/calibrationtool": {
+   "head": "ab8dddbfd91d137701f0ee0f062885e3774c6f69",
+   "headBranch": "state-2026-04-30",
+   "branches": {
+    "master": {
+     "sha": "2e3af69cc44b20f92827b2582351ff49686c4af7",
+     "tipDate": "2026-08-31",
+     "unpushed": 0
+    },
+    "state-2026-04-30": {
+     "sha": "ab8dddbfd91d137701f0ee0f062885e3774c6f69",
+     "tipDate": "2026-04-30",
+     "unpushed": 0
+    }
+   },
+   "untracked": [
+    ".codegraph/.gitignore"
+   ],
+   "dirty": [],
+   "submodules": {}
+  },
+  "led/calibration-subsystem": {
+   "head": "bd103d619341dbb36de0fa357d85cd417542701e",
+   "headBranch": "state-2026-04-30",
+   "branches": {
+    "master": {
+     "sha": "7b9f265a93d9e95bf4c91294848102ba03643d44",
+     "tipDate": "2026-08-05",
+     "unpushed": 0
+    },
+    "state-2026-04-30": {
+     "sha": "bd103d619341dbb36de0fa357d85cd417542701e",
+     "tipDate": "2026-04-30",
+     "unpushed": 0
+    }
+   },
+   "untracked": [
+    ".codegraph/.gitignore"
+   ],
+   "dirty": [],
+   "submodules": {}
+  }
+ }
+}
