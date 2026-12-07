@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from bugfix_contracts.routing import RouteDecision
+from bugfix_contracts.routing import RouteDecision, require_reader_compatible
 
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
 from bugfix_contracts.repair import AnalysisSearchRecord
@@ -170,6 +170,8 @@ class CodeKnowledge(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     schemaVersion: Literal["0.4.0"]
+    minReaderVersion: Optional[str] = None
+    """读懂本产物所需最低读取者版本；缺省表示任何读取者都够用。"""
     productLine: str = Field(min_length=1)
     workDir: str = Field(min_length=1)
     investigationRuns: list[dict[str, Any]] = Field(default_factory=list)
@@ -188,6 +190,13 @@ class CodeKnowledge(BaseModel):
     capabilities: Capabilities = Field(default_factory=Capabilities)
     defectCodeMatches: list[DefectCodeMatch] = Field(default_factory=list)
 
+    @model_serializer(mode="wrap")
+    def _serialize_knowledge(self, handler):
+        payload = handler(self)
+        if payload.get("minReaderVersion") is None:
+            payload.pop("minReaderVersion", None)
+        return payload
+
 
 class MatchParseResult(BaseModel):
     """不可信模型响应对单票的分层校验结果；不直接写业务文件。"""
@@ -203,11 +212,26 @@ class MatchParseResult(BaseModel):
 
 
 def validate_code_knowledge(data: Any) -> CodeKnowledge:
-    return CodeKnowledge.model_validate(data)
+    """按契约校验 ``code-knowledge`` 载荷。
+
+    Raises:
+        IncompatibleArtifactError: 产物声明的最低读取者版本高于本构建。
+    """
+    knowledge = CodeKnowledge.model_validate(data)
+    require_reader_compatible(knowledge)
+    return knowledge
 
 
 def safe_validate_code_knowledge(data: Any) -> tuple[bool, CodeKnowledge | str]:
+    """校验失败返回 ``(False, 原因)``。
+
+    Raises:
+        IncompatibleArtifactError: 产物需要更新读取者。它不是格式错误，不能降级成
+            「校验未通过」，否则调用方会带着不认识的字段继续写入。
+    """
     try:
-        return True, CodeKnowledge.model_validate(data)
+        knowledge = CodeKnowledge.model_validate(data)
     except Exception as e:  # noqa: BLE001
         return False, str(e)
+    require_reader_compatible(knowledge)
+    return True, knowledge

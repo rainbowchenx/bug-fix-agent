@@ -4,7 +4,12 @@ from typing import Any, Literal, Optional, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from bugfix_contracts.routing import AcceptanceCriterion, SearchHint, RouteDecision
+from bugfix_contracts.routing import (
+    AcceptanceCriterion,
+    RouteDecision,
+    SearchHint,
+    require_reader_compatible,
+)
 
 from bugfix_contracts.repair import (
     Claim,
@@ -214,6 +219,8 @@ class AnalysisReport(BaseModel):
     batchWorktree: Optional[str] = None
     batchBranch: Optional[str] = None
     schemaVersion: Literal["0.4.0"]
+    minReaderVersion: Optional[str] = None
+    """读懂本报告所需最低读取者版本；缺省表示任何读取者都够用。"""
     productLine: str = Field(min_length=1)
     workDir: str = Field(min_length=1)
     generatedAt: str = Field(min_length=1)
@@ -224,6 +231,13 @@ class AnalysisReport(BaseModel):
     summary: Optional[ReportSummary] = None
     boundSkills: list[str] = Field(default_factory=list)
     tickets: list[TicketReport]
+
+    @model_serializer(mode="wrap")
+    def _serialize_report(self, handler):
+        payload = handler(self)
+        if payload.get("minReaderVersion") is None:
+            payload.pop("minReaderVersion", None)
+        return payload
 
 
 class AnalysisSnapshot(BaseModel):
@@ -242,14 +256,29 @@ class AnalysisSnapshot(BaseModel):
 
 
 def validate_analysis_report(data: Any) -> AnalysisReport:
-    return AnalysisReport.model_validate(data)
+    """按契约校验 ``analysis-report`` 载荷。
+
+    Raises:
+        IncompatibleArtifactError: 报告声明的最低读取者版本高于本构建。
+    """
+    report = AnalysisReport.model_validate(data)
+    require_reader_compatible(report)
+    return report
 
 
 def safe_validate_analysis_report(data: Any) -> tuple[bool, AnalysisReport | str]:
+    """校验失败返回 ``(False, 原因)``。
+
+    Raises:
+        IncompatibleArtifactError: 报告需要更新读取者。它不是格式错误，不能降级成
+            「校验未通过」，否则调用方会带着不认识的字段继续写入。
+    """
     try:
-        return True, AnalysisReport.model_validate(data)
+        report = AnalysisReport.model_validate(data)
     except Exception as e:  # noqa: BLE001
         return False, str(e)
+    require_reader_compatible(report)
+    return True, report
 
 
 def normalize_root(root: dict) -> dict:

@@ -12,6 +12,7 @@ from bugfix_contracts.analysis_report import (
     AnalysisReport,
     validate_analysis_report,
 )
+from bugfix_contracts.routing import IncompatibleArtifactError
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 
@@ -20,6 +21,10 @@ def load_analysis_report(root: Path | str, *, allow_rebuild_on_error: bool = Tru
     """读取汇总报告。
 
     JSON 截断/损坏返回 None 以便重建；不支持的 schemaVersion 仍抛出，避免误用旧汇总。
+
+    Raises:
+        IncompatibleArtifactError: 报告需要更新读取者。不能降级成重建——重建只会
+            带着本构建不认识的字段继续写入。
     """
     path = Path(root) / "analysis-report.json"
     if not path.is_file():
@@ -31,6 +36,8 @@ def load_analysis_report(root: Path | str, *, allow_rebuild_on_error: bool = Tru
         return None
     try:
         return validate_analysis_report(data)
+    except IncompatibleArtifactError:
+        raise
     except (ValueError, TypeError):
         version = data.get("schemaVersion") if isinstance(data, dict) else None
         if not allow_rebuild_on_error or (
@@ -47,7 +54,11 @@ def rebuild_analysis_report_from_snapshots(
     work_dir: str = "",
     apply_fix: bool = False,
 ) -> Optional[AnalysisReport]:
-    """用各票 latest 指向的 analysis 快照重建汇总，跳过损坏票。"""
+    """用各票 latest 指向的 analysis 快照重建汇总，跳过损坏票。
+
+    Raises:
+        IncompatibleArtifactError: 重建结果需要更新读取者。
+    """
     base = Path(root)
     defects = base / "defects"
     if not defects.is_dir():
@@ -84,6 +95,8 @@ def rebuild_analysis_report_from_snapshots(
     }
     try:
         return validate_analysis_report(payload)
+    except IncompatibleArtifactError:
+        raise
     except (ValueError, TypeError):
         return None
 

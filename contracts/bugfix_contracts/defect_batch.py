@@ -8,7 +8,11 @@ from typing import Any, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
-from bugfix_contracts.routing import AcceptanceCriterion, SearchHint
+from bugfix_contracts.routing import (
+    AcceptanceCriterion,
+    SearchHint,
+    require_reader_compatible,
+)
 
 DEFECT_BATCH_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 
@@ -150,12 +154,21 @@ class DefectBatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     schemaVersion: Literal["0.4.0"]
+    minReaderVersion: Optional[str] = None
+    """读懂本批次所需最低读取者版本；缺省表示任何读取者都够用。"""
     productLine: str
     posture: Posture = "beta"
     generatedAt: str
     funnel: dict[str, int]
     clusters: list[BatchCluster]
     tickets: list[BatchTicket]
+
+    @model_serializer(mode="wrap")
+    def _serialize_batch(self, handler):
+        payload = handler(self)
+        if payload.get("minReaderVersion") is None:
+            payload.pop("minReaderVersion", None)
+        return payload
 
 
 def validate_defect_batch(data: Any) -> DefectBatch:
@@ -169,15 +182,26 @@ def validate_defect_batch(data: Any) -> DefectBatch:
 
     Raises:
         ValidationError: 字段或类型不符合 v0.1 契约。
+        IncompatibleArtifactError: 批次声明的最低读取者版本高于本构建。
     """
-    return DefectBatch.model_validate(data)
+    batch = DefectBatch.model_validate(data)
+    require_reader_compatible(batch)
+    return batch
 
 
 def safe_validate_defect_batch(data: Any) -> tuple[bool, DefectBatch | str]:
+    """校验失败返回 ``(False, 原因)``。
+
+    Raises:
+        IncompatibleArtifactError: 批次需要更新读取者。它不是格式错误，不能降级成
+            「校验未通过」，否则调用方会带着不认识的字段继续写入。
+    """
     try:
-        return True, DefectBatch.model_validate(data)
+        batch = DefectBatch.model_validate(data)
     except Exception as e:  # noqa: BLE001
         return False, str(e)
+    require_reader_compatible(batch)
+    return True, batch
 
 
 # 路径 / 已解析 dict / 已构造模型 —— 三种入口都用它标注。
@@ -190,10 +214,16 @@ def load_defect_batch(value: DefectBatchInput) -> DefectBatch:
     住在 ``contracts/`` 而不是 ``workflow/`` 或 ``defect_batch/``：``apply-review``
     （图外，Agent-1）和 LangGraph 父编排（平台侧）都要用它，两侧共享的只有
     ``contracts/``。放错一侧就会把另一侧本不该有的模块拖进产物。
+
+    Raises:
+        IncompatibleArtifactError: 批次声明的最低读取者版本高于本构建。
     """
     if isinstance(value, DefectBatch):
-        return value
-    if isinstance(value, dict):
-        return validate_defect_batch(value)
-    data = json.loads(Path(value).read_text(encoding="utf-8"))
-    return validate_defect_batch(data)
+        batch = value
+    elif isinstance(value, dict):
+        batch = validate_defect_batch(value)
+    else:
+        data = json.loads(Path(value).read_text(encoding="utf-8"))
+        batch = validate_defect_batch(data)
+    require_reader_compatible(batch)
+    return batch

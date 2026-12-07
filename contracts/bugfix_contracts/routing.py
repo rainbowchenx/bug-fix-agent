@@ -1,8 +1,47 @@
 """Shared inputs and decisions for adaptive defect investigation."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+READER_VERSION = "1.0"
+"""本构建能正确解释的产物格式版本。
+
+产物用 ``minReaderVersion`` 声明「读我需要多新的代码」。缺省表示任何读取者都够用，
+现存产物因此全部保持可读；只有 adaptive 路径写出的产物才会声明它。
+"""
+
+
+class IncompatibleArtifactError(ValueError):
+    """产物要求的读取者比本构建新；继续写入会静默丢掉它依赖的字段。"""
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    parts = version.split(".")
+    if not parts or any(not part.isdigit() for part in parts):
+        raise IncompatibleArtifactError(f"unreadable minReaderVersion: {version!r}")
+    numbers = [int(part) for part in parts]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def check_reader_version(required: str | None) -> None:
+    """拒绝需要更新读取者的产物。
+
+    尾随零不改变比较结果：``1.0`` 与 ``1.0.0`` 等价。
+    """
+    if required is None:
+        return
+    if _version_key(required) > _version_key(READER_VERSION):
+        raise IncompatibleArtifactError(
+            f"artifact requires reader {required}; this build reads {READER_VERSION}"
+        )
+
+
+def require_reader_compatible(artifact: Any) -> None:
+    """对已校验的契约模型做读取者门禁；模型没有该字段时放行。"""
+    check_reader_version(getattr(artifact, "minReaderVersion", None))
 
 
 class AcceptanceCriterion(BaseModel):

@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from bugfix_contracts.analysis_report import AnalysisReport
+from bugfix_contracts.routing import require_reader_compatible
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot, snapshot_digest
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy, store_lock
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
@@ -40,6 +41,7 @@ def _commit_locked(root: Path, defect_id: str) -> str:
     report = AnalysisReport.model_validate_json(
         (root / "analysis-report.json").read_text(encoding="utf-8")
     )
+    require_reader_compatible(report)
     reviewed = next((item for item in report.tickets if item.defectId == defect_id), None)
     if reviewed != ticket:
         raise ValueError(f"Report is stale for {defect_id}; latest attempt is {attempt.attemptId}")
