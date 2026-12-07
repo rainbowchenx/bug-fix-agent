@@ -249,10 +249,17 @@ can_repair      = ... and salvage_turns > 0
 
 #### 07 · 建立三种 profile 的边界识别
 
-- [ ] 依赖 11。消费 `cartographer/architecture.py` 的三个 _map_* 实现和 bindings，先用薄函数补充缺口，有独立逻辑再拆目录。统一输出入口、归属仓、模块或进程、消费者、跨界证据及缺失项。规则只认实际引用，不能根据根目录名称决定等级。
-- [ ] Device Web 区分 PC/mobile、Mixin、能力集。微前端区分宿主、同仓和子仓、共享包。Electron 区分 Renderer、preload、Main、外部 Node。无法确定 profile 时保留 unknown 和待核查边界。
-- [ ] 同步调整 `analyst/attempt.py::_repair_targets` 与提案、引用和工作区映射。仓根相对路径与仓内路径成对传递，旧裸路径仅兼容唯一归属。保留子模块挂载检查和多仓交付限制。
-- [ ] **验收**　同一局部改动在三类项目均可判局部。camera 同仓多模块识别正确。跨进程探查不等于需要改协议。缺子仓或 preload 时不编造调用链。每个结论带可定位证据或明确未知。覆盖两仓同名文件、反斜线、嵌套子模块和未挂载目标。歧义时零编辑，指定归属后只改预期仓。
+- [x] 依赖 11。消费 `cartographer/architecture.py` 的三个 _map_* 实现和 bindings，先用薄函数补充缺口，有独立逻辑再拆目录。统一输出入口、归属仓、模块或进程、消费者、跨界证据及缺失项。规则只认实际引用，不能根据根目录名称决定等级。
+- [x] Device Web 区分 PC/mobile、Mixin、能力集。微前端区分宿主、同仓和子仓、共享包。Electron 区分 Renderer、preload、Main、外部 Node。无法确定 profile 时保留 unknown 和待核查边界。
+- [x] 同步调整 `analyst/attempt.py::_repair_targets` 与提案、引用和工作区映射。仓根相对路径与仓内路径成对传递，旧裸路径仅兼容唯一归属。保留子模块挂载检查和多仓交付限制。
+- [x] **验收**　同一局部改动在三类项目均可判局部。camera 同仓多模块识别正确。跨进程探查不等于需要改协议。缺子仓或 preload 时不编造调用链。每个结论带可定位证据或明确未知。覆盖两仓同名文件、反斜线、嵌套子模块和未挂载目标。歧义时零编辑，指定归属后只改预期仓。
+  - 新增 `P/agents/cartographer/boundaries.py`（薄函数，不拆目录）：`repo_of()` 最长前缀定归属仓、`annotate()` 在 `map_architecture` 末尾统一标注、`_end_of()`、`_missing()`。契约扩展向后兼容：`ArchModule` 增可选 `repo/boundary/consumer/end`，`Architecture` 增 `gaps`；`model_serializer` 里"空即不写"，旧产物重算摘要逐字节不变（有测试）。
+  - **子仓只认 `.gitmodules` 的 gitlink**：hct 的 21 个 app 从 `same-repo` 纠正为 `submodule`，消费者统一是 `.:shell`；无 `.gitmodules` 的同仓 app 保持 `same-repo`。
+  - **消费者只在确实存在时写**：led 没有 `jsWebControl`，route 模块 consumer 留空并报 `capability-bridge-missing`，不再凭空声称"由 device_bridge 消费"。宿主在仓外（`root-application.js` 空/缺失）报 `host-outside-repo` + consumer `host:outside-repo`。
+  - **Electron 外部 Node 只由 `fork` 绑定产生**；缺 preload 记 `preload-missing`，不写 renderer→preload→main 那条不存在的链。未知 profile 保留 `profile-unknown` + `boundaries-unverified`，模块不填 boundary。
+  - Device Web：PC/mobile 只由真实入口文件名判定（`main-pc.js` / `APP-pc.vue` / `Router/pc.js`），transport 实测各 2 个入口；Mixin 记为 `shared=True` 的独立模块，不当视图。
+  - `_repair_targets` 改为返回 `RepairTarget(repo, path)` 对：显式 `repoPath` > 定位候选唯一归属 > 旧裸路径（仅唯一归属）；多仓同名裸路径直接 `ValueError`，被既有 `except (OSError, ValueError, RuntimeError)` 捕获 → `edit_ready=False` + `deliveryError`，实现"歧义即零编辑"。提案、`repairTargets` 与 batch 挂载用同一对，绝对路径不再静默清洗而是拒绝。
+  - 回归：`tests/platform/test_boundaries.py` 14 例、`tests/platform/test_repair_targets.py` 13 例（含两仓同名端到端：拒绝编辑、两仓 SHA 与文件一个字节不动）。全量 996 通过、4 跳过。
 
 #### 08 · 实现有时间上限的轻量定位
 

@@ -141,23 +141,135 @@ class TicketCheckout:
     bases: dict[str, str] | None = None
 
 
-def _repair_targets(entry: dict[str, Any], analyzed_root: Path, source: Path) -> tuple[Path, ...]:
-    candidates: dict[str, Path] = {}
+@dataclass(frozen=True)
+class RepairTarget:
+    """修复目标：仓根相对路径 + 仓内路径，成对保留归属。
+
+    只给裸路径时无法判断属于哪个仓——多仓取其一会改错仓，因此在解析阶段就要求
+    唯一归属；有歧义必须由提案显式给出 ``repoPath``。
+    """
+
+    repo: str
+    path: str
+
+    @property
+    def rel(self) -> Path:
+        """workDir 相对路径（工作区比对、batch 挂载都用它）。"""
+        clean = self.path.replace(chr(92), "/").strip("/")
+        if self.repo in ("", "."):
+            return Path(clean)
+        return Path(self.repo.replace(chr(92), "/").strip("/")) / clean
+
+    def as_dict(self) -> dict[str, str]:
+        return {"repoPath": self.repo or ".", "path": self.path}
+
+
+def _norm_rel(raw: object) -> str:
+    return str(raw or "").replace(chr(92), "/").strip()
+
+
+def _reject_absolute(field: str, value: str) -> None:
+    """仓根和仓内路径都必须是相对路径；绝对路径一律拒绝，不做静默清洗。"""
+    if not value:
+        return
+    raw = value.replace(chr(92), "/")
+    if raw.startswith("/") or (len(raw) > 1 and raw[1] == ":"):
+        raise ValueError(f"Repair target {field} must be relative: {value}")
+
+
+def _repo_of_path(path: str, roots: Sequence[Any]) -> Optional[str]:
+    """路径归属仓（最长前缀）。``None`` 表示多个仓同长前缀，无法判定。"""
+    best: Optional[str] = None
+    best_len = -1
+    tied = False
+    for root in roots:
+        recorded = _norm_rel(getattr(root, "path", None) or ".")
+        base = recorded.strip("/")
+        if base in ("", "."):
+            if best is None:
+                best, best_len, tied = ".", 0, False
+            continue
+        if path == base or path.startswith(f"{base}/"):
+            if len(base) > best_len:
+                best, best_len, tied = recorded, len(base), False
+            elif len(base) == best_len:
+                tied = True
+    return None if tied else best
+
+
+def _repair_targets(
+    entry: dict[str, Any],
+    analyzed_root: Path,
+    source: Path,
+    roots: Sequence[Any] = (),
+) -> tuple[RepairTarget, ...]:
+    """解析修复目标为 (仓根, 仓内路径) 对。
+
+    优先级：显式 ``repoPath`` > 命中定位候选的唯一归属 > 旧裸路径（唯一归属时）。
+    歧义直接拒绝——宁可不编辑，也不能改错仓。
+    """
+    owned: dict[tuple[str, str], None] = {}
+    by_path: dict[str, set[str]] = {}
     for candidate in (entry.get("localization") or {}).get("candidates") or []:
-        if candidate.get("path"):
-            path = candidate["path"].replace(chr(92), "/")
-            candidates.setdefault(path, Path(candidate.get("repoPath") or ".") / path)
+        rel = _norm_rel(candidate.get("path"))
+        if not rel:
+            continue
+        repo = _norm_rel(candidate.get("repoPath") or ".") or "."
+        owned.setdefault((repo, rel.strip("/")), None)
+        by_path.setdefault(rel.strip("/"), set()).add(repo)
+
     proposed = (entry.get("proposedFix") or {}).get("targetFiles") or ()
-    paths = [str(item).replace(chr(92), "/") for item in proposed]
-    targets = {}
-    for path in ([candidates.get(item, Path(item)) for item in paths] if paths else candidates.values()):
+    pairs: list[RepairTarget] = []
+    for item in proposed or [None]:
+        if item is None:
+            pairs.extend(RepairTarget(repo, path) for repo, path in owned)
+            continue
+        if isinstance(item, dict):
+            repo = _norm_rel(item.get("repoPath") or item.get("repo") or ".") or "."
+            raw_path = _norm_rel(item.get("path"))
+            if not raw_path.strip("/"):
+                raise ValueError(f"Repair target has no path: {item}")
+            _reject_absolute("repoPath", repo)
+            _reject_absolute("path", raw_path)
+            pairs.append(RepairTarget(repo, raw_path.strip("/")))
+            continue
+        raw = _norm_rel(item).strip("/")
+        if not raw:
+            continue
+        if (("." , raw) in owned) or (raw in by_path):
+            repos = by_path.get(raw) or {repo for repo, rel in owned if rel == raw}
+            if len(repos) > 1:
+                raise ValueError(
+                    f"Repair target is ambiguous in {len(repos)} repos: {raw}. "
+                    "Specify repoPath so the fix lands in the intended repo."
+                )
+            pairs.append(RepairTarget(next(iter(repos)), raw))
+            continue
+        # 旧裸路径：只有归属唯一时才接受（多仓同名文件在这里就拒绝）。
+        repo = _repo_of_path(raw, roots) if roots else "."
+        if repo is None:
+            raise ValueError(
+                f"Repair target is ambiguous between repos: {raw}. Specify repoPath."
+            )
+        # 裸路径可能是 workDir 相对（``second/route.ts``）：拆出仓根，别重复拼前缀。
+        base = _norm_rel(repo).strip("/")
+        path = raw[len(base) + 1:] if base not in ("", ".") and raw.startswith(f"{base}/") else raw
+        pairs.append(RepairTarget(repo, path or raw))
+
+    targets: dict[Path, None] = {}
+    unique: list[RepairTarget] = []
+    for target in dict.fromkeys(pairs):
+        rel = target.rel
         # allow relative repo paths in JSON, including new files, but no escapes
-        if path.is_absolute() or ".." in path.parts or any(
-            not (root / path).resolve().is_relative_to(root) for root in (analyzed_root, source)
+        if rel.is_absolute() or ".." in rel.parts or any(
+            not (root / rel).resolve().is_relative_to(root) for root in (analyzed_root, source)
         ):
-            raise ValueError(f"Repair target is outside the workspace: {path}")
-        targets[path] = None
-    return tuple(targets)
+            raise ValueError(f"Repair target is outside the workspace: {rel}")
+        if rel in targets:
+            continue
+        targets[rel] = None
+        unique.append(target)
+    return tuple(unique)
 
 
 def _changed_checkout_input(analyzed: Path, checkout: Path, targets: tuple[Path, ...]) -> Path | None:
@@ -554,7 +666,10 @@ def _run_matched_ticket(
             if ev.validity == "valid" and ev.path and ev.category == "code_observation"
         )
         try:
-            targets = _repair_targets(entry, analyzed, source)
+            repair_targets = _repair_targets(entry, analyzed, source, code_knowledge.repoRoots)
+            targets = tuple(target.rel for target in repair_targets)
+            # 提案、引用与工作区映射用同一对 (repoPath, path)，事后可审计改的是哪个仓。
+            entry["repairTargets"] = [target.as_dict() for target in repair_targets]
             if inputs.batch:
                 try:
                     inputs.batch.check_ready()
