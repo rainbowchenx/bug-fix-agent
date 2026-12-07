@@ -138,6 +138,15 @@ class ArchModule(BaseModel):
     role: Optional[str] = None
     shared: Optional[bool] = None
     notes: Optional[str] = None
+    # 归属仓（workDir 相对；``""`` 表示 workDir 自身）。多仓批次据此定改动范围。
+    repo: Optional[str] = None
+    # 边界种类：renderer / preload / main / ipc-domain / external-node /
+    # host / submodule / nested-app / same-repo / shared / capability …
+    boundary: Optional[str] = None
+    # 实际消费者（宿主、preload、device_bridge）；无证据则留空，不猜。
+    consumer: Optional[str] = None
+    # PC / mobile；只由实际入口文件名判定。
+    end: Optional[str] = None
 
 
 class TechStack(BaseModel):
@@ -150,6 +159,8 @@ class Architecture(BaseModel):
     summary: str = ""
     entryPoints: list[str] = Field(default_factory=list)
     modules: list[ArchModule] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)
+    """缺失的边界（缺 preload、缺能力对象、profile 未知等）。只记未知，不补造。"""
 
 
 class Conventions(BaseModel):
@@ -195,6 +206,17 @@ class CodeKnowledge(BaseModel):
         payload = handler(self)
         if payload.get("minReaderVersion") is None:
             payload.pop("minReaderVersion", None)
+        # 新增的可选边界字段一律"空即不写"：旧产物重算摘要必须逐字节不变。
+        arch = payload.get("architecture")
+        if isinstance(arch, dict):
+            if not arch.get("gaps"):
+                arch.pop("gaps", None)
+            for module in arch.get("modules") or ():
+                if not isinstance(module, dict):
+                    continue
+                for key in ("repo", "boundary", "consumer", "end"):
+                    if module.get(key) is None:
+                        module.pop(key, None)
         return payload
 
 

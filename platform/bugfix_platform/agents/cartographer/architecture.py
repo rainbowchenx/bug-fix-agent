@@ -70,6 +70,8 @@ class MappedArchitecture:
     entry_points: list[str] = field(default_factory=list)
     modules: list[ArchModule] = field(default_factory=list)
     bindings: list[dict[str, Any]] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
+    """缺失边界（缺 preload / 缺能力对象 / 未知 profile）；只记未知，不补造。"""
 
 
 def map_architecture(
@@ -102,7 +104,10 @@ def map_architecture(
             mapped.modules.append(
                 ArchModule(id=rr.path or "root", path=rr.path or ".", role="repo_root")
             )
-    return mapped
+    # 三种 profile 统一标注：归属仓、进程边界、消费者、PC/mobile 端与缺失项。
+    from bugfix_platform.agents.cartographer.boundaries import annotate
+
+    return annotate(root, mapped, profile=profile, repo_roots=repo_roots)
 
 
 def attach_spec_pointers(
