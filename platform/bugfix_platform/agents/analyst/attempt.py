@@ -55,7 +55,7 @@ from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner
 from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill
 from bugfix_platform.sdk.skill_session import SkillShellChecks
-from bugfix_platform.sdk.turn_budget import TicketTurnBudget
+from bugfix_platform.sdk.turn_budget import TicketTurnBudget, resolve_ticket_limit
 
 
 @dataclass
@@ -322,7 +322,8 @@ def _run_matched_ticket(
     }
     analyze_session: Optional[str] = None
     usage = None
-    turn_budget = TicketTurnBudget(configured_limit=inputs.agent3_max_turns)
+    limit, limit_source = resolve_ticket_limit(inputs.agent3_max_turns)
+    turn_budget = TicketTurnBudget(configured_limit=limit, source=limit_source)
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
@@ -370,6 +371,12 @@ def _run_matched_ticket(
             tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
+    if previous_used := (previous_payload or {}).get("sdkTurnBudget", {}).get("used"):
+        # 重启后续跑同一逻辑尝试：沿用已用轮次，不重新发满预算。
+        try:
+            turn_budget.restore(int(previous_used))
+        except (TypeError, ValueError):
+            pass
     waiting_for_feedback = bool(
         match and match.investigationDisposition == "waiting_feedback"
         and match.investigationStatus == "complete" and match.storageStatus == "saved" and match.openQuestions
@@ -769,6 +776,7 @@ def _run_matched_ticket(
         attempt = attempt.model_copy(update={"baselineShas": baselines})
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
+    entry["sdkTurnBudget"] = turn_budget.describe()
     if usage is not None:
         usage.reusedReferences = len(upstream)
         usage.upstreamReferencesUsed = len({

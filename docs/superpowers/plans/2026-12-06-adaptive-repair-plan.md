@@ -290,9 +290,15 @@ can_repair      = ... and salvage_turns > 0
 
 #### 09 · 共用已有预算并限制重复补查
 
-- [ ] 依赖 06。复用 `P/sdk/turn_budget.py`。将同一逻辑尝试的已用量传过局部核查、补查后分析、问答收尾和恢复。保留已有 CLI、环境变量及默认值解析，记录实际值。区分请求上限、整票上限、原始 SDK turns 和实际扣量。
-- [ ] P0 最多一次额外 Agent2 补查。直接进入所需范围，范围收窄后继续当前修复。用动作返回值和现有进度实现。复用原候选循环。重复导入同一反馈不得刷新预算。Agent2 组调用单列。
-- [ ] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。
+- [x] 依赖 06。复用 `P/sdk/turn_budget.py`。将同一逻辑尝试的已用量传过局部核查、补查后分析、问答收尾和恢复。保留已有 CLI、环境变量及默认值解析，记录实际值。区分请求上限、整票上限、原始 SDK turns 和实际扣量。
+- [x] P0 最多一次额外 Agent2 补查。直接进入所需范围，范围收窄后继续当前修复。用动作返回值和现有进度实现。复用原候选循环。重复导入同一反馈不得刷新预算。Agent2 组调用单列。
+- [x] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。
+  - `sdk/turn_budget.py` 扩成四个口径分开记：`requested`（请求上限）/ `configured_limit + source`（整票上限及来源）/ `reported`（原始 SDK turns）/ `charged`（实际扣量），每次调用连同 `stage` 进 `history`，`describe()` 写进 attempt 的 `sdkTurnBudget`。
+  - `resolve_ticket_limit(cli, env)`：`cli > 环境 BUGFIX_AGENT3_MAX_TURNS > 默认 24`，非法值（非数字、<2）忽略；来源写入产物。
+  - `probe_offer()`：L1 局部核查单独短请求 `PROBE_MAX_TURNS = 6`，仍受整票余额与预留约束（剩 2 轮时只给 1，剩 1 轮给 0）。
+  - 重启恢复：attempt 从父尝试的 `sdkTurnBudget.used` `restore()` 一次，重复导入同一反馈不得再刷新（第二次 `restore` 抛错）。
+  - Agent2 组调用仍是独立的 `BUGFIX_CARTOGRAPHY_*` 预算，不占 Agent3 整票额度（`_aggregate_billing` 里单列）。
+  - 回归：`tests/platform/test_turn_budget_shared.py` 12 例（14/5→offer 8、只剩 1 轮停发、三种来源、短请求、四口径、异常大 reported 截断、传输中断按最坏扣、恢复一次、收尾/补救阶段标注、L3 不绕过上限、分析耗尽不影响独立改码）。全量 1039 通过、4 跳过。
 
 #### 10 · 持久化决策链与最小指标
 
