@@ -263,9 +263,14 @@ can_repair      = ... and salvage_turns > 0
 
 #### 08 · 实现有时间上限的轻量定位
 
-- [ ] 依赖 02、07、11。通过 Agent2 公开入口复用 `P/sdk/{source_search,codegraph}.py` 和 `cartographer/match.py`。先查精确键与入口，再查消费者及有限相邻引用。返回候选、源码片段引用、已查范围、竞争解释、耗时和终止原因。
-- [ ] 使用可配置截止时间、候选数和读取量。试点可先用 30 秒、最多 3 个主候选。代码图未就绪时使用可用本地搜索，避免为快速路径同步等待完整建图。排除生成物，校验路径所属仓和工作区边界。检查 `cartographer/run.py`、`analyst/run.py` 及 `analyst/attempt.py` 的 ensure_codegraph 调用，L1 全链不得重新同步建图。已有索引须核实适用基线。
-- [ ] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。
+- [x] 依赖 02、07、11。通过 Agent2 公开入口复用 `P/sdk/{source_search,codegraph}.py` 和 `cartographer/match.py`。先查精确键与入口，再查消费者及有限相邻引用。返回候选、源码片段引用、已查范围、竞争解释、耗时和终止原因。
+- [x] 使用可配置截止时间、候选数和读取量。试点可先用 30 秒、最多 3 个主候选。代码图未就绪时使用可用本地搜索，避免为快速路径同步等待完整建图。排除生成物，校验路径所属仓和工作区边界。检查 `cartographer/run.py`、`analyst/run.py` 及 `analyst/attempt.py` 的 ensure_codegraph 调用，L1 全链不得重新同步建图。已有索引须核实适用基线。
+- [x] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。
+  - 新增 `P/agents/cartographer/localize.py`：`localize_ticket()` 分阶段（文件名 → 入口 → 内容 → 相邻引用），命中即停；`LocalizeBudget(seconds=30, max_candidates=3, max_reads=40)` 全可配；复用任务 11 的共享文件表，不重走盘。
+  - **不同步建图**：只调 `has_codegraph_index()` 做只读判定，`index_state()` 返回 `ready`/`missing`；缺索引降级本地搜索，测试里给 `index_state` 打桩为"被调用即失败"证明没碰 `ensure_codegraph`。已知调用点：`cartographer/run.py`（已收敛到共享基线一处）、`analyst/run.py:133`、`analyst/attempt.py:197` —— 后两处属批次 E 任务 19 的接线范围，本任务不动它们的行为。
+  - **只有路径词不算定位**：`located` 要求至少一行非注释、非泛词的代码级证据；`stop_reason` 区分 `found/weak_only/path_only/read_budget/empty/timeout`。中文泛词（"加载""配置"，<4 字）与注释行一律记弱证据，`led` 的 `LED.ts` 文件名命中因此停在 `path_only`。
+  - 真实仓实测（无模型调用）：hct 票 0.83s 读 40 文件 —— `read_budget`、未定位（该票 token 全是泛词，诚实报没找到）；transport 票 0.12s 命中 `src/APP-pc.vue` 的 `bSupportRapidConfig`；led 票 0.07s。对照 SDK 段 433~542s。
+  - 回归：`tests/platform/test_localize.py` 15 例（精确命中、候选上限与竞争解释、同名不同仓、路径词不定位、泛词/注释弱证据、零结果、替身时钟超时保留部分结果、索引不可用、读取量上限、阶段顺序、无模型调用、三类夹具）。全量 1011 通过、4 跳过。
 
 ### 批次 C · 可解释路由与按需调查
 
