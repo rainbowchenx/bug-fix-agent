@@ -27,7 +27,10 @@ class SnapshotConflict(ValueError):
 def snapshot_digest(payload: dict[str, Any]) -> str:
     body = {k: v for k, v in payload.items() if k != "digest"}
     if isinstance(ticket := body.get("ticketReport"), dict):
-        added_optional = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage", "routeDecision"}
+        added_optional = {
+            "baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage",
+            "routeDecision", "sdkTurnBudget", "decisionLedger",
+        }
         ticket = {
             key: value for key, value in ticket.items() if key not in added_optional or value is not None
         }

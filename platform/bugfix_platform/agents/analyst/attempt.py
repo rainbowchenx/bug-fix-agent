@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from bugfix_platform.agents.analyst.commit_message import normalize_commit_messa
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
+from bugfix_platform.agents.analyst.ledger import TicketLedger, record_route
 from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_ticket, semantic_review
 from bugfix_platform.agents.analyst.report import render_report, resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
@@ -324,6 +326,7 @@ def _run_matched_ticket(
     usage = None
     limit, limit_source = resolve_ticket_limit(inputs.agent3_max_turns)
     turn_budget = TicketTurnBudget(configured_limit=limit, source=limit_source)
+    ledger = TicketLedger()
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
@@ -397,6 +400,9 @@ def _run_matched_ticket(
         })
     elif inputs.remaining is None or inputs.remaining > 0:
         analyze_max_turns = inputs.agent3_max_turns or resolve_analyze_max_turns()
+        analyze_started = time.monotonic()
+        ledger.record(kind="analyze", defect_id=ticket.defectId, phase="start",
+                      attempt_id=analysis_attempt_id, budget=turn_budget.describe())
         result = runner(
             AnalyzeRequest(
                 work_dir=work_dir,
@@ -447,6 +453,19 @@ def _run_matched_ticket(
             note_bits.append(result.detail)
         loc["notes"] = "; ".join(note_bits)
         entry["localization"] = loc
+        ledger.record(
+            kind="analyze", defect_id=ticket.defectId, phase="end",
+            attempt_id=analysis_attempt_id,
+            elapsed_seconds=time.monotonic() - analyze_started,
+            calls=len(turn_budget.history),
+            usage_source="sdk_result" if result.usage is not None else "unknown",
+            budget=turn_budget.describe(),
+            input_refs=[f"candidate:{c.repoPath}/{c.path}" for c in (match.candidates if match else ())],
+            level_after=(match.routeDecision.level if match is not None and match.routeDecision else None),
+            policy_version=(match.routeDecision.policyVersion if match is not None and match.routeDecision else None),
+            roots=(work_dir, out_dir or ""),
+            detail=result.detail,
+        )
         if inputs.remaining is not None:
             inputs.remaining -= 1
     entry = _persist_candidate_snippets(Path(work_dir), entry)
@@ -777,6 +796,18 @@ def _run_matched_ticket(
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
     entry["sdkTurnBudget"] = turn_budget.describe()
+    if len(ledger):
+        from bugfix_platform.agents.analyst.ledger import summarize
+
+        entry["decisionLedger"] = summarize(ledger.events)
+        if out_dir and analysis_attempt_id:
+            try:
+                ledger.write(
+                    Path(out_dir) / "defects" / ticket.defectId
+                    / "attempts" / analysis_attempt_id
+                )
+            except OSError:
+                pass  # 账本写不进去不能影响交付结论
     if usage is not None:
         usage.reusedReferences = len(upstream)
         usage.upstreamReferencesUsed = len({
