@@ -140,7 +140,51 @@ hct 每次提交有一条 `chore(codegraph)` 保留：它只改 `.codegraph/.git
 
 代价：`.codegraph/` 索引对应旧源码，需重建；业务仓停在缺陷时代，不能用于验证「已修复」结论。
 
-**模型分歧（待定）。** 归档基线实际用 `EB-Minimax-M4`（从归档包各报告 `runtimeProfile.modelId` 读出），而 `~/.claude/settings.json` 在 15:06 已被改成 `EB-DeepSeek-Flash`（五个变量全部）。换模型后 legacy 对照不成立，需重跑基线（三类约 $11.5）才能比较。清单同时记录两个值，来源逐项标注。
+**模型：定为 `EB-DeepSeek-Flash`（2026-12-07 决定）。** 归档的上一轮基线实际用 `EB-Minimax-M4`（从归档包各报告 `runtimeProfile.modelId` 读出）；`~/.claude/settings.json` 早于本决定已把五个模型变量全部换成 `EB-DeepSeek-Flash`。换模型后旧对照不成立，因此三类各 1 票在与冻结一致的缺陷时代代码上重跑，票号、profile、`cartography-mode`/`analyze-mode`(=sdk)、预算与 `apply_fix=False` 全部保持一致，只有模型与基线两处不同，结果才可比。决定写进清单的 `platform.modelDecision`，两个模型值都保留、来源逐项标注。
+
+DeepSeek 在缺陷时代代码上的重跑结果（每类 1 票，`--ticket-ids` 指定，`apply_fix=False`）：
+
+| 仓 | 候选 | 事实 | 疑问 | outcome | analysisStatus | 可行动 | 耗时 |
+|---|---:|---:|---:|---|---|---|---:|
+| hct | 3 | 4 | 1 | `plan_only` | completed | true | 479s |
+| transport | 3 | 7 | 3 | `plan_only` | completed | true | 542s |
+| led | 3 | 8 | 2 | `plan_only` | incomplete | false | 433s |
+
+合计约 $18.24。绕开下面那个撞顶缺陷后（Agent-2 显式 24 轮），三仓才拿到候选；默认单票 13 轮时三仓**全部** `output_invalid`、0 候选 0 事实，$3.91 基本作废。
+
+### Agent-2 撞顶丢输出（2026-12-07 已修）
+
+**现象**　单票默认预算 `6 + 7×1 = 13` 轮。三仓 Agent-2 全部撞顶，`stopReason=output_invalid`、`partial=True`，`agent2/progress.json` 里 `launched=1 accepted=0 complete=0` —— 调查做了 14 轮，产物一件没留。
+
+**根因（两把尺子混用）**　兜底轮（salvage，撞顶后补发一次结构化输出）的额度算成：
+
+```python
+remaining_turns = max(0, max_turns - turns)   # turns 是 ResultMessage.num_turns
+salvage_turns   = min(2, remaining_turns)
+can_repair      = ... and salvage_turns > 0
+```
+
+`num_turns` 数的是 API 往返（含 `--json-schema` 校验重试），与 `--max-turns` 不是同一把尺子：实测 `--max-turns 24` 的单轮返回 `num_turns=30` 且 `subtype=success`。撞顶时前者恒大于后者，`remaining` 恒为 0 → **最需要兜底的时候一次都发不出去**。Agent-3 早有正确实现（`sdk/turn_budget.py` 的 `offer()` 预留终止轮、`charge()` 只接受一个终止轮溢出），Agent-2 漏了。
+
+**修复**
+- `main_call_turns()`：主调用先让出 `SALVAGE_RESERVE_TURNS = 3`（2 个可用兜底轮 + 1 个 CLI 计在 `--max-turns` 之外的终止轮）。
+- `salvage_turns_for()`：兜底额度固定为 `SALVAGE_TURNS = 2`，**不看** `num_turns`；撞顶后必然还能拿到一次结构化输出。成本闸、过期、无会话仍不补发。
+- `cartography_turns_for_tickets()` 加下限 `MIN_CARTOGRAPHY_TURNS = 24`：单票实测 MiniMax 18~19 轮、DeepSeek 22~30 轮，`6+7×1=13` 不够；多票斜率不变（led 40 票那条调过）。
+- 补发轮的成本语义变不确定时按设计 §9 记 `billing=unknown`，不再把主调用那段当总额。
+
+**回归**　`tests/platform/test_cartography_sdk.py` 新增 4 例：单票下限、预留额度、`num_turns` 尺子隔离（源码级守卫）、**撞顶后仍拿到结构化输出**（桩 SDK 让主调用返回 `num_turns = max_turns+6` 且无输出，断言兜底发起并 `repair_status=returned`）。受影响的两个旧断言按新语义更新：撞顶也给一次有界补发、两次会话轮数累加。全量 962 通过、4 跳过。
+
+### A 批收尾（2026-12-07）
+
+| 编号 | 状态 | 证据 |
+|---|---|---|
+| 05 契约 | 已闭合 | `C/routing.py` + 三契约 `minReaderVersion` + 门禁三处接入；`test_reader_version_gate.py`、`test_legacy_artifact_compatibility.py` |
+| 05 冻结基线 | 已闭合 | `docs/baseline-runs/frozen-baseline.json` + `evals/frozen_baseline.py verify`（11 例） |
+| 01 验收目标 | 已闭合 | 多项预期按 `1、A2、B` / `A 2. B` / `A2. B` 三种形态拆分；`test_source_document.py` |
+| 02 检索线索 | 已闭合（同义词去重除外） | `test_search_hint_extraction.py` 36 例；悬空项属 P1 任务 18 |
+| 03 票面提示 | 验收未闭合 | "相同证据得相同路由"依赖任务 06，批次 C 未开工 |
+
+**A 放行结论**：契约、门禁、基线三项前置已满足，可以开工 B；03 的验收随批次 C 一起闭合。开工前需知：两轮基线（MiniMax 修复后代码、DeepSeek 缺陷时代代码）不可互相比较，后续对照一律基于冻结基线 + DeepSeek。
 
 ## 二、第一阶段的 18 项任务
 

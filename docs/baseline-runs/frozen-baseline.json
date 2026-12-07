@@ -1,5 +1,5 @@
 {
- "frozenAt": "2026-12-07T15:21:11+08:00",
+ "frozenAt": "2026-12-07T15:30:24+08:00",
  "policy": {
   "businessRepos": "以父仓记录的 gitlink 为准（CI 按记录值拉子模块，记录值即缺陷提出时被测构建使用的代码）",
   "baseCommitChoice": "父仓取每类最早一张缺陷提出之前的最后一次提交",
@@ -237,13 +237,10 @@
   }
  },
  "platform": {
-  "head": "a53508ad4770df7ab8594b5c38d9a20de1ab8e2c",
+  "head": "c3f4c492d7d26bb439156f706aa6d2be783fffe8",
   "branch": "review/adaptive-repair",
   "worktreeDirty": [
-   "?? docs/baseline-runs/frozen-baseline.json",
-   "?? docs/baseline-runs/pre-rollback-backup-20261207.json",
-   "?? evals/frozen_baseline.py",
-   "?? tests/platform/test_frozen_baseline.py"
+   " M evals/frozen_baseline.py"
   ],
   "model": {
    "ANTHROPIC_MODEL": {
@@ -266,6 +263,13 @@
     "value": "EB-DeepSeek-Flash",
     "source": "C:\\Users\\lvchenyang6\\.claude\\settings.json"
    }
+  },
+  "modelDecision": {
+   "chosen": "EB-DeepSeek-Flash",
+   "decidedAt": "2026-12-07",
+   "decidedBy": "user",
+   "supersedes": "EB-Minimax-M4（2026-12-07 上一轮归档基线）",
+   "consequence": "旧对照作废；三类各 1 票在与冻结一致的缺陷时代代码上重跑"
   },
   "modelUsedByArchivedBaseline": {
    "value": "EB-Minimax-M4",

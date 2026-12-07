@@ -98,6 +98,16 @@ TOOL_ONLY_PREFIXES = (".codegraph/",)
 # 模型名可能只配在 Claude Code 的 settings 里，不进 shell 环境。
 CLAUDE_SETTINGS = Path.home() / ".claude" / "settings.json"
 
+# 用户 2026-12-07 的决定：冻结在 DeepSeek。归档的上一轮基线用 MiniMax，
+# 换模型后 legacy 对照不成立，必须在 DeepSeek 下重跑才能比较。
+MODEL_DECISION = {
+    "chosen": "EB-DeepSeek-Flash",
+    "decidedAt": "2026-12-07",
+    "decidedBy": "user",
+    "supersedes": "EB-Minimax-M4（2026-12-07 上一轮归档基线）",
+    "consequence": "旧对照作废；三类各 1 票在与冻结一致的缺陷时代代码上重跑",
+}
+
 
 def _run(cwd: Path, *args: str) -> str:
     """执行 git 并返回 stdout；失败时抛出带命令的异常，避免静默给出空值。"""
@@ -260,6 +270,7 @@ def _platform_entry(platform: Path) -> dict[str, Any]:
         "branch": _run(platform, "branch", "--show-current"),
         "worktreeDirty": _dirty(platform),
         "model": _model_env(),
+        "modelDecision": MODEL_DECISION,
         "modelUsedByArchivedBaseline": {
             "value": _archived_model(platform),
             "evidence": "docs/baseline-runs/20261207-01-sdk-baseline.zip 内各仓 "
