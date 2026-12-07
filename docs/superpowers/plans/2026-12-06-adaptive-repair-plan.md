@@ -278,9 +278,15 @@ can_repair      = ... and salvage_turns > 0
 
 #### 06 · 实现证据规则，离线观察六维复杂度
 
-- [ ] 依赖 05、08。纯函数按设计第 4 节决策。先处理输入、权限与阻断，再看已确认的跨界需求、局部快速核查条件和其他有限调查。输出 level、nextAction、reasonCodes、evidenceRefs、关键未知项与下一问题。单独返回是否需要 Agent2 补查。用户纠偏先更新有效票再判。
-- [ ] 区分“可进入快速核查”和“允许写入”。初探未知根因不排除 L1，核查后仍未知则不得编辑。六维标注在评测表中可选，禁止为凑分增调模型。
-- [ ] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。
+- [x] 依赖 05、08。纯函数按设计第 4 节决策。先处理输入、权限与阻断，再看已确认的跨界需求、局部快速核查条件和其他有限调查。输出 level、nextAction、reasonCodes、evidenceRefs、关键未知项与下一问题。单独返回是否需要 Agent2 补查。用户纠偏先更新有效票再判。
+- [x] 区分“可进入快速核查”和“允许写入”。初探未知根因不排除 L1，核查后仍未知则不得编辑。六维标注在评测表中可选，禁止为凑分增调模型。
+- [x] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。
+  - 新增 `P/agents/analyst/adaptive_route.py`，纯函数 `decide_route(RouteInput) -> AdaptiveRoute`，`POLICY_VERSION = adaptive-route/1`。输出走批次 A 的 `C/routing.py::RouteDecision`（该契约此前无生产者）。
+  - 关口一（`_hard_block`）先判：排除池 / 重复 / 安全挂起 → `stop` + `ineligible`；无授权 → `ask`；输入缺口按"实际结果、可判定的期望、复现入口"逐项提问，`readiness=needs_information`。
+  - 关口二按设计 §4.1 表从上往下：已确认跨界（`cross_boundary` 含 ipc-domain/external-node、候选跨仓、`protocol_change`、竞争时序）→ **L3**；入口已核实 + 单一归属 + 无共享消费者 + 有低成本区分假设 → **L1**（`needs_agent2=False`）；其余（入口不明/多候选/影响未知）→ **L2**，仅当共享消费者或多归属仓时才要 Agent2 补查并给具体问题。
+  - 路由**不含编辑授权**：只读授权、根因未知只记原因码（`readonly_no_edit`），`RouteDecision` 不加编辑字段；编辑资格仍由 `analyst/evidence.py` 判。安全/重复/排除/未授权即使判了 L1 也一律 `stop`/`ask`（有测试）。
+  - 六维只做观察：`observe_complexity()` 缺项记 `unknown`，不补零、不调模型；`attach_route()` 写回 `DefectCodeMatch.routeDecision` 并**重跑契约校验**，张冠李戴被拒。
+  - 回归：`tests/platform/test_adaptive_route.py` 16 例（有无真机路径一致/验证不同、共享 vs 私有消费者、协议变化强制 L3、仓库数本身不升 L3、未知入口 L2、四类阻断、只读、未授权、输入缺口提问、稳定性、原因码去重、引用可定位、六维 unknown、轮次透传、决策写回）。全量 1027 通过、4 跳过。
 
 #### 09 · 共用已有预算并限制重复补查
 
