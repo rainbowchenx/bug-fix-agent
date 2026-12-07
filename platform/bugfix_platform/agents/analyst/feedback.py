@@ -62,6 +62,21 @@ def _import_feedback_locked(root: Path, feedback: Feedback) -> InputRevision:
         parent = load_revision(root, feedback.defectId, None)
     except ValueError:
         raise
+    # 校验必须在"用最新版本替换父版本"之前：显式声明了父轮就必须是最新轮，
+    # 否则这是过期反馈，写到最新票上会覆盖别人的修改。
+    if feedback.parentRevisionId and parent is not None:
+        if feedback.parentRevisionId != parent.revisionId and not _is_ancestor_revision(
+            root, feedback.defectId, feedback.parentRevisionId, parent.revisionId
+        ):
+            raise ValueError(
+                f"stale feedback: parent revision {feedback.parentRevisionId} "
+                f"is not the latest ({parent.revisionId}) and not its ancestor"
+            )
+    # 补丁/表单归属：错票的反馈不能落到这张票上。
+    if feedback.patchSetId:
+        _verify_patch_belongs(root, feedback)
+    if feedback.formId:
+        _verify_form_belongs(root, feedback)
     if parent is None:
         if original_ticket is not None:
             ticket = original_ticket
@@ -158,3 +173,61 @@ def classify_patch_state(
         "application": "unknown",
         "reason": "current content does not match patch; unrelated edits possible",
     }
+
+
+def _verify_patch_belongs(root: Path, feedback: Feedback) -> None:
+    """补丁集必须属于这张票（存在即校验，不存在留给上层报未知）。"""
+    candidate = Path(root) / "defects" / feedback.defectId / "patches" / f"{feedback.patchSetId}.json"
+    if candidate.is_file():
+        return
+    other = [
+        path for path in (Path(root) / "defects").glob(f"*/patches/{feedback.patchSetId}.json")
+        if path.is_file()
+    ]
+    if other:
+        raise ValueError(
+            f"patchSetId {feedback.patchSetId} belongs to another defect: {other[0].parent.parent.name}"
+        )
+
+
+def _verify_form_belongs(root: Path, feedback: Feedback) -> None:
+    """表单里的票 ID 必须与反馈一致；表单绑定的是别的票就拒绝。"""
+    import re
+
+    form_path = Path(root) / "defects" / feedback.defectId / "feedback" / f"{feedback.formId}.md"
+    if not form_path.is_file():
+        return
+    text = form_path.read_text(encoding="utf-8", errors="replace")
+    match = re.search(r"^defectId[:\s]+(\S+)", text, re.M)
+    if match and match.group(1) != feedback.defectId:
+        raise ValueError(
+            f"form {feedback.formId} belongs to {match.group(1)}, not {feedback.defectId}"
+        )
+
+
+def _is_ancestor_revision(root: Path, defect_id: str, ancestor: str, latest: str) -> bool:
+    """``ancestor`` 是否在 ``latest`` 的父链上。
+
+    表单会一直带着首次绑定时的父轮 ID：那是同一张票的祖先，属于"后续补充"，
+    应当合并到最新版；只有完全不在链上的旧 ID 才是过期反馈。
+    """
+    from bugfix_platform.agents.analyst.sessions import load_revision
+
+    seen: set[str] = set()
+    current = latest
+    for _ in range(64):
+        if current == ancestor:
+            return True
+        if current in seen:
+            return False
+        seen.add(current)
+        try:
+            revision = load_revision(root, defect_id, current)
+        except (OSError, ValueError):
+            return False
+        if revision is None:
+            return False
+        current = revision.parentRevisionId or ""
+        if not current:
+            return False
+    return False

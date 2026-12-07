@@ -302,7 +302,10 @@ class Feedback(BaseModel):
     patchSetId: Optional[str] = None
     application: UserApplication = "unknown"
     acceptance: UserAcceptance = "pending"
-    kind: Literal["supplement_fact", "change_expected", "acceptance", "reject_hypothesis", "unknown"] = "unknown"
+    kind: Literal[
+        "supplement_fact", "change_expected", "acceptance", "reject_hypothesis",
+        "report_failure", "unknown",
+    ] = "unknown"
     parentRevisionId: Optional[str] = None
     observed: Optional[str] = None
     expected: Optional[str] = None

@@ -329,9 +329,15 @@ can_repair      = ... and salvage_turns > 0
 
 #### 21 · 规范化用户反馈
 
-- [ ] 依赖 01、05。扩展 `P/agents/analyst/{feedback,feedback_document,revisions}.py` 和 `workflow/resume.py` 的导入路径。复用 `Feedback.kind`、application、acceptance 和问答 ID，区分补事实、改目标、否定假设、报告失败、验收和未知。保留原文，一条消息允许多项变化。
-- [ ] 优先使用显式字段。自由文本仅在可明确识别时生成有出处的更新，无法确定时保留歧义。区分未提供、明确清空和附件删除。锁内先核对票 ID、父轮、显式 parentRevisionId、表单和补丁归属，再推进最新指针。当前导入器会用最新版本替换传入父版本，校验须在替换前。已成功的同 ID 同内容重试只返回原记录，不回拨指针。同 ID 不同内容拒绝。旧输入无父版本时仅允许唯一绑定。
-- [ ] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。
+- [x] 依赖 01、05。扩展 `P/agents/analyst/{feedback,feedback_document,revisions}.py` 和 `workflow/resume.py` 的导入路径。复用 `Feedback.kind`、application、acceptance 和问答 ID，区分补事实、改目标、否定假设、报告失败、验收和未知。保留原文，一条消息允许多项变化。
+- [x] 优先使用显式字段。自由文本仅在可明确识别时生成有出处的更新，无法确定时保留歧义。区分未提供、明确清空和附件删除。锁内先核对票 ID、父轮、显式 parentRevisionId、表单和补丁归属，再推进最新指针。当前导入器会用最新版本替换传入父版本，校验须在替换前。已成功的同 ID 同内容重试只返回原记录，不回拨指针。同 ID 不同内容拒绝。旧输入无父版本时仅允许唯一绑定。
+- [x] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。
+  - `Feedback.kind` 契约补 `report_failure`（枚举扩展，旧产物照读）；`classify_feedback()` 把一条消息拆成多项 `DetectedChange(kind, field, source, evidence)`：显式字段记 `source="explicit"`，自由文本只认明确线索（仍失败/预期改为/排除/验证通过…）记 `source="text"` 并保留原文引用，认不出就 `unknown` 不猜。
+  - `is_negative_acceptance()` 覆盖"已应用仍失败"（`acceptance=rejected`/`regression_reported` 或文本线索）；与 `change_expected` 同时成立，因此负验收和新目标会一起落进同一 revision。
+  - **过期父轮拦截前移**：原来导入器直接用最新版本替换调用方传入的 `parentRevisionId`，校验永不生效。现在在替换前比对——不同且不在父链上 → `stale feedback` 拒绝；是祖先（同一张表单的后续补充）则照常合并到最新。
+  - 错票/错补丁/错表单归属：`patchSetId` 属于别的票 → 拒绝；表单内 `defectId` 与反馈不一致 → 拒绝；未知票仍是 `unknown defect`。
+  - 同 ID 同内容重试只返回原记录、`latest` 指针字节不变；同 ID 不同内容拒绝；明确清空（`clearFields`）真的清空、附件删除按 ID 生效。
+  - 回归：`tests/platform/test_feedback_kinds.py` 12 例（分类与来源、一条消息多项、自由文本不猜、负验收、负验收+新目标同记、陈旧父轮拒绝且不覆盖最新、祖先父轮接受、幂等重试不回拨、同 ID 异内容拒绝、错票、错补丁、表单/文件同语义 + 旧表单可读）。全量 1067 通过、4 跳过。
 
 #### 22 · 生成跨轮有效状态并使冲突结果失效
 
