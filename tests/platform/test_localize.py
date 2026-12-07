@@ -243,3 +243,183 @@ def test_three_fixtures_localize_without_sdk(tmp_path, monkeypatch, name, profil
     assert result.stop_reason in {"found", "weak_only", "path_only", "empty", "read_budget"}
     assert result.index_state == "missing"
     assert result.elapsed >= 0
+
+
+def test_l1_tickets_are_handed_off_without_any_model_call(tmp_path, monkeypatch):
+    """任务 14：混合批次里 L1 不进模型调查，仍留下合法交接记录。"""
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import MatchCandidate
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 3, "strict": 3},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("A", "B", "C")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": i, "candidates": [], "confidence": "low"} for i in ("A", "B", "C")
+        ],
+    })
+    req = CartographyRequest(str(tmp_path), batch, knowledge)
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        matches = [
+            m.model_copy(update={"investigationStatus": "complete", "searchedScopes": ["src"]})
+            for m in request.baseline.defectCodeMatches
+        ]
+        return CartographyResult(
+            True, request.baseline.model_copy(update={"partial": False, "defectCodeMatches": matches}),
+            "sdk",
+        )
+
+    result = inv.investigate_groups(
+        req, runner, grouping="fixed",
+        route_by_id={"A": "L1", "B": "L2", "C": "L3"},
+        probe_evidence={"policyVersion": "adaptive-route/1",
+                        "evidence": {"A": {"scopes": ["filename", "entry"]}}},
+    )
+    # L1 不发给模型：只有 B/C 被调查。
+    assert calls == [["B", "C"]]
+    by_id = {m.defectId: m for m in result.knowledge.defectCodeMatches}
+    assert by_id["A"].investigationStatus == "not_investigated"
+    assert by_id["A"].investigationDisposition == "handoff"
+    assert by_id["B"].investigationStatus == "complete"
+    progress = result.knowledge.investigationProgress
+    assert progress["routes"] == {"A": "L1", "B": "L2", "C": "L3"}
+    assert progress["delegatedToAgent3"] == ["A"]
+
+
+def test_l2_direct_handoff_vs_followup_and_resume_only_fills_the_gap(tmp_path, monkeypatch):
+    """L2 直交与补查都要测：直交不发模型，补查只补缺口，跳过票绝不算完成。"""
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import MatchCandidate
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 3, "strict": 3},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("A", "B", "C")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": i, "candidates": [], "confidence": "low"} for i in ("A", "B", "C")
+        ],
+    })
+    req = CartographyRequest(str(work), batch, knowledge)
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        return CartographyResult(
+            True,
+            request.baseline.model_copy(update={
+                "partial": False,
+                "defectCodeMatches": [
+                    m.model_copy(update={"investigationStatus": "complete", "searchedScopes": ["src"]})
+                    for m in request.baseline.defectCodeMatches
+                ],
+            }),
+            "sdk",
+        )
+
+    out = tmp_path / "artifacts"  # 放在工作区之外：工作区内容变化会让身份失效
+    first = inv.investigate_groups(
+        req, runner, grouping="fixed", artifact_dir=out, resume_dir=out,
+        route_by_id={"A": "L1", "B": "L1", "C": "L3"},
+        probe_evidence={"evidence": {"A": {"scopes": ["filename"]}, "B": {"scopes": ["entry"]}}},
+    )
+    assert calls == [["C"]], "只有 L3 需要模型调查"
+    # 续跑只补缺口：已完成的 C 不再重发，L1 仍然零调用。
+    second = inv.investigate_groups(
+        req, runner, grouping="fixed", artifact_dir=out, resume_dir=out,
+        route_by_id={"A": "L1", "B": "L1", "C": "L3"},
+        probe_evidence={"evidence": {"A": {"scopes": ["filename"]}, "B": {"scopes": ["entry"]}}},
+    )
+    assert calls == [["C"]]
+    assert all(m.investigationStatus != "complete" for m in second.knowledge.defectCodeMatches
+               if m.defectId in {"A", "B"})
+    assert first.knowledge.investigationProgress["delegatedToAgent3"] == ["A", "B"]
+
+
+def test_l3_carries_cross_repo_references_and_a_bad_response_keeps_other_tickets(tmp_path, monkeypatch):
+    """L3 可带多仓引用；单票响应损坏只影响它自己。"""
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import MatchCandidate
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 3, "strict": 3},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("A", "B", "C")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": i, "candidates": [], "confidence": "low"} for i in ("A", "B", "C")
+        ],
+    })
+    req = CartographyRequest(str(work), batch, knowledge)
+
+    def runner(request):
+        ids = [t.defectId for t in request.defect_batch.tickets]
+        if "B" in ids:  # 这一票的响应坏了
+            raise ValueError("malformed response for B")
+        return CartographyResult(
+            True,
+            request.baseline.model_copy(update={
+                "partial": False,
+                "defectCodeMatches": [
+                    m.model_copy(update={
+                        "investigationStatus": "complete",
+                        "searchedScopes": ["a", "b"],
+                        "candidates": [
+                            MatchCandidate(repoPath="hct", path="src/A.vue", source="codegraph"),
+                            MatchCandidate(repoPath="transport", path="src/A.vue", source="codegraph"),
+                        ] if m.defectId == "A" else m.candidates,
+                    }) for m in request.baseline.defectCodeMatches
+                ],
+            }),
+            "sdk",
+        )
+
+    result = inv.investigate_groups(
+        req, runner, grouping="fixed", group_size=1,
+        route_by_id={"A": "L3", "B": "L3", "C": "L1"},
+        probe_evidence={"evidence": {"C": {"scopes": ["filename"]}}},
+    )
+    by_id = {m.defectId: m for m in result.knowledge.defectCodeMatches}
+    # L3 的多仓引用原样保留。
+    assert {c.repoPath for c in by_id["A"].candidates} == {"hct", "transport"}
+    # B 坏了：只 B 失败，A 的完整结论不被清空，C 仍是未调查交接。
+    assert by_id["B"].investigationStatus == "failed"
+    assert by_id["A"].investigationStatus == "complete"
+    assert by_id["C"].investigationStatus == "not_investigated"

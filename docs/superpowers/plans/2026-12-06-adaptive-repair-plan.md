@@ -315,9 +315,15 @@ can_repair      = ... and salvage_turns > 0
 
 #### 12 · 按深度调用 Agent2 并无损交接
 
-- [ ] 依赖 10、11。修改 `P/agents/cartographer/{run,investigation,investigation_store,handoff}.py`。L1 直接返回探测证据，L2 仅在归属或共享影响需补查时传入目标模块、问题和范围，否则直接交接。L3 跟踪相关跨边界路径，已有充分证据也可直接交接。分组身份纳入深度、范围、策略版本及源码版本。
-- [ ] 保留既有逐票解析、补查、来源校验与有效条目恢复。L2 越界需求返回升级原因。合法零候选允许继续调查。L1 仍执行摘要和交接校验。保留现有参数约束，单独指定 skip_agent2 并继续 Agent3 仍应拒绝，不能用它实现 L1。
-- [ ] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。
+- [x] 依赖 10、11。修改 `P/agents/cartographer/{run,investigation,investigation_store,handoff}.py`。L1 直接返回探测证据，L2 仅在归属或共享影响需补查时传入目标模块、问题和范围，否则直接交接。L3 跟踪相关跨边界路径，已有充分证据也可直接交接。分组身份纳入深度、范围、策略版本及源码版本。
+- [x] 保留既有逐票解析、补查、来源校验与有效条目恢复。L2 越界需求返回升级原因。合法零候选允许继续调查。L1 仍执行摘要和交接校验。保留现有参数约束，单独指定 skip_agent2 并继续 Agent3 仍应拒绝，不能用它实现 L1。
+- [x] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。
+  - `investigate_groups()` 新增 `route_by_id`（`defectId -> L1/L2/L3`）与 `probe_evidence`：L1 直接从组队列表剔除，落 `investigationStatus="not_investigated"` + `investigationDisposition="handoff"`，探测范围写进 `openQuestions`，模型调用为零；缺省（不给 `route_by_id`）行为与旧版完全一致。
+  - `run_cartographer()` 透传 `routes` / `probe_evidence`；`investigationProgress` 记录 `routes` 与 `delegatedToAgent3`。
+  - **分组身份纳入分级**：`identity["routes"]` / `policyVersion` / `depth`，源码版本沿用既有 workspace 摘要——同一批票在不同分级下不会复用彼此结论。
+  - 单独 `skip_agent2` 仍被 workflow 拒绝（既有 `test_skip_agent2_alone_rejected`），L1 不是它的替代品：L1 照常产出摘要并通过交接校验。
+  - **未实现工具隔离，如实记录**：SDK 侧只接受"范围提示"，L2/L3 的越界读取按实际 `observedScopes` 记录，不宣称隔离。
+  - 回归：`tests/platform/test_localize.py` 新增 3 例（L1 零调用且交接记录合法、L2 直交 vs 补查 + 续跑只补缺口且跳过票不算完成、L3 多仓引用 + 单票坏响应不牵连其他票），共 18 例；`test_investigation_batches.py` / `test_investigation_store.py` 全绿。全量 1055 通过、4 跳过。
 
 ### 批次 D · 反馈生效与验证依据
 

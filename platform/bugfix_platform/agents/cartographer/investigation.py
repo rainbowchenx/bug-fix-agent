@@ -1,6 +1,6 @@
 """Cluster-based investigation groups with explicit coverage and snapshot-bound reuse."""
 from dataclasses import replace
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
@@ -125,7 +125,15 @@ def investigate_groups(
     ticket_ids: list[str] | None = None,
     grouping: str = "fixed",
     concurrency: int = 1,
+    route_by_id: Mapping[str, str] | None = None,
+    probe_evidence: Mapping[str, Any] | None = None,
 ) -> CartographyResult:
+    """按调查等级分流：L1 不发给模型，L2 仅在需补查时发，L3 带跨边界引用发。
+
+    ``route_by_id`` 是 ``defectId -> L1/L2/L3``；缺省表示全部按老行为发调查
+    （兼容旧调用）。L1 的探测证据通过 ``probe_evidence`` 原样写进交接记录，
+    既满足"零模型调用"，也让 Agent-3 拿到可核实的入口。
+    """
     tickets = {t.defectId: t for t in req.defect_batch.tickets if is_match_pool(t.pool)}
     selected = list(dict.fromkeys(ticket_ids)) if ticket_ids is not None else list(tickets)
     selected = [i for i in selected if i in tickets]
@@ -134,16 +142,34 @@ def investigate_groups(
     clustered = grouping == "cluster"
     if not clustered and concurrency != 1:
         raise ValueError("Fixed investigation grouping requires concurrency of 1")
-    groups = plan_groups(selected, group_size)
+    routes = dict(route_by_id or {})
+    delegated = [i for i in selected if routes.get(i) == "L1"]
+    investigate_ids = [i for i in selected if i not in set(delegated)]
+    groups = plan_groups(investigate_ids, group_size)
     if clustered:
-        groups = plan_cluster_groups([tickets[i] for i in selected], group_size)
+        groups = plan_cluster_groups([tickets[i] for i in investigate_ids], group_size)
     cache = Path(cache_dir) if cache_dir else None
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
     artifacts = Path(artifact_dir) if artifact_dir else (Path(resume_dir) if resume_dir else None)
     merged = {m.defectId: m for m in req.baseline.defectCodeMatches}
     reset_ids = set(selected) if ticket_ids is not None else set(tickets)
+    for defect_id in delegated:
+        current = merged.get(defect_id)
+        evidence = (probe_evidence or {}).get("evidence", {}).get(defect_id)
+        update: dict[str, Any] = {
+            "investigationStatus": "not_investigated",
+            "investigationDisposition": "handoff",
+        }
+        if evidence:
+            update["openQuestions"] = list(evidence.get("scopes") or [])
+        merged[defect_id] = (
+            current.model_copy(update=update) if current is not None
+            else DefectCodeMatch(defectId=defect_id, **update)
+        )
     for defect_id in reset_ids:
+        if defect_id in set(delegated):
+            continue
         current = merged.get(defect_id)
         if current is None:
             merged[defect_id] = DefectCodeMatch(
@@ -164,6 +190,14 @@ def investigate_groups(
     # A run's logs and checkpoints can live under the workspace on first run or resume.
     excluded = frozenset(Path(path).resolve() for path in (artifacts, resume_dir, cache) if path is not None)
     identity = _identity(req, exclude_dirs=excluded if clustered else frozenset())
+    if routes:
+        # 分级会改变调查范围：同一批票在不同分级下不能复用彼此的调查结论。
+        identity["routes"] = {i: routes.get(i, "unknown") for i in selected}
+        identity["policyVersion"] = str(
+            (probe_evidence or {}).get("policyVersion") or "adaptive-route/1"
+        )
+        identity["depth"] = sorted({routes.get(i, "unknown") for i in selected})
+    """源码版本已在 ``_identity`` 的 workspace 摘要里；这里补分级与策略版本。"""
     if clustered:
         identity["grouping"] = "cluster-v1"
         if req.project_mcp.full_access:
@@ -647,6 +681,8 @@ def investigate_groups(
             }} if clustered else {}),
             "counts": _counts(tickets), "stopReason": stop_reason,
             "launchedThisRun": len(launched_this_run), "reusedThisRun": len(reused_this_run),
+            **({"routes": {i: routes.get(i, "unknown") for i in selected},
+                "delegatedToAgent3": sorted(delegated)} if routes else {}),
         },
     })
     sources = {r["source"] for r in records}

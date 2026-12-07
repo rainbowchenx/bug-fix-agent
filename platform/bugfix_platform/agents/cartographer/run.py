@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from bugfix_contracts import CodeKnowledge, DefectBatch, validate_code_knowledge
 from bugfix_platform.agents.cartographer.handoff import create_cartography_runner
@@ -44,6 +44,8 @@ def run_cartographer(
     resume_dir: Optional[str | Path] = None,
     project_integrations: bool = False,
     ticket_ids: Optional[Sequence[str]] = None,
+    routes: Optional[Mapping[str, str]] = None,
+    probe_evidence: Optional[Mapping[str, Any]] = None,
 ) -> CodeKnowledge:
     """Agent-2 公开入口：产出供 Agent-3 消费的 ``code-knowledge``。
 
@@ -69,6 +71,12 @@ def run_cartographer(
             ``cartography`` / ``bugfix``，以及 ``.bugfix`` / 显式目录里未写
             profiles 的 skill。
         cartography_fn: 可注入的 ``CartographyRunner``（测试用）。
+        routes: ``defectId -> L1/L2/L3``。给了就按等级分流：L1 不发模型调查
+            （探测证据随 ``probe_evidence`` 交接），L2/L3 照常进组。缺省保持
+            旧行为——全部进模型调查。
+        probe_evidence: L1 的探测证据，形如
+            ``{"policyVersion": ..., "evidence": {defectId: {"scopes": [...],
+            "candidates": [...]}}}``。
         cartography_profile: 调用方给定的仓型
             ``electron_node`` / ``micro_frontend`` / ``device_web`` /
             ``unknown``。不传则 ``unknown``，不猜测。
@@ -130,6 +138,8 @@ def run_cartographer(
             ticket_ids=list(ticket_ids) if ticket_ids is not None else None,
             grouping=grouping,
             concurrency=concurrency,
+            route_by_id=routes,
+            probe_evidence=probe_evidence,
         )
         sdk_seconds = time.monotonic() - sdk_started
     else:
