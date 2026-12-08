@@ -10,7 +10,7 @@
 
 ## 当前执行进度
 
-**第一阶段尚未签收。批次 1 本地通过、待 G0；批次 2 改动 4～5 本地通过、待 G1；下一步改动 6～7（真仓 G0/G1 暂留空）。** 原 36 项编号和三阶段范围保留。A～F 表示原责任分组，下面的 6 个修订批次是后续提交顺序。每批可拆小提交，不新增 36 项以外的独立任务。P0/P1/P2 在原计划表示阶段，在审核报告表示严重程度。
+**第一阶段尚未签收。批次 1 本地通过、待 G0；批次 2 改动 4～6 本地通过、待 G1；下一步改动 7（真仓 G0/G1 暂留空）。** 原 36 项编号和三阶段范围保留。A～F 表示原责任分组，下面的 6 个修订批次是后续提交顺序。每批可拆小提交，不新增 36 项以外的独立任务。P0/P1/P2 在原计划表示阶段，在审核报告表示严重程度。
 
 依据[增量审核 R01–R16](../execution/2026-12-08-adaptive-repair-audit.md)、[专项审核 S1–S11](../execution/2026-12-08-handoff-recovery-skills-review.md)和[复现样例](../execution/2026-12-08-handoff-recovery-probes.md)。基线全量 1155 通过、6 跳过，专项 166 通过、1 项主动排除，均为修订前记录。历史通过数不能替代下列复验。此前 A～F 的原始勾选、归档基线和提交记录移至[历史执行清单](../execution/2026-12-08-adaptive-repair-plan-history.md)。
 
@@ -53,7 +53,7 @@
 
 - [x] **改动 4　提前返回发现并保证收尾额度**（原 09、10、12，S3）。本地通过，待 G1。`plan_main`/`plan_closing` 对齐设计表；analyze/cartography options 与提示已改；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change4.md)。
 - [x] **改动 5　先局部解析再严格交接**（原 05、12，S2、S5）。本地通过，待 G1。公共提取 + 多信封合并 + 尾部局部；Agent3 坏字段隔离；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change5.md)。
-- [ ] **改动 6　汇总已有证据，最多一次只输出修整**（原 09、10、12、17，S2、S3、S5）。替换只选最佳对象、倒序取首份、列表整体覆盖。合并主响应、增量和修整结果。先确定仍缺哪些必需字段，能本地生成时禁止重复模型调用。把 salvage、质量字段修整归并为每个原始分析请求最多一次。不能借换会话、换模式或 Schema 自动重试绕过预算，检查 SDK 内部实际尝试和工具调用。真正业务缺口交给批次 5，格式失败本身不触发补查。
+- [x] **改动 6　汇总已有证据，最多一次只输出修整**（原 09、10、12、17，S2、S3、S5）。本地通过，待 G1。多段并集合并；本地补齐；closing 单次收尾；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change6.md)。
 - [ ] **改动 7　让有效成果进入下一步**（原 05、10、19、29，S6）。修改 analyst/attempt 的降级构造、analysis_store、continuation、sdk/fix 和报告。程序账本、轮次、目标、Skill、候选差异和检查独立保留。模型字段失败时生成可读的部分结果，列出确定项、未知项、原因、原始引用和下一动作。下一轮实际请求能取得这些内容。仅编辑报告损坏时复用差异并修整说明，禁止重复改码。
 
 **专项测试矩阵**。在现有 test_cartography_sdk、test_investigation_batches、test_analyze_sdk、test_turn_budget_shared、test_fix_sdk、test_analysis_snapshots 及正式工作流测试中落地。用独立标记预先定义应保留集合，捕获最后一层 SDK 请求、实际工具、正式产物和下一轮输入。S2、S3、S5、S6 可直接改为回归，S4 仅复用已返回 JSON 样本，将终止条件改为轮次限制。S1、S7 的基础设施实验退出本轮。
@@ -110,7 +110,7 @@
 | 批次 | 当前状态 | 本地证据 | 真实仓节点与决定 |
 |---|---|---|---|
 | 1 | 本地通过，待 G0 | 改动 1～3 已合入；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch1.md) | G0 未跑（真仓对照暂留空） |
-| 2 | 改动 4～5 本地通过，待 G1；6～7 待实施 | [改动 4](../execution/2026-12-08-adaptive-repair-batch2-change4.md) · [改动 5](../execution/2026-12-08-adaptive-repair-batch2-change5.md) | G1 决定输出与是否分票 |
+| 2 | 改动 4～6 本地通过，待 G1；7 待实施 | [改动 4](../execution/2026-12-08-adaptive-repair-batch2-change4.md) · [改动 5](../execution/2026-12-08-adaptive-repair-batch2-change5.md) · [改动 6](../execution/2026-12-08-adaptive-repair-batch2-change6.md) | G1 决定输出与是否分票 |
 | 3 | 待实施复验 | 待记录 | G2 决定分级和 Skill 适用范围 |
 | 4 | 待实施复验 | 待记录 | G3 决定是否扩大实际改码 |
 | 5 | 待实施复验 | 待记录 | 进入 G4 混合批次联测 |

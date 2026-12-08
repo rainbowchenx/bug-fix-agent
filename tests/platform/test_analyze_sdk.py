@@ -625,14 +625,14 @@ def test_detailed_analyze_records_salvage(tmp_path, monkeypatch, capsys):
             work_dir=str(tmp_path), ticket=ticket, routed=_sdk_routed(), artifact_dir=str(tmp_path),
         ))
 
-    assert result.ok and "salvaged" in result.detail
+    assert result.ok and "closing salvage" in result.detail
     live = capsys.readouterr()
-    assert f"analysis salvage [{ticket.defectId}]" in live.err
+    assert f"analysis closing [{ticket.defectId}]" in live.err
     assert "Reformatting the report" in live.err
     path = tmp_path / "logs" / f"agent3-{ticket.defectId}.jsonl"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [event["phase"] for event in events if event["kind"] == "request"] == [
-        "analysis", "analysis salvage",
+        "analysis", "analysis closing",
     ]
     assert events[-1]["structuredOutput"] == payload
 
@@ -737,23 +737,46 @@ def test_inaccessible_session_starts_new_with_ticket_state(tmp_path: Path, monke
     assert result.payload.get("rootCause", {}).get("summary") == "loaded current defect"
 
 
-def test_missing_claims_gets_one_format_repair_then_incomplete(tmp_path,monkeypatch):
-    monkeypatch.setenv('ANTHROPIC_API_KEY','test-key')
-    payload={'outcome':'plan_only','rootCause':{'summary':'known partial fact','questions':[]},
-        'proposedFix':{'summary':'investigate'},'localization':{'candidates':[]}}
-    calls=[]
-    class ResultMessage: pass
+def test_missing_claims_filled_locally_without_second_model_call(tmp_path, monkeypatch):
+    """缺 claims 时本地补空数组即可，不得再发一次 format repair（改动 6）。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    payload = {
+        "outcome": "plan_only",
+        "rootCause": {"summary": "known partial fact", "questions": []},
+        "proposedFix": {"summary": "investigate"},
+        "localization": {"candidates": []},
+    }
+    calls = []
+
+    class ResultMessage:
+        pass
+
     class Result(ResultMessage):
-        session_id='s';structured_output=payload;result='';is_error=False;errors=[];subtype='';terminal_reason=''
+        session_id = "s"
+        structured_output = payload
+        result = ""
+        is_error = False
+        errors = []
+        subtype = ""
+        terminal_reason = ""
+        num_turns = 1
+
     class Opts:
-        def __init__(self,**kwargs): self.kwargs=kwargs
-    async def query(*,prompt,options):
-        calls.append(prompt);yield Result()
-    _install_fake_sdk(monkeypatch,Opts,query,ResultMessage)
-    result=run_claude_analyze(AnalyzeRequest(str(tmp_path),_sdk_ticket(),_sdk_routed()))
-    assert len(calls)==2 and result.payload['outcome']=='other_blocked'
-    assert 'incomplete' in result.detail
-    assert 'known partial fact' in result.payload['rootCause']['summary']
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    async def query(*, prompt, options):
+        calls.append(prompt)
+        yield Result()
+
+    _install_fake_sdk(monkeypatch, Opts, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(str(tmp_path), _sdk_ticket(), _sdk_routed()))
+    assert len(calls) == 1
+    assert result.payload["rootCause"]["claims"] == []
+    assert "known partial fact" in result.payload["rootCause"]["summary"]
+    assert "filled locally" in (result.detail or "")
+    # 本地补齐后走正常合并；无候选时 outcome 可能被路由成 unlocalized。
+    assert result.payload["outcome"] in {"plan_only", "unlocalized"}
 
 
 def test_image_configuration_error_not_retried_as_budget_or_session_failure(tmp_path,monkeypatch):

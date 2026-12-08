@@ -207,7 +207,163 @@ def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
         steps = strings(data.get("steps"))
         if steps:
             recovered["suggestedVerify"] = SuggestedVerify(steps=steps).model_dump()
+    # 不恢复 outcome / confidence / blockers：它们是交付决策，降级构造必须能强制覆盖。
     return recovered
+
+
+def merge_analysis_fragments(
+    fragments: list[dict[str, Any]],
+    *,
+    notes: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """合并多段分析：列表并集，标量先到先得，空值不覆盖。
+
+    解决 S2：后段 ``ruledOut``/``openQuestions`` 整表覆盖前段。冲突标量记入 notes。
+    """
+    if not fragments:
+        return {}
+    merged: dict[str, Any] = {}
+    for fragment in fragments:
+        if not isinstance(fragment, dict) or not fragment:
+            continue
+        recovered = recover_analysis_fields(fragment)
+        # outcome / confidence 也可能只在严格归一化结果里。
+        if isinstance(fragment.get("outcome"), str) and "outcome" not in recovered:
+            recovered["outcome"] = fragment["outcome"]
+        if fragment.get("confidence") in ("high", "medium", "low") and "confidence" not in recovered:
+            recovered["confidence"] = fragment["confidence"]
+        if isinstance(fragment.get("blockers"), dict) and "blockers" not in recovered:
+            recovered["blockers"] = fragment["blockers"]
+        if isinstance(fragment.get("rootCause"), dict) and "rootCause" not in recovered:
+            # 严格归一化后的 root 可能已通过契约，直接并入。
+            recovered["rootCause"] = dict(fragment["rootCause"])
+        if isinstance(fragment.get("localization"), dict) and "localization" not in recovered:
+            recovered["localization"] = dict(fragment["localization"])
+        if isinstance(fragment.get("proposedFix"), dict) and "proposedFix" not in recovered:
+            recovered["proposedFix"] = dict(fragment["proposedFix"])
+        _merge_fragment_into(merged, recovered, notes=notes)
+    return merged
+
+
+def _merge_fragment_into(
+    merged: dict[str, Any],
+    fragment: dict[str, Any],
+    *,
+    notes: Optional[list[str]] = None,
+) -> None:
+    for key, value in fragment.items():
+        if key == "rootCause" and isinstance(value, dict):
+            root = dict(merged.get("rootCause") or {})
+            root["ruledOut"] = _unique_strings(list(root.get("ruledOut") or []) + list(value.get("ruledOut") or []))
+            root["openQuestions"] = _unique_strings(
+                list(root.get("openQuestions") or []) + list(value.get("openQuestions") or [])
+            )
+            root["claims"] = _merge_by_id(root.get("claims") or [], value.get("claims") or [], "claimId")
+            root["questions"] = _merge_by_id(root.get("questions") or [], value.get("questions") or [], "id")
+            if value.get("summary") and not root.get("summary"):
+                root["summary"] = value["summary"]
+            elif (
+                value.get("summary")
+                and root.get("summary")
+                and value["summary"] != root["summary"]
+                and notes is not None
+            ):
+                notes.append("rootCause.summary conflict retained first")
+            merged["rootCause"] = root
+            continue
+        if key == "localization" and isinstance(value, dict):
+            loc = dict(merged.get("localization") or {})
+            loc["candidates"] = _merge_candidates(loc.get("candidates") or [], value.get("candidates") or [])
+            if value.get("notes") and not loc.get("notes"):
+                loc["notes"] = value["notes"]
+            merged["localization"] = loc
+            continue
+        if key == "proposedFix" and isinstance(value, dict):
+            fix = dict(merged.get("proposedFix") or {})
+            if value.get("summary") and not fix.get("summary"):
+                fix["summary"] = value["summary"]
+            fix["steps"] = _unique_strings(list(fix.get("steps") or []) + list(value.get("steps") or []))
+            fix["targetFiles"] = _unique_strings(
+                list(fix.get("targetFiles") or []) + list(value.get("targetFiles") or [])
+            )
+            if fix:
+                merged["proposedFix"] = fix
+            continue
+        if key == "suggestedVerify" and isinstance(value, dict):
+            verify = dict(merged.get("suggestedVerify") or {})
+            verify["steps"] = _unique_strings(list(verify.get("steps") or []) + list(value.get("steps") or []))
+            if verify.get("steps"):
+                merged["suggestedVerify"] = verify
+            continue
+        if key not in merged and value not in (None, "", [], {}):
+            merged[key] = value
+        elif (
+            key in merged
+            and value not in (None, "", [], {})
+            and merged[key] != value
+            and notes is not None
+            and key in {"outcome", "confidence"}
+        ):
+            notes.append(f"{key} conflict retained first")
+
+
+def _unique_strings(items: list[Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def _merge_by_id(left: list[Any], right: list[Any], id_key: str) -> list[dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for item in list(left) + list(right):
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get(id_key)
+        if not isinstance(item_id, str) or not item_id:
+            continue
+        if item_id not in by_id:
+            by_id[item_id] = dict(item)
+            order.append(item_id)
+    return [by_id[item_id] for item_id in order]
+
+
+def _merge_candidates(left: list[Any], right: list[Any]) -> list[dict[str, Any]]:
+    by_path: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for item in list(left) + list(right):
+        if not isinstance(item, dict):
+            continue
+        path = item.get("path")
+        if not isinstance(path, str) or not path.strip():
+            continue
+        key = path.replace("\\", "/").lstrip("./")
+        if key not in by_path:
+            by_path[key] = dict(item)
+            order.append(key)
+    return [by_path[key] for key in order]
+
+
+def missing_analysis_quality_fields(payload: dict[str, Any]) -> list[str]:
+    """本地可判定的格式缺口；能补齐时不必再发模型。"""
+    missing: list[str] = []
+    root = payload.get("rootCause")
+    if not isinstance(root, dict):
+        missing.append("rootCause")
+        return missing
+    if not isinstance(root.get("claims"), list):
+        missing.append("rootCause.claims")
+    if root.get("questions") is not None and not isinstance(root.get("questions"), list):
+        missing.append("rootCause.questions")
+    return missing
 
 
 def _unsupported_schema(error: Exception) -> bool:
@@ -394,18 +550,15 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         save_responses()
         if result.source == "sdk_fallback":
             result.session_id = session_id
-            sections: dict[str, dict[str, Any]] = {}
+            fragments: list[dict[str, Any]] = []
             for response in responses:
                 for raw in (response.get("text"), response.get("structured_output")):
                     if candidate := parse_json_payload(raw):
-                        for key, fields in recover_analysis_fields(candidate).items():
-                            sections.setdefault(key, {}).update(
-                                (name, value) for name, value in fields.items() if value
-                            )
-            recovered = recover_analysis_fields(sections)
+                        fragments.append(candidate)
+            recovered = merge_analysis_fragments(fragments)
             if loc := recovered.pop("localization", None):
                 loc["candidates"] = [candidate for _, candidate in _sanitize_candidates(
-                    req.work_dir, loc["candidates"], req.architecture
+                    req.work_dir, loc.get("candidates") or [], req.architecture
                 )]
                 if loc["candidates"] or loc.get("notes"):
                     result.payload["localization"] = loc
@@ -414,13 +567,17 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     root["summary"] = "[Incomplete] " + root["summary"].removeprefix("[Incomplete] ")
                 else:
                     root["summary"] = result.payload["rootCause"]["summary"]
-                root["openQuestions"].append(
+                questions = list(root.get("openQuestions") or [])
+                questions.append(
                     "Analysis output was incomplete or invalid; review the retained evidence before editing."
                 )
-                if not root["questions"]:
+                root["openQuestions"] = _unique_strings(questions)
+                if not root.get("questions"):
                     root["questions"] = None
                 result.payload["rootCause"] = root
-            result.payload.update(recovered)
+            for key, value in recovered.items():
+                if key not in {"rootCause", "localization"} and value not in (None, "", [], {}):
+                    result.payload[key] = value
             if saved_responses and raw_path is not None:
                 result.detail = f"{result.detail}; original analysis: {raw_path}"
             loc = dict(result.payload.get("localization") or {})
@@ -540,18 +697,44 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     save_responses()
     reject_notes: list[str] = []
     parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
-    # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
-    # 不合契约」的分析（典型是 duplicate claimId）同样值得再问一次 —— 那是一次
-    # 已经付过费的会话，直接判死太浪费。
-    if parsed is None and session_id and budget.can_start:
+    # 本地先补齐格式缺口；仍缺且有余额时，salvage / quality repair 合并为最多一次只输出收尾。
+    closing_done = False
+    gaps = missing_analysis_quality_fields(parsed or {})
+    need_closing = parsed is None or bool(gaps)
+    if need_closing and parsed is not None and not gaps:
+        need_closing = False
+    if parsed is not None and gaps:
+        # 能从已合并片段本地补 claims/questions 空壳时不发模型。
+        root = dict(parsed.get("rootCause") or {})
+        if "rootCause.claims" in gaps:
+            root.setdefault("claims", [])
+        if "rootCause.questions" in gaps:
+            root["questions"] = [] if root.get("questions") is not None else None
+        parsed = {**parsed, "rootCause": root}
+        gaps = missing_analysis_quality_fields(parsed)
+        if not gaps:
+            option_notes.append("quality fields filled locally; skipped model repair")
+            need_closing = False
+    if need_closing and session_id and budget.can_start and not closing_done:
         salvage_texts: list[str] = []
+        prompt = _SALVAGE_PROMPT
+        if parsed is not None and gaps:
+            prompt = (
+                "Return the same analysis with only the missing fields filled. "
+                f"Missing: {', '.join(gaps)}. Do not invent certainty. "
+                "Preserve ruledOut, openQuestions, claims, and candidates already known. "
+                + json.dumps(parsed, ensure_ascii=False)
+            )
+            option_notes.append("single closing repair for missing quality fields")
+        else:
+            option_notes.append("single closing salvage after unusable first response")
 
-        async def _salvage() -> None:
+        async def _closing() -> None:
             nonlocal structured, result_text, session_id
-            recorder.begin("analysis salvage", _SALVAGE_PROMPT, tickets=ticket_ids)
+            recorder.begin("analysis closing", prompt, tickets=ticket_ids)
             terminal_error: str | None = None
             async for message in _messages(
-                _SALVAGE_PROMPT, _make_options(resume=session_id, turns=2, output_only=True),
+                prompt, _make_options(resume=session_id, turns=2, output_only=True),
             ):
                 text = message_text(message)
                 if text.strip():
@@ -562,62 +745,43 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 structured = message.structured_output
                 result_text = message.result or ""
                 if message.is_error and terminal_error is None and not budget_exhausted(message):
-                    terminal_error = "; ".join(message.errors or []) or message.result or "analyze salvage error"
+                    terminal_error = "; ".join(message.errors or []) or message.result or "analyze closing error"
             if terminal_error is not None:
                 raise RuntimeError(terminal_error)
 
         try:
-            anyio.run(_salvage)
+            anyio.run(_closing)
+            closing_done = True
         except Exception as err:  # noqa: BLE001
             recorder.error(err)
         retry_notes: list[str] = []
-        parsed = _parse_session_json(
+        closed = _parse_session_json(
             structured, texts + salvage_texts + [result_text], retry_notes, upstream_ids=upstream.keys(),
         )
         reject_notes = retry_notes or reject_notes
-        if parsed is not None:
-            # 首次输出违规、salvage 才拿到合规内容 —— 记下来，好统计这类频率。
-            option_notes.append("salvaged after first response was unusable")
+        if closed is not None and parsed is not None:
+            parsed = merge_analysis_fragments([parsed, closed], notes=reject_notes)
+        elif closed is not None:
+            parsed = closed
 
     if parsed is None:
         detail = "sdk returned no parseable JSON analysis"
         if schema_exhausted:
             detail += " after native schema retries and format recovery"
         if reject_notes:
-            # 说清楚到底是「没给 JSON」还是「给了但违反契约」。
             unique = list(dict.fromkeys(reject_notes))
             detail = "sdk analysis unusable: " + "; ".join(unique[:2])
         if not budget.can_start:
             detail += "; ticket SDK turn budget exhausted"
         return finish(_blocked_analyze(req, detail))
 
-    # ``questions`` 契约是 ``list[Question] | None``，schema 也放行 null：
-    # 模型没有未决问题时返回 null 是合规的，不能当成"缺字段"打回。
-    # 只有 ``claims`` 必须真的是数组（它在契约里就是 list，无 None 分支）。
-    def _quality_ok(node: Any) -> bool:
-        if not isinstance(node, dict):
-            return False
-        if not isinstance(node.get("claims"), list):
-            return False
-        return node.get("questions") is None or isinstance(node.get("questions"), list)
-
-    root_shape = (parsed or {}).get("rootCause") or {}
-    if not _quality_ok(root_shape):
-        initial = parsed
-        option_notes.append("quality fields missing; bounded format repair")
-        try:
-            if budget.can_start:
-                anyio.run(_drive,
-                    "Return the same analysis with rootCause.claims and rootCause.questions arrays. "
-                    "Do not invent certainty. Classify unresolved blockers and preserve user target. "
-                    + json.dumps(parsed, ensure_ascii=False),
-                    _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
-                parsed = _parse_session_json(structured, texts + [result_text], upstream_ids=upstream.keys()) or initial
-        except Exception as err:
-            recorder.error(err)
-        root_shape = (parsed or {}).get("rootCause") or {}
-        if not _quality_ok(root_shape):
-            return finish(_blocked_analyze(req, "analysis incomplete: missing structured claims/questions after format repair"))
+    gaps = missing_analysis_quality_fields(parsed)
+    if gaps:
+        return finish(_blocked_analyze(
+            req, "analysis incomplete: missing " + ", ".join(gaps) + (
+                " after closing repair" if closing_done else ""
+            ),
+        ))
 
     try:
         merged = _merge_with_routed(
@@ -787,15 +951,16 @@ def parse_analyze_payload(
 def _parse_session_json(
     structured: Any, texts: list[str], notes: Optional[list[str]] = None, *, upstream_ids: Collection[str] = (),
 ) -> Optional[dict[str, Any]]:
-    parsed = parse_analyze_payload(structured, notes, upstream_ids=upstream_ids)
-    if parsed is not None:
-        return parsed
-    # 从前到后保留首个可用段；倒序曾让后段整票覆盖前段（S2 由改动 6 合并）。
-    for text in texts:
-        parsed = parse_analyze_payload(text, notes, upstream_ids=upstream_ids)
+    fragments: list[dict[str, Any]] = []
+    for raw in (structured, *texts):
+        parsed = parse_analyze_payload(raw, notes, upstream_ids=upstream_ids)
         if parsed is not None:
-            return parsed
-    return None
+            fragments.append(parsed)
+    if not fragments:
+        return None
+    if len(fragments) == 1:
+        return fragments[0]
+    return merge_analysis_fragments(fragments, notes=notes) or None
 
 
 def _normalize_payload(
@@ -849,6 +1014,9 @@ def _normalize_payload(
             claims.append(claim)
         if "claims" in root or claims:
             root["claims"] = claims
+        preserved_open = [
+            item for item in (root.get("openQuestions") or []) if isinstance(item, str) and item.strip()
+        ]
         if root.get("questions") is not None:
             kept_questions = []
             for raw_q in root.get("questions") or []:
@@ -867,6 +1035,11 @@ def _normalize_payload(
                 kept_questions.append(question.model_dump())
             root["questions"] = kept_questions
         out["rootCause"] = normalize_root(root)
+        # normalize_root 会用 questions 重写 openQuestions；片段里仅有字符串问题时要保留。
+        if preserved_open:
+            out["rootCause"]["openQuestions"] = _unique_strings(
+                list(out["rootCause"].get("openQuestions") or []) + preserved_open
+            )
     if isinstance(data.get("proposedFix"), dict):
         out["proposedFix"] = data["proposedFix"]
     if isinstance(data.get("localization"), dict):
