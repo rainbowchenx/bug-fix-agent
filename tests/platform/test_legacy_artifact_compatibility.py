@@ -72,7 +72,8 @@ def _legacy_digest(payload: dict) -> str:
     ticket = body["ticketReport"]
     baseline_optional = {
         "baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage",
-        "fastPath", "escalation", "routeDecision", "sdkTurnBudget", "decisionLedger",
+        "fastPath", "escalation", "followupRequest",
+        "routeDecision", "sdkTurnBudget", "decisionLedger",
     }
     ticket = {k: v for k, v in ticket.items() if k not in baseline_optional or v is not None}
     if isinstance(usage := ticket.get("analysisUsage"), dict):

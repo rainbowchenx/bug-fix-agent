@@ -129,3 +129,24 @@ F 批工程验收通过后，使用冻结的 HCT、transport、LED 基线和一�
 - 17 · L2/L3 动态重入（结构化补查请求 + 一次往返）。
 - 09/22/25 之外的 29 剩余项：按票调度、恢复对账、灰度回退。
 - 三处 `ensure_codegraph` 收口（`BUGFIX_CODEGRAPH=0` 仍会创建 `.codegraph/`）。
+
+### 17 · L2/L3 动态重入（核心完成）
+
+- 新增 `analyst/reentry.py`：
+  - `build_followup()` 生成结构化补查请求（问题、范围、触发引用、焦点路径、预算、父尝试、跨边界项），L1 或预算耗尽返回 `None`；
+  - `OscillationBlocked`：同一批证据上重复问同一件事直接拒绝，不消耗预算；
+  - `merge_followup()` 只**加**证据：旧候选、已排除范围、已搜范围、事实全部保留，其他票不受影响，重入历史追加到 `investigationProgress.reentry`；
+  - `downgrade_allowed()`：L3 要求所有强制原因都被新证据消掉，L2 要求新增定位证据且范围不再宽。
+- `attempt.py` 在分析后写 `followupRequest`（只写请求，**不擅自再跑 Agent-2**；是否真跑由 workflow 决定，一次往返）。
+- 契约新增可选 `TicketReport.followupRequest`，空即不写，旧摘要不变。
+- 新增 `tests/platform/test_reentry.py`（8 例）。
+
+### 三仓验证（本次改动，hct + led，零成本）
+
+`evals/run_live_repo_check.py adaptive`：hct 191.8s、led 68.5s，均 ok。
+
+- 分级：hct L2×8 + blocked×2；led L3×3 + L2×34 + blocked×3；定位 2.5s / 2.0s。
+- 边界与缺口：hct 无缺口；led 仍报 `capability-object-missing`、`end-unknown`。
+- 结果：hct plan_only×5 / unlocalized×4 / not_code×1；led plan_only×36 / unlocalized×1 / needs_ticket_info×3。
+- 全票 `verificationCoverage.minLevel=V0`；账本事件 `analyze`。
+- **注意**：这两个仓本轮没有一张 L1 票（唯一的 2 张在 transport，已放出），所以 `fastPath` 在真实仓上没有被触发过——目前只由单测覆盖。要真验 L1，得等 transport 重新纳入或换一批带 L1 的票。

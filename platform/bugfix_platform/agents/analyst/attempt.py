@@ -529,6 +529,12 @@ def _run_matched_ticket(
             inputs.remaining -= 1
     entry = _persist_candidate_snippets(Path(work_dir), entry)
 
+    followup = _followup_request_for(
+        ticket, entry, match, turn_budget, attempt_id=analysis_attempt_id or "",
+    )
+    if followup is not None:
+        # 只写"请求什么"，由 workflow 决定要不要真的再调一次 Agent-2（一次往返）。
+        entry["followupRequest"] = followup
     if not want_fix and entry.get("outcome") == "patch_ready":
         entry["outcome"] = "plan_only"
         entry["patch"] = None
@@ -1689,6 +1695,47 @@ def _parent_target(
     except (OSError, ValueError, TypeError):
         pass
     return ticket.expected
+
+
+def _followup_request_for(
+    ticket: BatchTicket, entry: dict[str, Any], match: Any, turn_budget: Any,
+    *, attempt_id: str = "",
+) -> Optional[dict[str, Any]]:
+    """按分级与缺口生成补查请求；不需要补查时返回 None（不写字段）。"""
+    from bugfix_platform.agents.analyst.reentry import OscillationBlocked, build_followup
+
+    decision = entry.get("routeDecision") or {}
+    level = decision.get("level")
+    reasons = list(decision.get("reasonCodes") or [])
+    questions = [
+        str(item) for item in (entry.get("rootCause") or {}).get("openQuestions") or [] if str(item).strip()
+    ]
+    if not questions:
+        questions = [
+            str(item) for item in getattr(match, "openQuestions", ()) or () if str(item).strip()
+        ]
+    scopes = [str(item) for item in getattr(match, "searchedScopes", ()) or ()]
+    refs = [str(item) for item in (entry.get("localization") or {}).get("candidates") or []]
+    try:
+        request = build_followup(
+            defect_id=ticket.defectId,
+            parent_attempt_id=str(entry.get("attemptId") or attempt_id or ""),
+            route_level=level,
+            reason_codes=reasons,
+            question=questions[0] if questions else None,
+            scopes=scopes,
+            trigger_refs=[
+                str(ref.get("evidenceId")) for ref in (entry.get("rootCause") or {}).get("evidenceRefs") or []
+                if isinstance(ref, dict) and ref.get("evidenceId")
+            ],
+            focus_paths=[
+                str(item.get("path")) for item in refs if isinstance(item, dict) and item.get("path")
+            ][:5],
+            remaining_turns=getattr(turn_budget, "remaining", None),
+        )
+    except OscillationBlocked:
+        return None
+    return request.as_dict() if request is not None else None
 
 
 def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:

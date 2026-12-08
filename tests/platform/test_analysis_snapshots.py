@@ -70,7 +70,7 @@ def test_snapshot_digest_matches_older_candidate_and_usage_layout():
     for key in ("duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed"):
         ticket["analysisUsage"].pop(key)
     for key in ("baselineShas", "repairShas", "diagnosticPatch", "deliveryError",
-                "fastPath", "escalation"):
+                "fastPath", "escalation", "followupRequest"):
         if key in ticket and ticket[key] is None:
             ticket.pop(key)
     payload.pop("digest")

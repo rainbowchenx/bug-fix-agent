@@ -30,7 +30,7 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
         added_optional = {
             "baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage",
             "routeDecision", "sdkTurnBudget", "decisionLedger",
-            "fastPath", "escalation",
+            "fastPath", "escalation", "followupRequest",
         }
         ticket = {
             key: value for key, value in ticket.items() if key not in added_optional or value is not None

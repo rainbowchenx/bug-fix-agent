@@ -182,6 +182,8 @@ class TicketReport(BaseModel):
     """L1 快速路径的上下文裁剪与用量；非 L1 或未启用时省略。"""
     escalation: Optional[dict[str, Any]] = None
     """局部路径发现越界影响时的升级请求；无则省略。"""
+    followupRequest: Optional[dict[str, Any]] = None
+    """L2/L3 需要补查时的结构化请求（问题/范围/触发证据/预算/父尝试）；无则省略。"""
     """验证等级（V0~V4）与目标覆盖：等级、证据、缺口、是否可交付/已验收。"""
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
