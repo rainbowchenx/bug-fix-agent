@@ -84,6 +84,7 @@ def run_three_agent_workflow(
     agent3_max_turns: int | None = None,
     cartography_mode: Optional[Literal["heuristic", "sdk"]] = None,
     routing_mode: Optional[Literal["off", "shadow", "adaptive"]] = None,
+    followup_rounds: Optional[int] = None,
     cartography_profile: Optional[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
     ] = None,
@@ -107,6 +108,8 @@ def run_three_agent_workflow(
     - ``cartography_profile``：Agent-2 仓型（调用方给定，不探测）。
     - ``routing_mode``：按票分级（``off`` 默认；``shadow`` 只算只记；``adaptive``
       让 L1 不发模型、L2 只在有缺口时补查）。
+    - ``followup_rounds``：分级补查往返次数上限（默认 0 = 不补查；1 表示按报告里
+      的请求再问 Agent-2 一次）。
     - ``extra_skill_dirs``：Agent-2/3 额外 overlay skill 根目录（两边共用，overlay 优先）。
     - ``artifact_dir``：每个门禁成功后渐进写 JSON。
     - ``thread_id`` / ``checkpointer``：持久化执行（仅给 ``thread_id`` 时
@@ -243,7 +246,88 @@ def run_three_agent_workflow(
             artifact_dir=str(artifact_dir) if artifact_dir is not None else None,
         )
 
-    return _result_from_state(final)  # type: ignore[arg-type]
+    result = _result_from_state(final)  # type: ignore[arg-type]
+    rounds = 0 if followup_rounds is None else max(0, int(followup_rounds))
+    if rounds and result.artifacts.analysis_report is not None:
+        # 补查往返在编排层做：一次请求、一次返回，不动图里的节点契约。
+        result = _apply_followup_round(
+            result=result, rounds=rounds, work_dir=Path(work_dir), batch=batch,
+            artifact_dir=Path(artifact_dir),
+            cartography_mode=cartography_mode, cartography_profile=cartography_profile,
+            extra_skill_dirs=extra_skill_dirs, ticket_ids=ticket_ids,
+            analyze_mode=analyze_mode, agent3_max_turns=agent3_max_turns,
+            apply_fix=want_fix, agent2=agent2, agent3=agent3,
+        )
+    return result
+
+
+def _apply_followup_round(
+    *,
+    result: "ThreeAgentWorkflowResult",
+    rounds: int,
+    work_dir: Path,
+    batch: DefectBatch,
+    artifact_dir: Path,
+    cartography_mode: Any,
+    cartography_profile: Any,
+    extra_skill_dirs: Any,
+    ticket_ids: Optional[Sequence[str]],
+    analyze_mode: Any,
+    agent3_max_turns: Optional[int],
+    apply_fix: bool,
+    agent2: Optional[CartographerFn],
+    agent3: Optional[AnalystFn],
+) -> "ThreeAgentWorkflowResult":
+    """按报告里的补查请求再问 Agent-2 一次，然后只重跑受影响的票。"""
+    from bugfix_platform.agents.analyst.report_store import (
+        load_or_rebuild_analysis_report, merge_analysis_report, publish_analysis_report,
+    )
+    from bugfix_platform.agents.analyst.attempt_store import store_lock
+    from bugfix_platform.agents.cartographer import run_cartographer
+    from bugfix_platform.agents.analyst import run_analyst
+    from bugfix_platform.workflow.followup import run_followup_round
+
+    knowledge = result.artifacts.code_knowledge
+    report = result.artifacts.analysis_report
+    if knowledge is None or report is None:
+        return result
+    cartographer = agent2 or run_cartographer
+    outcome = run_followup_round(
+        knowledge=knowledge,
+        report=report,
+        cartographer=cartographer,
+        work_dir=str(work_dir),
+        defect_batch=batch,
+        cartography_mode=cartography_mode,
+        cartography_profile=cartography_profile,
+        extra_skill_dirs=extra_skill_dirs,
+        artifact_dir=str(artifact_dir),
+    )
+    if not outcome.ran:
+        return result
+    analyst = agent3 or run_analyst
+    try:
+        with store_lock(artifact_dir):
+            refreshed = analyst(
+                work_dir=work_dir,
+                defect_batch=batch,
+                code_knowledge=outcome.merged,
+                analyze_mode=analyze_mode,
+                agent3_max_turns=agent3_max_turns,
+                artifact_dir=artifact_dir,
+                ticket_ids=list(outcome.requested),
+                apply_fix=apply_fix,
+                already_locked=True,
+            )
+            previous = load_or_rebuild_analysis_report(artifact_dir)
+            merged = merge_analysis_report(refreshed, previous, keep_previous_metadata=True)
+            publish_analysis_report(artifact_dir, merged, already_locked=True)
+    except Exception as err:  # noqa: BLE001 - 补查失败保留原结果
+        result.artifacts.analysis_report = report
+        return result
+    result.artifacts.code_knowledge = outcome.merged
+    result.artifacts.analysis_report = merged
+    return result
 
 
 def _stage_from_partial(

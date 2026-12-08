@@ -222,3 +222,45 @@ F·29 勾掉 2 项：入口贯通（CLI/HTTP/适配器/部署图一致）、按�
 - **旁观转正式**：`shadow` 目前只影响路由（记录不生效），"旁观仅读既有证据、不新增 SDK 调用"未单独验。
 - **三类联测与灰度**：Device Web（Vue2/Vue3、PC/mobile）、微前端（camera 同仓多模块、HCP/HCT 子模块）、Electron（非 Git 容器两个顶层仓）的 18 个场景；transport 已放出，Electron/设备 Web 真仓那一类无法覆盖。
 - **收益评估与回退演练**：需要付费 SDK 对照跑与真实批次。
+
+---
+
+## F·29 第二批 + E·17 收尾（2026-12-08）
+
+### E·17 补查往返（实现项补齐）
+
+新增 `workflow/followup.py`：
+
+- `run_followup_round()` **只调一次** `cartographer`，且只针对报告里请求的票（`ticket_ids`），
+  请求内容（问题/范围/焦点路径/触发引用/预算）随 `probe_evidence` 一起下去；
+- 合并走 `analyst.reentry.merge_followup`：旧候选、已排除范围、其他票全部保留；
+- `rounds_done >= 1` 直接 `rounds_exhausted` 跳过——同一批证据不问第二遍；
+- `cartographer` 抛错时返回 `merged=None`，原 knowledge 不被替换。
+- 接进 `run_three_agent_workflow(followup_rounds=N)`：默认 0（不补查），设 1 时在编排层
+  再问一次 Agent-2，然后只重跑受影响的票并用 `merge_analysis_report` 合并、重新发布。
+
+### F·29 中断恢复与旁观
+
+- 新增 `tests/platform/test_interruption_recovery.py`（6 例）：
+  - 中断点一（调查后）：`no-checkpointer` 与 `InMemorySaver` 两种配置重启都恢复，票不丢；
+  - 中断点二（写后提交前）：只有 attempt+快照、缺 `latest`，对账判为提醒不阻断，续跑补齐报告；
+  - 状态不明（声称分析过但没快照）：`resume_defects` 抛 `ResumeRequestError`，明确拒绝再写；
+  - 旁观模式：`shadow` 记录拟选动作（`decisions` 有、`delegated` 为空），但执行不变。
+
+### hct + led 两仓验证（shadow / adaptive 各一轮，零成本）
+
+| 模式 | 仓 | 耗时 | 分级 | 直交 | 定位 | 缺口 | 结果 |
+|---|---|---|---|---|---|---|---|
+| shadow | hct | 85.6s | L2×8, blocked×2 | **0** | 2.1s | — | plan_only×5 / unlocalized×4 / not_code×1 |
+| shadow | led | 65.6s | L3×3, L2×34, blocked×3 | **0** | 1.3s | 2 | plan_only×36 / unlocalized×1 / needs_ticket_info×3 |
+| adaptive | hct | 81.3s | L2×8, blocked×2 | 4 | 2.1s | — | 与 shadow 完全一致 |
+| adaptive | led | 57.2s | L3×3, L2×34, blocked×3 | 3 | 0.9s | 2 | 与 shadow 完全一致 |
+
+结论：**shadow 与 adaptive 的产出分布逐项相同**（旁观不改变结果），差别只在"直交"计数——
+adaptive 真的把 4 张（hct）/ 3 张（led）票从 Agent-2 调查里摘出去了。
+
+### 计划勾选
+
+本轮勾掉 4 项：E·17 的 workflow 往返、F·29 的协调者对账、旁观先行、首跑/续跑/选票/heuristic 分别验证。
+计划剩余 **24 项**，集中在 F 的三类联测（18 场景）、灰度回退演练、收益评估与签收——
+这些要么需要 Electron/设备 Web 真仓（transport 已放出），要么需要付费 SDK 对照跑。
