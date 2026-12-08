@@ -1,7 +1,7 @@
 """Cluster-based investigation groups with explicit coverage and snapshot-bound reuse."""
 from dataclasses import replace
 from collections.abc import Generator, Iterable, Mapping
-from typing import Any
+from typing import Any, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
@@ -112,6 +112,31 @@ def _aggregate_billing(records: list[dict]) -> dict:
     if sdk_rows and all(isinstance(t, int) for t in turns):
         payload["turns"] = int(sum(turns))
     return payload
+
+
+def mark_handoff(
+    knowledge: Any, *, delegated: Sequence[str], evidence: Mapping[str, Any] | None = None,
+) -> Any:
+    """把"不发模型、直接交接"的票记成 ``not_investigated`` + ``handoff``。
+
+    SDK 调查路径与 heuristic 路径都要经过这里，否则同一条分级结论在两种模式
+    下的产物长得不一样（heuristic 下 L1 只留下候选，看不出"没调查"）。
+    """
+    evidence_map = (evidence or {}).get("evidence") or {}
+    matches = []
+    for match in getattr(knowledge, "defectCodeMatches", ()):
+        if match.defectId not in set(delegated):
+            matches.append(match)
+            continue
+        update: dict[str, Any] = {
+            "investigationStatus": "not_investigated",
+            "investigationDisposition": "handoff",
+        }
+        item = evidence_map.get(match.defectId) or {}
+        if item.get("scopes"):
+            update["openQuestions"] = list(item["scopes"])
+        matches.append(match.model_copy(update=update))
+    return knowledge.model_copy(update={"defectCodeMatches": matches})
 
 
 def investigate_groups(

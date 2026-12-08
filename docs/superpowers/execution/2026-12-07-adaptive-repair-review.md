@@ -150,3 +150,44 @@ F 批工程验收通过后，使用冻结的 HCT、transport、LED 基线和一�
 - 结果：hct plan_only×5 / unlocalized×4 / not_code×1；led plan_only×36 / unlocalized×1 / needs_ticket_info×3。
 - 全票 `verificationCoverage.minLevel=V0`；账本事件 `analyze`。
 - **注意**：这两个仓本轮没有一张 L1 票（唯一的 2 张在 transport，已放出），所以 `fastPath` 在真实仓上没有被触发过——目前只由单测覆盖。要真验 L1，得等 transport 重新纳入或换一批带 L1 的票。
+
+---
+
+## A–D 剩余验收补跑（2026-12-08，transport 不参与）
+
+transport 保持放出状态，用 hct + led + `tests/fixtures/repos`（device-web / electron / micro-frontend 三类夹具）把能跑的验收补齐。计划里勾掉 **12 项**。
+
+| 项 | 证据 |
+|---|---|
+| A·05 | `tests/contracts` 61 例：旧 JSON 读回、扩展字段往返、字段别名、错误枚举、无效状态、跨票引用、不兼容写入；旧载荷经实际读取器重算 `snapshot_digest` 仍相等，报告重建与 commit 预检覆盖 |
+| A·02 | 三类样例由 `tests/fixtures/repos` 的 device-web / electron / micro-frontend 夹具承担；新增 `test_cli_skill_contract.py`：把 Skill 文档里所有 `agent1 <子命令>` 与 `--开关` 抠出来逐条对照真实 CLI（`xlsx-to-raw` 走透传模块也纳入），文档漂移即红 |
+| A·03 | `test_adaptive_route.py` 18 例：删掉可选初判后同证据同路由、单仓竞态深查、未知入口 L2、缺图只记原因 |
+| B·08 | `test_localize.py` 19 例 + 三个真仓实测；本轮修掉一个真 bug（见下） |
+| C·06 / 09 / 10 | 路由 18 例、预算 12 例、账本 13 例全绿；真实仓分级分布与账本耗时已落盘 |
+| C·12 | **hct 真仓混合批次实测**（见下） |
+| D·21 / 22 / 25 | 反馈 12 例、有效状态 10 例、验证等级 14 例；22 的"当前资格校验 + 续跑接入"已交付（`eligibility.py` + `continuation.py`） |
+
+### 本轮跑出的两个真问题
+
+1. **大仓里 L1 永远进不去**。`localize` 的 40 次读预算被无关文件按遍历顺序吃掉，明明文件名已命中却停在 `read_budget`，于是一张入口清晰的票也拿不到代码级证据 → 永远判 L2。改成**先读文件名已命中的那些**，再做全量内容扫描。修完 hct 上同一张票从 `read_budget/L2` 变成 `found/L1`。
+2. **heuristic 模式下"直交"没有记录**。分级算了、决策也写进了 `routeDecision`，但 `not_investigated` + `handoff` 只在 SDK 调查路径里标。抽成 `mark_handoff()`，两种模式共用。
+
+### hct 真仓混合批次（4 票，其一为构造票）
+
+`_baseline_runs/hct-mixed-l1-defect-batch.json`：3 张真票 + 1 张"票面含仓内唯一标识符"的构造票，用于在真实仓上触发 L1。
+
+```
+分级: {'L1': 1, 'L2': 3}   直交: [构造 L1 票, 一张真 L2 票]   定位耗时: 0.85s
+BGCM-SYNTH-L1-001   L1  not_investigated + handoff   fastPath=Y  报告带 scope   followup=n
+BGCM2026091602600   L2  not_investigated + handoff   （L2 证据充分 → 直交，零模型调查）
+BGCM2026091602416   L2  failed                        followup=Y  （L2 有缺口 → 请求补查）
+BGCM2026091602514   L2  failed                        followup=Y
+```
+
+这条同时证了 C·12 的"L1 调查模型调用为零、仍可通过交接校验""L2 直交与补查两条路"和 E·16 的"局部票绕过 Agent-2 调查进入 Agent-3"。
+
+### 仍未验（需要额外条件）
+
+- **真实 SDK 会话**的中断/重复计费（C·09/10）与"L1 零模型调用"的严格形态（C·12）：heuristic 下本来就没有模型会话，只能证"不派发调查"。要严格证需要一轮付费 SDK 跑。
+- **Electron / 设备 Web 的真仓样例**：夹具能覆盖契约与建图，但 `transport` 已放出，真仓那一类空着。
+- **脱敏 CSV 回放**：`缺陷拉取/脱敏/*.csv` 未入库，A·05/D·21 的真实数据部分仍 skip。

@@ -203,7 +203,10 @@ def localize_ticket(
         scopes.append("entry")
 
     read_budget_hit = False
-    for rel in _iter_files(table):
+    # 先读**文件名已命中**的那些：它们最可能给出代码级证据。否则在大仓里，
+    # 40 次读预算会先被无关文件吃掉，明明有入口却停在 read_budget（L1 永远进不去）。
+    ordered = list(hits) + [rel for rel in _iter_files(table) if rel not in hits]
+    for rel in ordered:
         # 路径词命中不算数：继续找代码级证据，直到够数（多收几个留作竞争解释）
         # 或读完预算。
         if strong_count(hits) >= budget.max_candidates * 2:

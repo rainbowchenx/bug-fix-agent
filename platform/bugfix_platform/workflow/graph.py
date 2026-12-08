@@ -368,7 +368,14 @@ def _record_routing(knowledge: Any, plan: Any) -> Any:
     if not payload:
         return knowledge
     from bugfix_platform.agents.analyst.adaptive_route import attach_route
+    from bugfix_platform.agents.cartographer.investigation import mark_handoff
 
+    delegated = [key for key, needed in plan.needs_agent2.items() if not needed]
+    if delegated and plan.mode == "adaptive":
+        # heuristic 也走同一条：直交的票必须留下"没调查 + 交接"的记录。
+        knowledge = mark_handoff(
+            knowledge, delegated=delegated, evidence=plan.probe_evidence,
+        )
     matches = []
     for match in getattr(knowledge, "defectCodeMatches", ()):
         decision = plan.decisions.get(match.defectId)

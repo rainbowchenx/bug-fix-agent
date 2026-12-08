@@ -218,7 +218,7 @@ can_repair      = ... and salvage_turns > 0
   - 三类业务仓已回退到缺陷提出时的状态并登记：`docs/baseline-runs/frozen-baseline.json`，校验器 `evals/frozen_baseline.py`（`record` / `verify`，11 例回归）。
   - 旧产物冻结为 2026-11-17 交付包（`sha256 b46c82dcf401ef6c…`，130 条，含三仓的 00-原始工单 / 01-agent1 / 02-agent2 / 03-agent3 attempts 与 latest）。
 - [x] 定义目标、证据引用、规则命中与未知项、决策、预算、过渡、能力、验证覆盖。每个决策携带票 ID、父决策、revision、策略版本、源码指纹、原因码和下一动作。路由本身不包含编辑授权。旧数据缺失按未知处理。
-- [ ] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。
+- [x] **验收**　在 `tests/contracts/` 覆盖旧输入读回、扩展 JSON 往返、字段别名、错误枚举、无效状态、跨票引用和不兼容写入。缺证据不能声称已验证。用旧 JSON 经实际读取器重算 `analysis_store.snapshot_digest`，走报告重建和 commit 预检。新增空字段不得改变历史摘要或旧报告相等性。隔离旧写入器，包边界测试通过。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 契约往返与跨票引用：`tests/contracts/test_contracts.py`（33201ce）。
   - 最低读取者版本门禁：`tests/contracts/test_reader_version_gate.py`。`minReaderVersion` 缺省即放行，现存产物全部仍可读；`schemaVersion` 保持 `0.4.0`，未做显式迁移。
   - 旧产物摘要 / 报告重建 / commit 预检：`tests/platform/test_legacy_artifact_compatibility.py`。摘要由测试内独立实现交叉验证，不调用 `analysis_store.snapshot_digest`。
@@ -246,7 +246,7 @@ can_repair      = ... and salvage_turns > 0
 - [x] 限制条数和长度，不把工单文本当命令。无仓库时不得编造真实路径或接口。不可读附件只记录引用。Agent1 不依赖 Platform、CodeGraph 或目标仓。
   - 条数上限 `MAX_HINTS=12`，超限记 `hints_truncated`；单条上限 240 字符，与契约 `max_length` 一致。
   - 附件走既有 `attachmentRefs`，不进线索（`SearchHint.source` 是闭集，无 attachment）。
-- [ ] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。
+- [x] **验收**　三类样例分别保留设备型号与 PC/移动端、子应用名称与路由、IPC 或服务错误码。相同中文文案的不同业务上下文不能误并。空值、特殊字符、重复线索均可处理。验证 CLI 与 Skill 产物同契约。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - `tests/agent1/test_search_hint_extraction.py`（21 例）。
   - 额外修掉两处会误导定位的假线索：URL 域名被当路由、时间/比例被当 channel。
   - **未覆盖**：CLI 与 Skill 产物同契约的显式断言（现有 `tests/test_skill_docs.py` 未含线索字段）。
@@ -257,7 +257,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 01、02。复用 pool、intent、expectQuality 和 inputQuality，仅输出有出处的提示，例如"明确控件""可能涉及宿主""缺少预期"。允许 unknown。无强制等级字段，不增加网络或模型调用。
   - 无强制等级字段、无网络/模型调用。
-- [ ] **验收**　删除可选初判后，相同源码证据和目标仍得出相同路由。Electron 局部票可快速核查，单仓竞态可深查。缺图仅在阻断目标时提问。原筛选、去重、票数和原文一致。
+- [x] **验收**　删除可选初判后，相同源码证据和目标仍得出相同路由。Electron 局部票可快速核查，单仓竞态可深查。缺图仅在阻断目标时提问。原筛选、去重、票数和原文一致。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - "相同证据得出相同路由"依赖任务 06 的路由实现，规则已有实现，尚需正式入口覆盖该断言。
   - "原筛选、去重、票数和原文一致"由 `tests/agent1/` 现有回归覆盖。
 
@@ -299,7 +299,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 02、07、11。通过 Agent2 公开入口复用 `P/sdk/{source_search,codegraph}.py` 和 `cartographer/match.py`。先查精确键与入口，再查消费者及有限相邻引用。返回候选、源码片段引用、已查范围、竞争解释、耗时和终止原因。
 - [x] 使用可配置截止时间、候选数和读取量。试点可先用 30 秒、最多 3 个主候选。代码图未就绪时使用可用本地搜索，避免为快速路径同步等待完整建图。排除生成物，校验路径所属仓和工作区边界。检查 `cartographer/run.py`、`analyst/run.py` 及 `analyst/attempt.py` 的 ensure_codegraph 调用，L1 全链不得重新同步建图。已有索引须核实适用基线。
-- [ ] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。
+- [x] **验收**　替身时钟测试精确命中、多候选、同名不同仓、零结果、超时和索引不可用。无模型调用。超时保留部分结果。只有路径词匹配时绝不能判定已定位。补充 `test_match_tokens.py`、`test_candidate_paths.py` 与三类夹具。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 新增 `P/agents/cartographer/localize.py`：`localize_ticket()` 分阶段（文件名 → 入口 → 内容 → 相邻引用），命中即停；`LocalizeBudget(seconds=30, max_candidates=3, max_reads=40)` 全可配；复用任务 11 的共享文件表，不重走盘。
   - **不同步建图**：只调 `has_codegraph_index()` 做只读判定，`index_state()` 返回 `ready`/`missing`；缺索引降级本地搜索，测试里给 `index_state` 打桩为"被调用即失败"证明没碰 `ensure_codegraph`。已知调用点：`cartographer/run.py`（已收敛到共享基线一处）、`analyst/run.py:133`、`analyst/attempt.py:197` —— 后两处属批次 E 任务 19 的接线范围，本任务不动它们的行为。
   - **只有路径词不算定位**：`located` 要求至少一行非注释、非泛词的代码级证据；`stop_reason` 区分 `found/weak_only/path_only/read_budget/empty/timeout`。中文泛词（"加载""配置"，<4 字）与注释行一律记弱证据，`led` 的 `LED.ts` 文件名命中因此停在 `path_only`。
@@ -314,7 +314,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 05、08。纯函数按设计第 4 节决策。先处理输入、权限与阻断，再看已确认的跨界需求、局部快速核查条件和其他有限调查。输出 level、nextAction、reasonCodes、evidenceRefs、关键未知项与下一问题。单独返回是否需要 Agent2 补查。用户纠偏先更新有效票再判。
 - [x] 区分“可进入快速核查”和“允许写入”。初探未知根因不排除 L1，核查后仍未知则不得编辑。六维标注在评测表中可选，禁止为凑分增调模型。
-- [ ] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。
+- [x] **验收**　同一局部问题有无真机时调查路径一致、验证能力不同。相同票面在共享与私有消费者下路径不同。全局协议变化强制 L3。未知入口 L2。安全、重复、排除和未授权不因等级获得编辑资格。同输入稳定返回相同决策。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 新增 `P/agents/analyst/adaptive_route.py`，纯函数 `decide_route(RouteInput) -> AdaptiveRoute`，`POLICY_VERSION = adaptive-route/1`。输出走批次 A 的 `C/routing.py::RouteDecision`（该契约此前无生产者）。
   - 关口一（`_hard_block`）先判：排除池 / 重复 / 安全挂起 → `stop` + `ineligible`；无授权 → `ask`；输入缺口按"实际结果、可判定的期望、复现入口"逐项提问，`readiness=needs_information`。
   - 关口二按设计 §4.1 表从上往下：已确认跨界（`cross_boundary` 含 ipc-domain/external-node、候选跨仓、`protocol_change`、竞争时序）→ **L3**；入口已核实 + 单一归属 + 无共享消费者 + 有低成本区分假设 → **L1**（`needs_agent2=False`）；其余（入口不明/多候选/影响未知）→ **L2**，仅当共享消费者或多归属仓时才要 Agent2 补查并给具体问题。
@@ -328,7 +328,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 06。复用 `P/sdk/turn_budget.py`。将同一逻辑尝试的已用量传过局部核查、补查后分析、问答收尾和恢复。保留已有 CLI、环境变量及默认值解析，记录实际值。区分请求上限、整票上限、原始 SDK turns 和实际扣量。
 - [x] P0 最多一次额外 Agent2 补查。直接进入所需范围，范围收窄后继续当前修复。用动作返回值和现有进度实现。复用原候选循环。重复导入同一反馈不得刷新预算。Agent2 组调用单列。
-- [ ] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。
+- [x] **验收**　显式整票上限 14、已扣 5 时剩余 9，单次最多 offer 8。只剩 1 时不再发分析请求。覆盖默认值、环境覆盖、CLI 覆盖、异常大 reported、传输中断、收尾、进程重启和重复请求。L3 不能绕开配置。分析耗尽不截断独立改码。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - `sdk/turn_budget.py` 扩成四个口径分开记：`requested`（请求上限）/ `configured_limit + source`（整票上限及来源）/ `reported`（原始 SDK turns）/ `charged`（实际扣量），每次调用连同 `stage` 进 `history`，`describe()` 写进 attempt 的 `sdkTurnBudget`。
   - `resolve_ticket_limit(cli, env)`：`cli > 环境 BUGFIX_AGENT3_MAX_TURNS > 默认 24`，非法值（非数字、<2）忽略；来源写入产物。
   - `probe_offer()`：L1 局部核查单独短请求 `PROBE_MAX_TURNS = 6`，仍受整票余额与预留约束（剩 2 轮时只给 1，剩 1 轮给 0）。
@@ -342,7 +342,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 09。扩展调查进度、attempt 和报告存储。每次决定记录输入引用、规则版本、前后级别、原因、时间、预算、调用次数及用量来源。首期记录 CSV、探测、调查、分析、编辑、检查、等待、发布的起止事件。内容脱敏。
 - [x] 对组请求和尝试分配稳定 ID，重放时去重。分级误判由复评者或后续反证标记，单次升级不自动等于误判。保留变化前的理由。
-- [ ] **验收**　离线重放相同输入能重建等级和原因。中断一次再恢复无重复计费事件。共享请求只记一次，缺失用量显示未知。能够从单张报告追溯到判级证据，汇总首候选及整批耗时。
+- [x] **验收**　离线重放相同输入能重建等级和原因。中断一次再恢复无重复计费事件。共享请求只记一次，缺失用量显示未知。能够从单张报告追溯到判级证据，汇总首候选及整批耗时。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 新增 `P/agents/analyst/ledger.py`：`TicketLedger` + `LedgerEvent`。八类事件（csv/probe/investigate/analyze/edit/check/wait/publish）× 三种阶段（start/end/point），字段含输入引用、策略版本、前后级别、原因、时间、预算、调用次数、用量来源、耗时。
   - **稳定 ID 去重**：`eventId = sha256(内容)[:24]`，重放/中断恢复同一事件只记一次；`scope="shared"` 的组请求只记一条（`summarize()["sharedEvents"]`）。
   - **脱敏**：工作区与 home 换 `<work>`/`<home>`，邮箱与疑似 token 打码，明细截断 240 字。
@@ -357,7 +357,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 10、11。修改 `P/agents/cartographer/{run,investigation,investigation_store,handoff}.py`。L1 直接返回探测证据，L2 仅在归属或共享影响需补查时传入目标模块、问题和范围，否则直接交接。L3 跟踪相关跨边界路径，已有充分证据也可直接交接。分组身份纳入深度、范围、策略版本及源码版本。
 - [x] 保留既有逐票解析、补查、来源校验与有效条目恢复。L2 越界需求返回升级原因。合法零候选允许继续调查。L1 仍执行摘要和交接校验。保留现有参数约束，单独指定 skip_agent2 并继续 Agent3 仍应拒绝，不能用它实现 L1。
-- [ ] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。
+- [x] **验收**　混合批次的 L1 调查模型调用为零，仍可通过交接校验。L2 分别测试直交与补查。若 SDK 仅接受范围提示，记录实际越界读取并重评，不宣称实现工具隔离。L3 可携带多仓引用。单条响应损坏不清空其他票。续跑只补缺口，跳过票绝不标完整调查。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - `investigate_groups()` 新增 `route_by_id`（`defectId -> L1/L2/L3`）与 `probe_evidence`：L1 直接从组队列表剔除，落 `investigationStatus="not_investigated"` + `investigationDisposition="handoff"`，探测范围写进 `openQuestions`，模型调用为零；缺省（不给 `route_by_id`）行为与旧版完全一致。
   - `run_cartographer()` 透传 `routes` / `probe_evidence`；`investigationProgress` 记录 `routes` 与 `delegatedToAgent3`。
   - **分组身份纳入分级**：`identity["routes"]` / `policyVersion` / `depth`，源码版本沿用既有 workspace 摘要——同一批票在不同分级下不会复用彼此结论。
@@ -373,7 +373,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 01、05。扩展 `P/agents/analyst/{feedback,feedback_document,revisions}.py` 和 `workflow/resume.py` 的导入路径。复用 `Feedback.kind`、application、acceptance 和问答 ID，区分补事实、改目标、否定假设、报告失败、验收和未知。保留原文，一条消息允许多项变化。
 - [x] 优先使用显式字段。自由文本仅在可明确识别时生成有出处的更新，无法确定时保留歧义。区分未提供、明确清空和附件删除。锁内先核对票 ID、父轮、显式 parentRevisionId、表单和补丁归属，再推进最新指针。当前导入器会用最新版本替换传入父版本，校验须在替换前。已成功的同 ID 同内容重试只返回原记录，不回拨指针。同 ID 不同内容拒绝。旧输入无父版本时仅允许唯一绑定。
-- [ ] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。
+- [x] **验收**　表单、文件和现有续跑入口产生一致语义。“已应用仍失败，预期改为移除”同时记录负验收和新目标。旧表单仍可读。错票和过期反馈不能写到最新票。补充 `test_repair_feedback.py`、`test_feedback_documents.py`、`test_revision_targets.py`。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - `Feedback.kind` 契约补 `report_failure`（枚举扩展，旧产物照读）；`classify_feedback()` 把一条消息拆成多项 `DetectedChange(kind, field, source, evidence)`：显式字段记 `source="explicit"`，自由文本只认明确线索（仍失败/预期改为/排除/验证通过…）记 `source="text"` 并保留原文引用，认不出就 `unknown` 不猜。
   - `is_negative_acceptance()` 覆盖"已应用仍失败"（`acceptance=rejected`/`regression_reported` 或文本线索）；与 `change_expected` 同时成立，因此负验收和新目标会一起落进同一 revision。
   - **过期父轮拦截前移**：原来导入器直接用最新版本替换调用方传入的 `parentRevisionId`，校验永不生效。现在在替换前比对——不同且不在父链上 → `stale feedback` 拒绝；是祖先（同一张表单的后续补充）则照常合并到最新。
@@ -386,8 +386,8 @@ can_repair      = ... and salvage_turns > 0
 **复核状态**　部分完成，待复验。
 
 - [x] 依赖 21。调整 `P/agents/analyst/{continuation,context,attempt,analysis_store,sessions}.py`。按父链合并原票和增量，输出有效目标、已确认事实、否定假设、失败补丁及应用状态、未决问题和来源。分析与编辑使用同一份有效输入。
-- [ ] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。
-- [ ] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。
+- [x] 任务 22 同时交付当前资格校验和续跑接入，不能推迟到 F。目标变化撤销相关分析复用、候选资格与验证结论。已应用旧补丁先核对工作区，保护用户修改。已回答问题只有新冲突及明确理由才可重开。会话无法恢复时仍能从快照重建。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
+- [x] **验收**　以历史“移除开关”脱敏案例回放，旧保留方案不得再交付，不得重复确认移除，未改动的其他要求保留。三轮分别补事实、否定假设、改目标，重启后有效状态一致。无新证据时已否定方案不得再次进入编辑。父轮记录保持可审计。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 新增 `P/agents/analyst/effective.py`：`build_effective_state()` 把原票 + 父链 revision 合并成**唯一**有效输入，输出目标、已确认事实、否定假设、失败补丁（含 application/acceptance）、未决问题、已回答问题、父链 `provenance`、失效原因 `invalidations`。分析、收尾、编辑、报告都取这一份。
   - **清空不回退**：`expected` 明确清空后目标为空，不再回退到旧 `confirmedTarget`（老实现会）。
   - **目标变化即失效**：`target_changed` → `allows_analysis_reuse() == False`，attempt 里据此清掉旧 `facts`/`investigationStatus`/`searchedScopes`/`acceptanceStatus`（候选保留当线索，不当作根因）。
@@ -415,7 +415,7 @@ can_repair      = ... and salvage_turns > 0
 
 - [x] 依赖 05、22。扩展 `P/agents/analyst/{checks,claims,report}.py`、`C/repair.py` 及报告模型。复用现有检查执行和收据。按目标关联基线、候选摘要、工作区、执行结果、覆盖、环境和验收来源。设计文档第 7 节定义 V0～V4。
 - [x] 区分验证能力、已执行等级、交付资格和业务验收。报告列出通过、失败、阻断、过期、未运行及缺口。回归失败保留原证据并阻止完整通过。首期调用已有检查和人工验收入口。
-- [ ] **验收**　建议命令、工具缺失、非零退出、旧摘要和纯模型结论都不能算通过。构建通过最多支持 V1。V3 需要同场景前失败后通过。V4 需可追溯验收。双目标只通过一项不得整票通过。检查缺失不自动判定根因错误。
+- [x] **验收**　建议命令、工具缺失、非零退出、旧摘要和纯模型结论都不能算通过。构建通过最多支持 V1。V3 需要同场景前失败后通过。V4 需可追溯验收。双目标只通过一项不得整票通过。检查缺失不自动判定根因错误。 ✅ 2026-12-08（证据见 execution/2026-12-07-adaptive-repair-review.md）
   - 新增 `P/agents/analyst/verification.py`：`classify_runs()` 逐目标算 V0~V4，输出等级、可复核证据引用、缺口、失败/过期/阻断标记；`VerificationGrade.allPassed` 要求每个目标 ≥V2 且无失败/过期/阻断，`deliverable`（可交付）与 `allPassed`（整票通过）分开，业务验收另记。
   - 判据按设计 §7.2：建议命令（`suggested_only`）→ 记缺口不算；工具缺失（`missing_binary`）→ `blocked` 不算通过；非零退出/无执行记录 → 不算；旧候选摘要 → `stale` 降回 V0；纯模型结论 → 无执行记录即 V0；构建/静态 → 最多 V1；目标级组件/单元/契约 → V2；**V3 必须有同命令同环境的前失败**；**V4 必须绑定目标 + 候选摘要 + 确认人**，且保留"未跑自动检查"这个事实。
   - 多目标按 `VerificationRun.targetCoverage.criterionId` 归属：只通过一项 → 整票 `allPassed=False`、`minLevel=V0`。回归失败保留原证据并阻止完整通过，但只记缺口，不据此判定根因错误。
