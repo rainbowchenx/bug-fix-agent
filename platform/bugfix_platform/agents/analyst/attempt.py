@@ -1945,6 +1945,26 @@ def _write_markdown_report(out_dir: str, report: dict[str, Any]) -> None:
     )
 
 
+# 程序持有的执行记录：模型可选字段失败时不得随 TicketReport 降级丢掉（S6）。
+_PROGRAM_TICKET_FIELDS = (
+    "attemptId",
+    "baselineShas",
+    "repairShas",
+    "diagnosticPatch",
+    "analysisUsage",
+    "repairUsage",
+    "sdkTurnBudgetUsed",
+    "sdkTurnBudget",
+    "decisionLedger",
+    "verificationCoverage",
+    "fastPath",
+    "escalation",
+    "followupRequest",
+    "routeDecision",
+    "attachments",
+)
+
+
 def _coerce_ticket_entry(entry: dict[str, Any]) -> dict[str, Any]:
     try:
         return TicketReport.model_validate(entry).model_dump()
@@ -1955,16 +1975,47 @@ def _coerce_ticket_entry(entry: dict[str, Any]) -> dict[str, Any]:
             ticket = TicketSlice.model_validate(entry.get("ticket") or {})
         except ValueError:
             ticket = TicketSlice()
-        return TicketReport.model_validate({
+        program = {
+            key: entry[key]
+            for key in _PROGRAM_TICKET_FIELDS
+            if key in entry and entry.get(key) not in (None, "", [], {})
+        }
+        root = dict(recovered.get("rootCause") or {})
+        known: list[str] = []
+        if root.get("summary"):
+            known.append(f"summary={root['summary'][:120]}")
+        if root.get("ruledOut"):
+            known.append(f"ruledOut={len(root['ruledOut'])}")
+        if root.get("claims"):
+            known.append(f"claims={len(root['claims'])}")
+        loc = dict(recovered.get("localization") or {})
+        if loc.get("candidates"):
+            known.append(f"candidates={len(loc['candidates'])}")
+        elif not loc.get("notes"):
+            loc = {"candidates": [], "notes": "ticket validation failed"}
+        unknown = ["schema validation failed", "edit/delivery blocked until fields are repaired"]
+        next_action = "reuse program ledger/budget/followup; repair only invalid model fields"
+        open_questions = list(root.get("openQuestions") or [])
+        open_questions.extend([
+            detail,
+            "known: " + ("; ".join(known) if known else "none"),
+            "unknown: " + "; ".join(unknown),
+            "next: " + next_action,
+        ])
+        if root.get("summary"):
+            root["summary"] = "[Incomplete] " + str(root["summary"]).removeprefix("[Incomplete] ")
+        else:
+            root["summary"] = "Agent-3 ticket payload failed schema validation"
+        root["ruledOut"] = list(root.get("ruledOut") or [])
+        root["openQuestions"] = open_questions
+        root.setdefault("claims", list(root.get("claims") or []))
+        if not root.get("questions"):
+            root["questions"] = None
+        payload = {
             "defectId": str(entry.get("defectId") or "unknown"),
-            "attemptId": entry.get("attemptId") if isinstance(entry.get("attemptId"), str) else None,
             "ticket": ticket,
-            "localization": {"candidates": [], "notes": "ticket validation failed"},
-            "rootCause": {
-                "summary": "Agent-3 ticket payload failed schema validation",
-                "ruledOut": [],
-                "openQuestions": [detail],
-            },
+            "localization": loc,
+            "rootCause": root,
             "analysisStatus": "incomplete",
             "actionability": {"allowed": False, "reason": detail},
             "outcome": "other_blocked",
@@ -1973,8 +2024,12 @@ def _coerce_ticket_entry(entry: dict[str, Any]) -> dict[str, Any]:
                 "kind": "other_blocked",
                 "detail": detail,
             },
-            "suggestedVerify": {"steps": [], "executed": False},
+            "suggestedVerify": recovered.get("suggestedVerify")
+            or {"steps": [], "executed": False},
             "confidence": "low",
             "verifyStatus": "skipped",
-            **recovered,
-        }).model_dump()
+        }
+        if isinstance(recovered.get("proposedFix"), dict) and recovered["proposedFix"].get("summary"):
+            payload["proposedFix"] = recovered["proposedFix"]
+        payload.update(program)
+        return TicketReport.model_validate(payload).model_dump()

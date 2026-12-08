@@ -100,6 +100,11 @@ def build_previous_attempt(
             "path": str(Path(root) / "defects" / defect_id / "attempts" / parent_attempt_id / "analysis.json"),
             "digest": snapshot.digest,
             "attemptId": parent_attempt_id,
+            "analysisStatus": report.analysisStatus,
+            "sdkTurnBudget": report.sdkTurnBudget,
+            "decisionLedger": report.decisionLedger,
+            "followupRequest": report.followupRequest,
+            "openQuestionNotes": list(report.rootCause.openQuestions or []) if report.rootCause else [],
         },
         questionAnswers=answers,
     )

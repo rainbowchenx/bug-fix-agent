@@ -899,7 +899,7 @@ def test_ticket_validation_keeps_independently_valid_analysis():
         "actionability": {"allowed": True},
     })
     assert entry["attemptId"] == "test-attempt"
-    assert entry["rootCause"]["summary"] == "pending"
+    assert entry["rootCause"]["summary"].endswith("pending")
     assert entry["proposedFix"]["summary"] == "inspect"
     assert [item["path"] for item in entry["localization"]["candidates"]] == ["state.py"]
     assert entry["analysisStatus"] == "incomplete"

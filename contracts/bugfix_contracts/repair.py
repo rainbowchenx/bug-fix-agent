@@ -129,11 +129,18 @@ class QuestionResolution(BaseModel):
 
 
 class AnalysisSnapshotRef(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     path: str = Field(min_length=1)
     digest: str = Field(min_length=1)
     attemptId: str = Field(min_length=1)
+    analysisStatus: Optional[str] = None
+    """父轮分析是否完整；续跑可据此决定是否只修格式。"""
+    sdkTurnBudget: Optional[dict[str, Any]] = None
+    decisionLedger: Optional[dict[str, Any]] = None
+    followupRequest: Optional[dict[str, Any]] = None
+    openQuestionNotes: list[str] = Field(default_factory=list)
+    """不完整报告上的字符串 openQuestions（含 known/unknown/next）。"""
 
 
 class PreviousAttemptContext(BaseModel):
