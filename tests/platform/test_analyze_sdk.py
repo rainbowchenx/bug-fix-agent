@@ -800,12 +800,7 @@ def test_skill_read_requires_successful_tool_result(tmp_path,monkeypatch,relativ
 
 
 def test_parse_reports_contract_rejection_reason():
-    """JSON 合法但违反契约时，要把原因说出来。
-
-    以前 `_normalize_payload` 抛的 ValueError 被吞成 None，上层统一报
-    "sdk returned no parseable JSON analysis" —— 明明解析到了合法 JSON，
-    查日志却往"模型没输出 JSON"这个错误方向走。
-    """
+    """JSON 合法但字段冲突时，隔离坏项并留下诊断（改动 5），不再整票作废。"""
     dup = {
         "rootCause": {
             "summary": "x",
@@ -819,11 +814,10 @@ def test_parse_reports_contract_rejection_reason():
         }
     }
     notes: list[str] = []
-    assert parse_analyze_payload(dup, notes) is None
-    assert len(notes) == 1
-    assert "duplicate claimId" in notes[0]
-    # 明确说是"被契约拒绝"，不是"没解析到 JSON"
-    assert "rejected by contract" in notes[0]
+    parsed = parse_analyze_payload(dup, notes)
+    assert parsed is not None
+    assert [c["claimId"] for c in parsed["rootCause"]["claims"]] == ["c1"]
+    assert any("duplicate claimId" in note for note in notes)
 
 
 def test_parse_no_note_when_input_is_not_json():
@@ -833,10 +827,8 @@ def test_parse_no_note_when_input_is_not_json():
     assert notes == []
 
 
-@pytest.mark.parametrize("salvage_returns_invalid_fields", [False, True])
-def test_analysis_preserves_usable_evidence_after_failed_validation(
-    tmp_path, monkeypatch, salvage_returns_invalid_fields,
-):
+def test_analysis_preserves_usable_evidence_after_failed_validation(tmp_path, monkeypatch):
+    """重复 claimId / 非法候选在本地隔离后仍可交接，不必再发 salvage。"""
     from claude_agent_sdk import ResultMessage
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
@@ -844,35 +836,28 @@ def test_analysis_preserves_usable_evidence_after_failed_validation(
     monkeypatch.setenv("BUGFIX_TRACE", "off")
     payload = _sdk_routed()
     claim = {"claimId": "C1", "statement": "state is cleared early", "role": "fact", "status": "supported"}
-    payload["rootCause"] = {"summary": "state cleared too early", "claims": [claim, claim]}
+    payload["rootCause"] = {"summary": "state cleared too early", "claims": [claim, claim], "questions": []}
     (tmp_path / "state.py").write_text("state = None\n", encoding="utf-8")
-    payload["localization"]["candidates"] = [{"path": "state.py", "snippet": "state = None"}]
-    late = {
-        "rootCause": {"summary": "state cleared too early on retry", "claims": []},
-        "localization": {"notes": {"invalid": "object"}, "candidates": [
-            {"path": "state.py"}, {"path": "missing.py"},
-        ]},
-    }
+    payload["localization"]["candidates"] = [
+        {"path": "state.py", "snippet": "state = None"},
+        {"path": ""},
+    ]
     calls = []
 
     async def query(*, prompt, options):
         calls.append(options["max_turns"])
         yield ResultMessage(
-            subtype="error_max_turns" if len(calls) == 1 else "success",
-            duration_ms=1, duration_api_ms=1, is_error=len(calls) == 1,
-            num_turns=2, session_id="analysis",
-            structured_output=payload if len(calls) == 1 else late,
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=2, session_id="analysis", structured_output=payload,
         )
 
     _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
-    limit = 4 if salvage_returns_invalid_fields else 2
     result = run_claude_analyze(AnalyzeRequest(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path / "art"),
-        max_turns=limit, turn_budget=TicketTurnBudget(configured_limit=limit),
+        max_turns=4, turn_budget=TicketTurnBudget(configured_limit=4),
     ))
-    # limit=4：主调用预留收尾后最多 1；limit=2：只能发一次短输出。
-    assert calls == ([1, 1] if salvage_returns_invalid_fields else [1])
-    assert result.source == "sdk_fallback" and result.payload["outcome"] == "other_blocked"
+    assert calls == [1]
+    assert result.source == "sdk"
     assert "state cleared too early" in result.payload["rootCause"]["summary"]
     assert [claim["claimId"] for claim in result.payload["rootCause"]["claims"]] == ["C1"]
     assert result.payload["localization"]["candidates"][0]["path"] == "state.py"
@@ -913,8 +898,10 @@ def test_parse_unknown_claim_reference_reported():
         }
     }
     notes: list[str] = []
-    assert parse_analyze_payload(bad, notes) is None
-    assert "question references unknown claim" in notes[0]
+    parsed = parse_analyze_payload(bad, notes)
+    assert parsed is not None
+    assert parsed["rootCause"]["questions"] == []
+    assert any("unknown relatedClaimIds" in note for note in notes)
 
 
 def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypatch):

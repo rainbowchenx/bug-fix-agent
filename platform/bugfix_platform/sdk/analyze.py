@@ -750,19 +750,38 @@ def parse_analyze_payload(
       ``Claim`` 的 ValidationError
 
     第二类以前和第一类一样报 ``no parseable JSON``，实际是结构违规 ——
-    查日志时会往"模型没输出 JSON"这个错误方向走。
+    查日志时会往"模型没输出 JSON"这个错误方向走。领域校验改为逐字段隔离：
+    重复 claimId、悬空引用只丢掉坏项，不整票作废。
     """
-    parsed = parse_json_payload(raw)
-    if parsed is None:
+    from bugfix_platform.sdk.parse import extract_json_objects
+
+    candidates = extract_json_objects(raw)
+    if not candidates:
         return None
-    try:
-        return _normalize_payload(parsed, upstream_ids)
-    except (ValueError, TypeError, AttributeError) as err:
-        if notes is not None:
-            reason = f"{type(err).__name__}: {err}"
-            # 一行就够，别把整份 payload 塞进诊断
-            notes.append(f"parsed JSON rejected by contract ({reason.splitlines()[0][:160]})")
-        return None
+    # 分析信封优先（outcome/rootCause）；完整对象优先于局部；跳过空归一化结果。
+    def _rank(item: Any) -> tuple[int, int, str]:
+        value = item.value
+        has_analysis = int(any(key in value for key in ("rootCause", "outcome", "localization", "proposedFix")))
+        return (0 if has_analysis else 1, 1 if item.partial else 0, item.raw_ref)
+
+    ordered = sorted(candidates, key=_rank)
+    last_err: str | None = None
+    for item in ordered:
+        try:
+            normalized = _normalize_payload(item.value, upstream_ids, notes=notes)
+        except (ValueError, TypeError, AttributeError) as err:
+            last_err = f"{type(err).__name__}: {err}"
+            continue
+        if not normalized:
+            continue
+        if item.partial and notes is not None:
+            notes.append("partial JSON: kept complete top-level fields")
+            if item.trailing_clue:
+                notes.append(f"trailing clue retained ({item.trailing_clue[:80]})")
+        return normalized
+    if notes is not None and last_err:
+        notes.append(f"parsed JSON rejected by contract ({last_err.splitlines()[0][:160]})")
+    return None
 
 
 def _parse_session_json(
@@ -771,42 +790,110 @@ def _parse_session_json(
     parsed = parse_analyze_payload(structured, notes, upstream_ids=upstream_ids)
     if parsed is not None:
         return parsed
-    for text in reversed(texts):
+    # 从前到后保留首个可用段；倒序曾让后段整票覆盖前段（S2 由改动 6 合并）。
+    for text in texts:
         parsed = parse_analyze_payload(text, notes, upstream_ids=upstream_ids)
         if parsed is not None:
             return parsed
     return None
 
 
-def _normalize_payload(data: dict[str, Any], upstream_ids: Collection[str] = ()) -> dict[str, Any]:
+def _normalize_payload(
+    data: dict[str, Any],
+    upstream_ids: Collection[str] = (),
+    *,
+    notes: Optional[list[str]] = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "outcome" in data and isinstance(data["outcome"], str):
         out["outcome"] = data["outcome"]
     if isinstance(data.get("rootCause"), dict):
         from bugfix_contracts.analysis_report import normalize_root
+
         root = dict(data["rootCause"])
         candidates = (data.get("localization") or {}).get("candidates") or []
-        allowed_refs = {f"candidate:{i}" for i in range(1, len(candidates)+1)}
+        allowed_refs = {f"candidate:{i}" for i in range(1, len(candidates) + 1)}
         allowed_refs.update(upstream_ids)
         allowed_refs.update(str(c.get("path")) for c in candidates if c.get("path"))
-        claims=[]
+        claims = []
+        seen_ids: set[str] = set()
         for original in root.get("claims") or []:
-            claim=dict(original)
-            if claim.get("status") == "supported" and not all(str(ref).split(":",1)[0] in allowed_refs or str(ref) in allowed_refs for ref in claim.get("evidenceRefs") or []):
-                claim["status"]="unverified"
+            if not isinstance(original, dict):
+                if notes is not None:
+                    notes.append("isolated non-object claim")
+                continue
+            claim = dict(original)
+            claim_id = claim.get("claimId")
+            if not isinstance(claim_id, str) or not claim_id:
+                if notes is not None:
+                    notes.append("isolated claim without claimId")
+                continue
+            if claim_id in seen_ids:
+                if notes is not None:
+                    notes.append(f"isolated duplicate claimId:{claim_id}")
+                continue
+            refs = claim.get("evidenceRefs") or []
+            if claim.get("status") == "supported" and not all(
+                str(ref).split(":", 1)[0] in allowed_refs or str(ref) in allowed_refs for ref in refs
+            ):
+                claim["status"] = "unverified"
+                if notes is not None and refs:
+                    notes.append(f"claim {claim_id}: dangling evidenceRefs coerced to unverified")
+            try:
+                Claim.model_validate(claim)
+            except Exception as err:  # noqa: BLE001
+                if notes is not None:
+                    notes.append(f"isolated invalid claim {claim_id}: {type(err).__name__}")
+                continue
+            seen_ids.add(claim_id)
             claims.append(claim)
-        if "claims" in root:
-            root["claims"]=claims
+        if "claims" in root or claims:
+            root["claims"] = claims
+        if root.get("questions") is not None:
+            kept_questions = []
+            for raw_q in root.get("questions") or []:
+                if not isinstance(raw_q, dict):
+                    continue
+                try:
+                    question = Question.model_validate(raw_q)
+                except Exception as err:  # noqa: BLE001
+                    if notes is not None:
+                        notes.append(f"isolated invalid question: {type(err).__name__}")
+                    continue
+                if not set(question.relatedClaimIds).issubset(seen_ids):
+                    if notes is not None:
+                        notes.append(f"isolated question {question.id}: unknown relatedClaimIds")
+                    continue
+                kept_questions.append(question.model_dump())
+            root["questions"] = kept_questions
         out["rootCause"] = normalize_root(root)
     if isinstance(data.get("proposedFix"), dict):
         out["proposedFix"] = data["proposedFix"]
     if isinstance(data.get("localization"), dict):
-        out["localization"] = data["localization"]
+        loc = dict(data["localization"])
+        raw_candidates = loc.get("candidates")
+        if isinstance(raw_candidates, list):
+            kept = []
+            for index, item in enumerate(raw_candidates):
+                if not isinstance(item, dict):
+                    if notes is not None:
+                        notes.append(f"isolated non-object localization candidate[{index}]")
+                    continue
+                path = item.get("path")
+                if not isinstance(path, str) or not path.strip():
+                    if notes is not None:
+                        notes.append(f"isolated localization candidate[{index}] without path")
+                    continue
+                kept.append(item)
+            loc["candidates"] = kept
+        out["localization"] = loc
     if isinstance(data.get("blockers"), dict) or data.get("blockers") is None:
         if "blockers" in data:
             out["blockers"] = data["blockers"]
     if data.get("confidence") in ("high", "medium", "low"):
         out["confidence"] = data["confidence"]
+    elif "confidence" in data and data.get("confidence") is not None and notes is not None:
+        notes.append("isolated illegal confidence")
     if isinstance(data.get("suggestedVerify"), dict):
         out["suggestedVerify"] = data["suggestedVerify"]
     if isinstance(data.get("patch"), dict) or data.get("patch") is None:

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from bugfix_contracts.code_knowledge import CodeReference
+from bugfix_platform.sdk.parse import ExtractedObject, extract_json_objects, recover_partial_object
 
 
 def find_business_envelope(
@@ -14,103 +15,132 @@ def find_business_envelope(
     structured: Any,
     texts: list[str],
 ) -> tuple[Optional[dict[str, Any]], str]:
-    """选业务信封：空对象/工具 JSON 不能挡住带调查字段的对象。"""
-    scored: list[tuple[int, str, dict[str, Any]]] = []
-    if isinstance(structured, dict) and structured:
-        scored.append((_envelope_score(structured), "structured_output", structured))
-    elif isinstance(structured, str):
-        for ordinal, obj in enumerate(_extract_objects(structured)):
-            scored.append((_envelope_score(obj), f"structured_output.objects[{ordinal}]", obj))
-    for index, text in enumerate(texts):
-        for ordinal, obj in enumerate(_extract_objects(text)):
-            scored.append((_envelope_score(obj), f"texts[{index}].objects[{ordinal}]", obj))
-    business = [row for row in scored if row[0] > 0]
-    if not business:
+    """选业务信封：空对象/工具 JSON 不能挡住带调查字段的对象。
+
+    多段均有业务对象时优先返回合并结果（S5）；仅一段时与旧行为一致。
+    """
+    envelopes = find_business_envelopes(structured=structured, texts=texts)
+    if not envelopes:
         return None, "none"
-    business.sort(key=lambda row: row[0], reverse=True)
-    _, ref, obj = business[0]
-    return obj, ref
+    if len(envelopes) == 1:
+        obj, ref = envelopes[0]
+        return _strip_internal_keys(obj), ref
+    merged, ref = merge_business_envelopes(envelopes)
+    return merged, ref
+
+
+def find_business_envelopes(
+    *,
+    structured: Any,
+    texts: list[str],
+) -> list[tuple[dict[str, Any], str]]:
+    """枚举全部业务信封（完整 + 尾部局部），按出现顺序，跳过工具 JSON。"""
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for obj, ref in _iter_candidate_objects(structured=structured, texts=texts):
+        score = _envelope_score(obj)
+        if score > 0:
+            scored.append((score, ref, obj))
+    return [(obj, ref) for _, ref, obj in scored]
+
+
+def merge_business_envelopes(
+    envelopes: list[tuple[dict[str, Any], str]],
+) -> tuple[dict[str, Any], str]:
+    """按票合并多段调查对象：先到先得，冲突票隔离留给领域校验。
+
+    共享顶层字段取首个非空；``defectCodeMatches`` 按 defectId 去重保留首次完整项。
+    """
+    if not envelopes:
+        return {}, "none"
+    if len(envelopes) == 1:
+        return envelopes[0]
+
+    merged: dict[str, Any] = {}
+    refs: list[str] = []
+    matches_by_id: dict[str, dict[str, Any]] = {}
+    match_order: list[str] = []
+
+    for obj, ref in envelopes:
+        refs.append(ref)
+        clean_obj = _strip_internal_keys(obj)
+        for key in ("architecture", "techStack", "conventions", "boundSkills", "secondaryHints", "partial"):
+            if key in clean_obj and key not in merged and clean_obj.get(key) not in (None, {}, []):
+                merged[key] = clean_obj[key]
+        raw_matches = clean_obj.get("defectCodeMatches")
+        if not isinstance(raw_matches, list):
+            continue
+        for item in raw_matches:
+            if not isinstance(item, dict):
+                continue
+            defect_id = item.get("defectId")
+            if not isinstance(defect_id, str) or not defect_id.strip():
+                continue
+            if defect_id not in matches_by_id:
+                matches_by_id[defect_id] = _strip_internal_keys(item)
+                match_order.append(defect_id)
+                # 同票后续段的字段级合并留给改动 6；此处先到先得保证 S5 不丢票。
+
+    merged["defectCodeMatches"] = [matches_by_id[did] for did in match_order]
+    return merged, "+".join(refs)
+
+
+def _strip_internal_keys(payload: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in payload.items() if not str(key).startswith("_")}
+
+
+def _iter_candidate_objects(
+    *,
+    structured: Any,
+    texts: list[str],
+) -> list[tuple[dict[str, Any], str]]:
+    out: list[tuple[dict[str, Any], str]] = []
+    if isinstance(structured, dict) and structured:
+        out.append((structured, "structured_output"))
+    elif structured is not None:
+        for item in extract_json_objects(structured):
+            out.append((_annotate_extracted(item), f"structured_output.{item.raw_ref}"))
+    for index, text in enumerate(texts):
+        extracted = extract_json_objects(text)
+        if not extracted:
+            partial = recover_partial_object(text)
+            if partial is not None:
+                extracted = [partial]
+        for item in extracted:
+            out.append((_annotate_extracted(item), f"texts[{index}].{item.raw_ref}"))
+    return out
+
+
+def _annotate_extracted(item: ExtractedObject) -> dict[str, Any]:
+    payload = dict(item.value)
+    if item.partial:
+        payload["_partial"] = True
+        if item.trailing_clue:
+            payload["_trailingClue"] = item.trailing_clue
+    return payload
 
 
 def _envelope_score(obj: dict[str, Any]) -> int:
     if not isinstance(obj, dict) or not obj:
         return 0
-    if obj.get("type") == "tool_result" or set(obj) <= {"ok", "content", "type"}:
+    public = _strip_internal_keys(obj)
+    if not public:
+        return 0
+    if public.get("type") == "tool_result" or set(public) <= {"ok", "content", "type"}:
         return 0
     score = 0
-    matches = obj.get("defectCodeMatches")
+    matches = public.get("defectCodeMatches")
     if isinstance(matches, list):
         score += 10 + sum(1 for item in matches if isinstance(item, dict) and item.get("defectId"))
-    elif "defectCodeMatches" in obj:
+    elif "defectCodeMatches" in public:
         score += 1
     for key in ("architecture", "techStack", "conventions", "boundSkills", "partial"):
-        if key in obj:
+        if key in public:
+            score += 2
+    # Agent3 分析信封：有 rootCause / localization 也算业务对象。
+    for key in ("rootCause", "localization", "proposedFix", "outcome"):
+        if key in public:
             score += 2
     return score
-
-
-def _extract_objects(text: str) -> list[dict[str, Any]]:
-    if not isinstance(text, str) or not text.strip():
-        return []
-    found: list[dict[str, Any]] = []
-    raw = text.strip()
-    try:
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            found.append(data)
-            return found
-    except json.JSONDecodeError:
-        pass
-    start = 0
-    n = len(raw)
-    while start < n:
-        i = raw.find("{", start)
-        if i < 0:
-            break
-        chunk, nxt = _scan_json_object(raw, i)
-        if chunk is None:
-            start = i + 1
-            continue
-        try:
-            data = json.loads(chunk)
-        except json.JSONDecodeError:
-            start = i + 1
-            continue
-        if isinstance(data, dict):
-            found.append(data)
-        start = nxt
-    return found
-
-
-def _scan_json_object(text: str, start: int) -> tuple[Optional[str], int]:
-    """扫描一个 JSON 对象；字符串内花括号不计深度。失败时前进一格。"""
-    if start >= len(text) or text[start] != "{":
-        return None, start + 1
-    depth = 0
-    in_str = False
-    escape = False
-    i = start
-    while i < len(text):
-        ch = text[i]
-        if in_str:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1], i + 1
-        i += 1
-    return None, start + 1
 
 
 def apply_tool_observation(
