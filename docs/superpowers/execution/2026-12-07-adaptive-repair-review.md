@@ -191,3 +191,34 @@ BGCM2026091602514   L2  failed                        followup=Y
 - **真实 SDK 会话**的中断/重复计费（C·09/10）与"L1 零模型调用"的严格形态（C·12）：heuristic 下本来就没有模型会话，只能证"不派发调查"。要严格证需要一轮付费 SDK 跑。
 - **Electron / 设备 Web 的真仓样例**：夹具能覆盖契约与建图，但 `transport` 已放出，真仓那一类空着。
 - **脱敏 CSV 回放**：`缺陷拉取/脱敏/*.csv` 未入库，A·05/D·21 的真实数据部分仍 skip。
+
+---
+
+## F·29 第一批（2026-12-08）
+
+### 做了什么
+
+1. **模式贯通三处入口**：`routing_mode`（`off` 默认 / `shadow` / `adaptive`）现在在 CLI、HTTP 首跑（`CreateRunOptions.routingMode`）和 Nexas 适配器（参数表 + 校验 + 透传）都能设。缺省不下发 → 旧行为逐字节不变。实际模式写回 workflow state（`routing_mode`），`code-knowledge.investigationProgress.routing` 里带 `mode` 与 `policyVersion`。
+2. **按就绪度调度**：`analyst/run.py::_schedule_by_level()` 把本批票排成 L1 → L2 → L3 → 其他（同级保持票面顺序），仍是**一次** `run_analyst`：分支、锁、批次预算、汇总都是一份，不逐票重开。报告在末尾按**票面顺序**重新排序，单票不会覆盖其他票。
+3. **每票发布**：新参数 `publish_each`，每票原子落盘后重写汇总（`_republish_report`），L1 的结果不必等 L3 长调查结束。只在 `routing_mode != off` 时由 workflow 打开。
+4. **续跑对账**：新增 `workflow/reconcile.py`，只读地核对 attempt / `latest` / 快照 / 重复回执 / 重复计费 / 工作区漂移。`_resume_locked` 进来先对账：**"已执行但状态不明"直接拒绝再写**（`ResumeRequestError`），只缺 `latest` 指针或工作区被用户改过只是提醒。
+5. 平台包重新构建：139 文件 / 514 KB，`reconcile.py` / `routing.py` / `fast_path.py` / `reentry.py` 都在包内。
+
+### hct 真仓实测（4 票混合批次）
+
+```
+[agent3] schedule: BGCM-SYNTH-L1-001=L1, BGCM2026091602416=L2, BGCM2026091602514=L2, BGCM2026091602600=L2
+报告顺序: 按票面（BGCM2026091602416 … BGCM-SYNTH-L1-001）——调度顺序不影响汇总顺序
+分级 {'L2': 3, 'L1': 1}，直交 2 张，L1 票 latest 已单独落盘
+```
+
+### 计划勾选
+
+F·29 勾掉 2 项：入口贯通（CLI/HTTP/适配器/部署图一致）、按就绪度调度 + 按原顺序合并。
+
+### 还没做（F 剩余）
+
+- **中断恢复**：`no checkpointer` 与 `InMemorySaver` 两种配置下的进程重启未模拟；"中断点设在调查后 / 写后提交前 / 提交后发布前"三个点的验收没跑。
+- **旁观转正式**：`shadow` 目前只影响路由（记录不生效），"旁观仅读既有证据、不新增 SDK 调用"未单独验。
+- **三类联测与灰度**：Device Web（Vue2/Vue3、PC/mobile）、微前端（camera 同仓多模块、HCP/HCT 子模块）、Electron（非 Git 容器两个顶层仓）的 18 个场景；transport 已放出，Electron/设备 Web 真仓那一类无法覆盖。
+- **收益评估与回退演练**：需要付费 SDK 对照跑与真实批次。

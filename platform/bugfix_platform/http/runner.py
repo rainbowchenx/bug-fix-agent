@@ -102,6 +102,8 @@ def enqueue_run(
             }
             if opts.cartographyProfile:
                 call_kwargs["cartography_profile"] = opts.cartographyProfile
+            if opts.routingMode:
+                call_kwargs["routing_mode"] = opts.routingMode
             if opts.skillsDirs:
                 call_kwargs["extra_skill_dirs"] = list(opts.skillsDirs)
             if opts.agent3McpTools:

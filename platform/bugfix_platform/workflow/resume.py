@@ -210,6 +210,18 @@ def _resume_locked(
     from bugfix_platform.agents.analyst.run import run_analyst
     from bugfix_platform.agents.analyst.sessions import resume_from_store
 
+    # 先对账：已执行但提交状态不明的票不能重复写，宁可停下来问人。
+    from bugfix_platform.workflow.reconcile import reconcile
+
+    check = reconcile(base, list(defect_ids) if defect_ids is not None else None)
+    if not check.ok:
+        detail = "; ".join(
+            f"{item.defect_id}: {item.kind} ({item.detail})" for item in check.blocking
+        )
+        raise ResumeRequestError(
+            "resume state is inconsistent; refusing to write again: " + detail
+        )
+
     batch_path = base / "defect-batch.json"
     knowledge_path = base / "code-knowledge.json"
     batch = load_defect_batch(batch_path) if batch_path.is_file() else None

@@ -11,6 +11,8 @@ class CreateRunOptions(BaseModel):
     cartographyProfile: Optional[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
     ] = None
+    routingMode: Optional[Literal["off", "shadow", "adaptive"]] = None
+    """按票分级：off（默认）/ shadow（只算只记）/ adaptive（L1 直发交接）。"""
     skillsDirs: list[str] = Field(
         default_factory=list,
         description="Agent-2/3 overlay skill roots; overlay outranks package SOP",

@@ -277,6 +277,9 @@ def create_three_agent_graph(
             call_kwargs["artifact_dir"] = state["artifact_dir"]
         if state.get("ticket_ids"):
             call_kwargs["ticket_ids"] = state["ticket_ids"]
+        if routing_mode_from_env(state.get("routing_mode")) != "off":
+            # 新模式下每票落盘即发布汇总：L1 的结果不必等 L3 长调查结束。
+            call_kwargs["publish_each"] = True
         artifact_dir = state.get("artifact_dir")
         if artifact_dir and agent3 is None:
             root = Path(artifact_dir)
@@ -287,12 +290,17 @@ def create_three_agent_graph(
             report = analyst(**call_kwargs)
         # 未预期异常向上抛，交给 RetryPolicy。
         raw = report.model_dump() if hasattr(report, "model_dump") else report
-        return {
+        update: dict[str, Any] = {
             "analysis_report": raw,
             "ok": True,
             "stage": "agent3",
             "error": None,
         }
+        mode = routing_mode_from_env(state.get("routing_mode"))
+        if mode != "off":
+            # 记录实际用的模式与策略版本：事后能认出这批是哪种调度跑出来的。
+            update["routing_mode"] = mode
+        return update
 
     # ----- 门禁：analysis-report schema，并标记 stage=done -----
     def validate_report(

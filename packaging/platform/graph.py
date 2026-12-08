@@ -38,6 +38,7 @@ work_dir             否          业务代码根；缺省用 runner 的 cwd
 product_line         否          提供时须和 defect_batch.productLine 一致
 posture              否          提供时须和 defect_batch.posture 一致
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
+routing_mode         否          off（默认）/ shadow（只算只记）/ adaptive（按票分级）
 cartography_mode     否          sdk / heuristic
 analyze_mode         否          sdk / heuristic
 agent3_max_turns     否          每票分析链 SDK 轮次预算，整数且至少为 2；改码不受其约束
@@ -111,6 +112,7 @@ _RUN_KEYS = _COMMON_KEYS | frozenset(
         "posture",
         "cartography_profile",
         "cartography_mode",
+    "routing_mode",
         "ticket_ids",
     }
 )
@@ -431,6 +433,8 @@ def _validate(params: dict[str, Any]) -> None:
             problems.append(f"{key} 必须是布尔值")
     if "analyze_mode" in params and params["analyze_mode"] not in ("sdk", "heuristic"):
         problems.append("analyze_mode 必须是 sdk 或 heuristic")
+    if "routing_mode" in params and params["routing_mode"] not in ("off", "shadow", "adaptive"):
+        problems.append("routing_mode 必须是 off / shadow / adaptive")
     if "agent3_max_turns" in params:
         turns = params["agent3_max_turns"]
         if type(turns) is not int or turns < 2:
@@ -566,6 +570,7 @@ def _execute(params: dict[str, Any]):
         posture=params.get("posture"),
         apply_fix=params.get("apply_fix"),
         cartography_mode=params.get("cartography_mode"),
+        routing_mode=params.get("routing_mode"),
         cartography_profile=params.get("cartography_profile"),
         ticket_ids=params.get("ticket_ids"),
         artifact_dir=str(root),

@@ -47,6 +47,7 @@ def run_analyst(
     parent_attempt_ids: Optional[Mapping[str, str]] = None,
     already_locked: bool = False,
     preserve_filled_form: bool = False,
+    publish_each: bool = False,
 ) -> AnalysisReport:
     """Agent-3 公开入口：产出 ``analysis-report``（默认只出报告、不改码）。
 
@@ -154,11 +155,13 @@ def run_analyst(
             branch_name=_branch_name(defect_batch, wanted),
         )
 
-        for t in defect_batch.tickets:
-            if wanted is not None and t.defectId not in wanted:
-                continue
+        # 按就绪度排：L1（入口已核实）先跑完并落盘，L2/L3 依次跟上；
+        # 最终报告仍按原顺序合并，单票不会覆盖其他票。
+        ordered = _schedule_by_level(defect_batch.tickets, match_by_id, wanted)
+        schedule: list[dict[str, Any]] = []
+        for position, t in enumerate(ordered):
             try:
-                tickets.append(run_ticket_attempt(t, inputs))
+                entry = run_ticket_attempt(t, inputs)
             except BatchStateError:
                 raise
             except Exception as err:  # noqa: BLE001
@@ -166,22 +169,36 @@ def run_analyst(
                 bases = inputs.batch.heads() if inputs.batch else None
                 parent_id = parent_map.get(t.defectId)
                 failed["baselineShas"] = bases
-                tickets.append(
-                    _persist_ticket_entry(
-                        out_dir,
+                entry = _persist_ticket_entry(
+                    out_dir,
+                    failed,
+                    _attempt_from_entry(
                         failed,
-                        _attempt_from_entry(
-                            failed,
-                            revision=rev_map.get(t.defectId),
-                            session_id=sess_map.get(t.defectId),
-                            parent_attempt_id=parent_id,
-                        ).model_copy(update={"baselineShas": bases}),
-                        already_locked=locked,
                         revision=rev_map.get(t.defectId),
-                        keep_parent_on_failure=parent_id is not None,
-                        preserve_filled_form=preserve_filled_form,
-                    )
+                        session_id=sess_map.get(t.defectId),
+                        parent_attempt_id=parent_id,
+                    ).model_copy(update={"baselineShas": bases}),
+                    already_locked=locked,
+                    revision=rev_map.get(t.defectId),
+                    keep_parent_on_failure=parent_id is not None,
+                    preserve_filled_form=preserve_filled_form,
                 )
+            tickets.append(entry)
+            decision = getattr(match_by_id.get(t.defectId), "routeDecision", None)
+            schedule.append({
+                "defectId": t.defectId,
+                "level": getattr(decision, "level", None) or "unknown",
+                "position": position,
+            })
+            if publish_each and out_dir:
+                # 每票原子落盘后立刻重写汇总：L1 的结果不必等 L3 长调查结束。
+                _republish_report(out_dir)
+        if schedule:
+            print("[agent3] schedule: " + ", ".join(
+                f"{item['defectId']}={item['level']}" for item in schedule), file=sys.stderr)
+        # 报告顺序保持票面顺序，与调度顺序无关。
+        order = {ticket.defectId: index for index, ticket in enumerate(defect_batch.tickets)}
+        tickets.sort(key=lambda item: order.get(item.get("defectId"), 1_000_000))
 
         if analyze_sources:
             tally: dict[str, int] = {}
@@ -225,6 +242,39 @@ def run_analyst(
         if out_dir and not already_locked:
             _write_markdown_report(out_dir, report)
         return validate_analysis_report(report)
+
+
+LEVEL_RANK = {"L1": 0, "L2": 1, "L3": 2}
+
+
+def _schedule_by_level(
+    tickets: Sequence[Any], matches: Mapping[str, Any], wanted: Optional[set[str]],
+) -> list[Any]:
+    """按就绪度排序：L1 → L2 → L3 → 其他，同级保持票面顺序。
+
+    只改执行顺序：分支、预算、锁、汇总仍是批次级一份，不逐票重开 run_analyst。
+    """
+    selected = [t for t in tickets if wanted is None or t.defectId in wanted]
+
+    def rank(item: tuple[int, Any]) -> tuple[int, int]:
+        index, ticket = item
+        decision = getattr(matches.get(ticket.defectId), "routeDecision", None)
+        level = getattr(decision, "level", None) or "unknown"
+        return LEVEL_RANK.get(level, 3), index
+
+    return [ticket for _, ticket in sorted(enumerate(selected), key=rank)]
+
+
+def _republish_report(out_dir: str | Path) -> None:
+    """用已落盘快照重写汇总；单票失败不清空其他票的结果。"""
+    from bugfix_platform.agents.analyst.report_store import (
+        load_or_rebuild_analysis_report, publish_analysis_report,
+    )
+
+    root = Path(out_dir)
+    report = load_or_rebuild_analysis_report(root)
+    if report is not None:
+        publish_analysis_report(root, report, already_locked=True)
 
 
 def _branch_name(defect_batch: DefectBatch, wanted: Optional[set[str]]) -> Optional[str]:

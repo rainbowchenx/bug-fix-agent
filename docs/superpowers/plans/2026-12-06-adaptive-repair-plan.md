@@ -456,8 +456,8 @@ can_repair      = ... and salvage_turns > 0
 
 **复核状态**　待实施。
 
-- [ ] 依赖 A～E。修改 `P/workflow/{graph,state,run,gates,persist,resume,langgraph_app}.py`、`P/agents/analyst/run.py`、CLI、HTTP 首跑配置和部署图。建议 `routing_mode` 默认 legacy，显式 adaptive 才走新路径。记录实际模式与版本。保持原图 ID、旧退出语义、HTTP stage 兼容，可新增子阶段。
-- [ ] 批次准备共享摘要，按就绪度和路径组织串行队列。先交付就绪 L1，L2/L3 只对相应选票调查。每个切片先走契约校验，末尾按原顺序合并全批结果。不能让单票调用覆盖其他票的汇总。新增队列状态只保存可序列化引用。优先在原图内调用共享协调函数。保留批次级 analyze_limit、分支命名、选票和锁，避免逐票反复调用完整 run_analyst 导致限额重置、分支变化或汇总覆盖。
+- [x] 依赖 A～E。修改 `P/workflow/{graph,state,run,gates,persist,resume,langgraph_app}.py`、`P/agents/analyst/run.py`、CLI、HTTP 首跑配置和部署图。建议 `routing_mode` 默认 legacy，显式 adaptive 才走新路径。记录实际模式与版本。保持原图 ID、旧退出语义、HTTP stage 兼容，可新增子阶段。 ✅ 2026-12-08（已接 CLI/HTTP/适配器与调度发布；证据见 execution/2026-12-07-adaptive-repair-review.md）
+- [x] 批次准备共享摘要，按就绪度和路径组织串行队列。先交付就绪 L1，L2/L3 只对相应选票调查。每个切片先走契约校验，末尾按原顺序合并全批结果。不能让单票调用覆盖其他票的汇总。新增队列状态只保存可序列化引用。优先在原图内调用共享协调函数。保留批次级 analyze_limit、分支命名、选票和锁，避免逐票反复调用完整 run_analyst 导致限额重置、分支变化或汇总覆盖。 ✅ 2026-12-08（已做按就绪度调度 + 按原顺序合并；证据见 execution/2026-12-07-adaptive-repair-review.md）
 - [ ] 锁由一个协调者持有，复用已有锁上下文和逐票原子提交。区分检查点、模型会话和已提交业务结果。中断后对账工作区、attempt、latest、组记录及报告。源码变化重验引用。已执行但提交状态不明时禁止重复写。额外用无 checkpointer 和 InMemorySaver 两种配置模拟进程重启，确认仅靠持久化记录即可对账。
 - [ ] 先旁观再启用。旁观仅读既有证据，记录拟选动作，不新增 SDK 调用或改写旧结果。正式试点复用同一协调逻辑接入 `workflow/resume.py::_resume_locked`，替换直接使用旧 knowledge 的单一路径。补查时按票原子合并知识与证据引用，其他票保持原版本。测试只导入反馈、预览、执行三种入口，保持各自允许的写入边界。
 - [ ] 首跑、续跑、只读、显式改码、选票、跳过、heuristic、SDK 不可用分别验证。续跑恢复原策略和有效状态，保留现有编辑授权要求。检查发布 ZIP 包含新模块、契约、配置和 Skill，更新实施后的用户文档。
