@@ -44,18 +44,44 @@ ADAPTIVE_FIELDS = (
 )
 
 
+def _field(carrier: Any, key: str) -> Any:
+    if isinstance(carrier, dict):
+        return carrier.get(key)
+    return getattr(carrier, key, None)
+
+
+def _adaptive_carriers(payload: dict[str, Any]) -> list[Any]:
+    """发布、快照、嵌套 tickets / defectCodeMatches 都要能发现新版字段。"""
+    carriers: list[Any] = [payload]
+    ticket_report = payload.get("ticketReport")
+    if ticket_report is not None and not isinstance(ticket_report, (str, bytes)):
+        carriers.append(ticket_report)
+    for key in ("tickets", "defectCodeMatches"):
+        items = payload.get(key)
+        if isinstance(items, list):
+            carriers.extend(
+                item for item in items if item is not None and not isinstance(item, (str, bytes))
+            )
+    return carriers
+
+
 def stamp_reader_version(payload: dict[str, Any], *, when: Iterable[str] = ADAPTIVE_FIELDS) -> dict[str, Any]:
     """写了新版字段就声明最低读取者版本。
 
     旧读取器遇到会明确报 ``IncompatibleArtifactError``，而不是把
     ``routeDecision`` / ``verificationCoverage`` 静默丢掉继续写。
     旧产物不带新版字段时不动它，摘要逐字节不变。
+
+    扫描顶层、``ticketReport``、``tickets[]`` 与 ``defectCodeMatches[]``，避免
+    只看单票对象时正式汇总漏标。
     """
     if payload.get("minReaderVersion"):
         return payload
-    ticket = payload.get("ticketReport") if isinstance(payload.get("ticketReport"), dict) else payload
-    if any(ticket.get(key) is not None for key in when):
-        payload["minReaderVersion"] = READER_VERSION
+    fields = tuple(when)
+    for carrier in _adaptive_carriers(payload):
+        if any(_field(carrier, key) is not None for key in fields):
+            payload["minReaderVersion"] = READER_VERSION
+            break
     return payload
 
 

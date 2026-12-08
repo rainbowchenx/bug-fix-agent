@@ -122,6 +122,8 @@ def mark_handoff(
     SDK 调查路径与 heuristic 路径都要经过这里，否则同一条分级结论在两种模式
     下的产物长得不一样（heuristic 下 L1 只留下候选，看不出"没调查"）。
     """
+    from bugfix_platform.agents.cartographer.localize import handoff_fields_from_evidence
+
     evidence_map = (evidence or {}).get("evidence") or {}
     matches = []
     for match in getattr(knowledge, "defectCodeMatches", ()):
@@ -131,10 +133,8 @@ def mark_handoff(
         update: dict[str, Any] = {
             "investigationStatus": "not_investigated",
             "investigationDisposition": "handoff",
+            **handoff_fields_from_evidence(evidence_map.get(match.defectId)),
         }
-        item = evidence_map.get(match.defectId) or {}
-        if item.get("scopes"):
-            update["openQuestions"] = list(item["scopes"])
         matches.append(match.model_copy(update=update))
     return knowledge.model_copy(update={"defectCodeMatches": matches})
 
@@ -171,17 +171,21 @@ def investigate_groups(
         raise ValueError("Fixed investigation grouping requires concurrency of 1")
     routes = dict(route_by_id or {})
     needs = dict(needs_agent2 or {})
-    # L1 一律直接交接；L2 只有在"确有缺口要补查"时才发模型（否则同样直交）。
+    # 实际动作以 needs_agent2 为准：shadow 会对 L1 置 True，禁止无条件跳过。
+    # 未声明 needs 时保持旧兼容——仅按等级直交 L1。
     located = {
         defect_id: bool((evidence or {}).get("located"))
         for defect_id, evidence in ((probe_evidence or {}).get("evidence") or {}).items()
     }
-    delegated = [
-        i for i in selected
-        if routes.get(i) == "L1"
-        # L2 直交只在"确有代码级证据"时成立；没定位到入口的仍交给模型去搜。
-        or (routes.get(i) == "L2" and needs.get(i) is False and located.get(i, False))
-    ]
+    delegated: list[str] = []
+    for defect_id in selected:
+        if needs.get(defect_id) is True:
+            continue
+        level = routes.get(defect_id)
+        if level == "L1":
+            delegated.append(defect_id)
+        elif level == "L2" and needs.get(defect_id) is False and located.get(defect_id, False):
+            delegated.append(defect_id)
     investigate_ids = [i for i in selected if i not in set(delegated)]
     groups = plan_groups(investigate_ids, group_size)
     if clustered:
@@ -192,25 +196,16 @@ def investigate_groups(
     artifacts = Path(artifact_dir) if artifact_dir else (Path(resume_dir) if resume_dir else None)
     merged = {m.defectId: m for m in req.baseline.defectCodeMatches}
     reset_ids = set(selected) if ticket_ids is not None else set(tickets)
+    from bugfix_platform.agents.cartographer.localize import handoff_fields_from_evidence
+
     for defect_id in delegated:
         current = merged.get(defect_id)
         evidence = (probe_evidence or {}).get("evidence", {}).get(defect_id)
-        if evidence and evidence.get("candidates") and current is not None:
-            # 轻量定位的候选与引用按原语义交接给 Agent-3（仍只是线索）。
-            from bugfix_contracts.code_knowledge import MatchCandidate
-
-            handed = [
-                MatchCandidate.model_validate(candidate)
-                if not isinstance(candidate, MatchCandidate) else candidate
-                for candidate in evidence["candidates"]
-            ]
-            current = current.model_copy(update={"candidates": handed})
         update: dict[str, Any] = {
             "investigationStatus": "not_investigated",
             "investigationDisposition": "handoff",
+            **handoff_fields_from_evidence(evidence),
         }
-        if evidence:
-            update["openQuestions"] = list(evidence.get("scopes") or [])
         merged[defect_id] = (
             current.model_copy(update=update) if current is not None
             else DefectCodeMatch(defectId=defect_id, **update)

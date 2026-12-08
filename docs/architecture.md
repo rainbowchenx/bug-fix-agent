@@ -1,6 +1,6 @@
 # 当前项目架构
 
-后续改造见[三类项目的自适应缺陷调查与修复架构](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[36 项实施计划与验收清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。两份文档均为待实施方案。
+后续改造见[三类项目的自适应缺陷调查与修复架构](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[36 项实施计划与验收清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。第一阶段部分实现，最新工程状态、真实仓验证节点和放行条件以实施计划为准。
 
 Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这份产物，通过 Agent2 调查代码并通过 Agent3 交付报告。Pydantic 契约位于 `contracts/bugfix_contracts/`。
 
@@ -24,7 +24,7 @@ Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这�
 
 ## 验收状态
 
-当前可用于人工复核的只读试点。最近一次代码全量离线回归为 568 项通过、5 项跳过。跳过项依赖本地脱敏 CSV 和 peitao 仓。正式工作流的受控 SDK 冒烟和 Platform 打包校验均已通过。正式自动修复和提交仍待验收。
+当前可用于人工复核的只读试点。早期代码全量离线回归为 568 项通过、5 项跳过。跳过项依赖本地脱敏 CSV 和 peitao 仓。正式工作流的受控 SDK 冒烟和 Platform 打包校验均已通过。正式自动修复和提交仍待验收。
 
 工程验收还需完成 SDK 端统一 JSON Schema 和独立离线重放入口。补查前后的 SDK 账单分别保存，累计或增量口径未确认时，合计为未知。 [Agent2 调查保全与 Agent3 反馈收敛实施计划](superpowers/plans/2026-11-17-agent2-lossless-handoff-agent3-convergence-plan.md#交付检查表)
 

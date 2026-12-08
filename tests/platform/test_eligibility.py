@@ -172,3 +172,104 @@ def test_patch_ready_candidate_without_new_feedback_still_commits(staged, capsys
     assert main(args) == 0
     assert _git(repo, "rev-parse", "HEAD") != head
     assert json.loads(capsys.readouterr().out)["commitSha"] == _git(repo, "rev-parse", "HEAD")
+
+
+def test_unreadable_feedback_pointer_blocks_commit(staged, capsys):
+    """R02：有拒绝反馈后指针截断，不能当成无反馈而放行。"""
+    repo, head, root, args = staged
+    _import(root, "D1:F6", parent="D1:v0",
+            feedback={"kind": "acceptance", "acceptance": "rejected", "attemptId": "a1"},
+            revision={})
+    (root / "defects" / "D1" / "feedback-latest.json").write_text("{", encoding="utf-8")
+    assert main(args) == 1
+    err = capsys.readouterr().err
+    assert "not deliverable" in err and "feedback_unreadable" in err
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _git(repo, "diff", "--cached", "--name-only") == "app.txt"
+
+
+def test_rejection_bound_to_other_attempt_does_not_block_new_candidate(staged):
+    """R03：拒绝 A 后，基于反馈生成的 B 独立判断。"""
+    from bugfix_platform.agents.analyst.analysis_store import (
+        build_snapshot_from_entry,
+        load_analysis_snapshot,
+        save_analysis_snapshot,
+    )
+    from bugfix_contracts.repair import AttemptRecord, PatchSet, WorkspaceSnapshot
+
+    _, head, root, _ = staged
+    _import(root, "D1:F7", parent="D1:v0",
+            feedback={
+                "kind": "acceptance", "acceptance": "rejected",
+                "attemptId": "a1", "text": "不要 A",
+            },
+            revision={"expected": "换一种改法"})
+    old = load_analysis_snapshot(root, "D1", "a1")
+    assert evaluate(root, "D1", snapshot=old).allowed is False
+
+    bundle = root / "bundle-b.diff"
+    bundle.write_bytes(b"diff --git a/app.txt b/app.txt\n")
+    entry_b = {
+        "defectId": "D1", "attemptId": "a2", "outcome": "patch_ready",
+        "ticket": {"title": "t", "observed": "开关仍在", "expected": "换一种改法"},
+        "proposedFix": {"summary": "alternate fix"},
+        "patch": {
+            "path": str(bundle), "commitMessage": "fix: alternate",
+            "bundleDigest": sha256(bundle.read_bytes()).hexdigest(),
+        },
+    }
+    attempt_b = AttemptRecord(
+        schemaVersion=REPAIR_SCHEMA_VERSION, defectId="D1", attemptId="a2",
+        execution="completed",
+        patchSet=PatchSet(
+            patchSetId="pb", delivery="candidate", baselineHead=head,
+            bundlePath=str(bundle), bundleDigest=entry_b["patch"]["bundleDigest"],
+            patches=[{"path": "app.txt", "archivePath": str(bundle),
+                      "digest": sha256(b"x").hexdigest()}],
+        ),
+        parentAttemptId="a1",
+    )
+    snap_b = build_snapshot_from_entry(
+        entry_b,
+        workspace=WorkspaceSnapshot(repoId=str(root / "repo"), head=head),
+        revision=InputRevision(
+            revisionId="D1:F7", defectId="D1", parentRevisionId="D1:v0",
+            source="feedback", expected="换一种改法",
+        ),
+        parent_attempt_id="a1",
+    )
+    save_analysis_snapshot(root, attempt_b, snap_b)
+    # B 与拒绝绑定的 a1 不同：不因旧拒绝直接否定；但反馈后于候选基线时仍可能暂停。
+    result = evaluate(root, "D1", snapshot=snap_b)
+    assert "candidate_rejected" not in result.reasons
+
+
+def test_partially_resolved_does_not_archive_full_delivery(staged):
+    """部分解决不能整票归档交付。"""
+    from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+
+    _, _, root, _ = staged
+    snapshot = load_analysis_snapshot(root, "D1", "a1")
+    _import(root, "D1:F8", parent="D1:v0",
+            feedback={"kind": "acceptance", "acceptance": "partially_resolved", "attemptId": "a1"},
+            revision={})
+    result = evaluate(root, "D1", snapshot=snapshot)
+    assert result.allowed is False
+    assert "partially_resolved" in result.reasons
+
+
+def test_rebuild_exposes_current_eligibility_after_rejection(staged):
+    """重建报告保留历史 outcome，同时写出当前资格，避免展示与提交不一致。"""
+    from bugfix_platform.agents.analyst.report_store import rebuild_analysis_report_from_snapshots
+
+    _, _, root, _ = staged
+    _import(root, "D1:F9", parent="D1:v0",
+            feedback={"kind": "acceptance", "acceptance": "rejected", "attemptId": "a1"},
+            revision={})
+    rebuilt = rebuild_analysis_report_from_snapshots(root, product_line="test", work_dir=str(root / "repo"))
+    assert rebuilt is not None
+    ticket = rebuilt.tickets[0]
+    assert ticket.outcome == "patch_ready"
+    eligibility = (rebuilt.ticketEligibility or {}).get("D1") or {}
+    assert eligibility.get("allowed") is False
+    assert "candidate_rejected" in (eligibility.get("reasons") or [])

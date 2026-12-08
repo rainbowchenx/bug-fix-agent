@@ -482,3 +482,105 @@ def test_l2_without_gap_hands_off_and_with_gap_investigates(tmp_path, monkeypatc
     assert by_id["C"].investigationStatus == "not_investigated"
     progress = result.knowledge.investigationProgress
     assert set(progress["delegatedToAgent3"]) == {"A", "C"}
+
+
+def test_real_localize_candidates_survive_handoff_without_manual_source_rewrite(tmp_path, monkeypatch):
+    """R01：真实定位候选（source=localize + 片段/行号）必须能进入正式交接。
+
+    禁止测试里把来源改成 grep 来绕过契约；搜索范围进 searchedScopes，不进 openQuestions。
+    """
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import MatchCandidate
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.agents.cartographer.localize import (
+        LocalizationHit,
+        handoff_fields_from_evidence,
+        to_match_candidate,
+    )
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    (work / "src").mkdir(parents=True)
+    (work / "src" / "panel.ts").write_text("export const preview = true\n", encoding="utf-8")
+
+    hit = LocalizationHit(
+        repo=".", path="src/panel.ts", why="content",
+        snippet="export const preview = true", line=1,
+    )
+    candidate = hit.as_candidate()
+    assert candidate["source"] == "localize"
+    assert candidate["snippet"] == "export const preview = true"
+    assert candidate["startLine"] == 1
+    validated = to_match_candidate(candidate)
+    assert validated.source == "localize"
+    assert validated.startLine == 1
+
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 2, "strict": 2},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("L1", "L3")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": "L1", "candidates": [], "confidence": "low"},
+            {"defectId": "L3", "candidates": [], "confidence": "low"},
+        ],
+    })
+    req = CartographyRequest(str(work), batch, knowledge)
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        return CartographyResult(True, request.baseline.model_copy(update={
+            "partial": False,
+            "defectCodeMatches": [
+                m.model_copy(update={"investigationStatus": "complete", "searchedScopes": ["src"]})
+                for m in request.baseline.defectCodeMatches
+            ],
+        }), "sdk")
+
+    probe = {
+        "evidence": {
+            "L1": {
+                "scopes": ["filename", "content"],
+                "located": True,
+                "candidates": [candidate],
+            },
+        },
+    }
+    result = inv.investigate_groups(
+        req, runner, grouping="fixed",
+        route_by_id={"L1": "L1", "L3": "L3"},
+        probe_evidence=probe,
+    )
+    assert calls == [["L3"]]
+    by_id = {m.defectId: m for m in result.knowledge.defectCodeMatches}
+    assert by_id["L1"].investigationDisposition == "handoff"
+    assert [c.source for c in by_id["L1"].candidates] == ["localize"]
+    assert by_id["L1"].candidates[0].snippet == "export const preview = true"
+    assert by_id["L1"].searchedScopes == ["filename", "content"]
+    assert by_id["L1"].openQuestions == []
+
+    # heuristic / mark_handoff 路径同样用共享转换，不能只补状态。
+    marked = inv.mark_handoff(
+        knowledge,
+        delegated=["L1"],
+        evidence=probe,
+    )
+    marked_l1 = next(m for m in marked.defectCodeMatches if m.defectId == "L1")
+    assert [c.source for c in marked_l1.candidates] == ["localize"]
+    assert marked_l1.searchedScopes == ["filename", "content"]
+    assert marked_l1.openQuestions == []
+
+    fields = handoff_fields_from_evidence({
+        "scopes": ["entry"],
+        "candidates": [MatchCandidate(repoPath="web", path="a.ts", source="localize")],
+    })
+    assert fields["searchedScopes"] == ["entry"]
+    assert fields["candidates"][0].repoPath == "web"

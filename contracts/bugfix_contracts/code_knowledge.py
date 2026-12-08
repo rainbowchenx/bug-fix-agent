@@ -17,7 +17,9 @@ CartographyProfile = Literal[
     "device_web",
     "unknown",
 ]
-MatchSource = Literal["codegraph", "grep", "heuristic", "claude_md", "model_reported"]
+MatchSource = Literal[
+    "codegraph", "grep", "heuristic", "claude_md", "model_reported", "localize",
+]
 MatchGap = Literal["no_path_token_overlap"]
 FactValidity = Literal["unverified", "reference_verified", "rejected"]
 FactSource = Literal["model_reported", "tool_observed"]
@@ -77,11 +79,30 @@ class RawResponseRef(BaseModel):
 
 
 class MatchCandidate(BaseModel):
+    """软定位 / 轻量定位 / 模型报告共用的候选。
+
+    ``source=localize`` 表示程序轻量定位产物，不是已核实事实。可选片段与行号
+    仅作线索；未验证前不得据此授予编辑或提交资格。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
     repoPath: str = "."
     path: str = Field(min_length=1)
     symbol: Optional[str] = None
     why: str = ""
     source: MatchSource = "heuristic"
+    snippet: Optional[str] = None
+    startLine: Optional[int] = None
+    endLine: Optional[int] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_candidate(self, handler):
+        payload = handler(self)
+        for key in ("symbol", "snippet", "startLine", "endLine"):
+            if payload.get(key) is None:
+                payload.pop(key, None)
+        return payload
 
 
 class DefectCodeMatch(BaseModel):

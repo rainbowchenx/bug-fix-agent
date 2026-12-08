@@ -152,3 +152,28 @@ def test_adaptive_fields_stamp_min_reader_version():
     # 顶层 ticket 形态（TicketReport 直接当 payload）同样生效。
     direct = {"defectId": "D1", "routeDecision": {"level": "L1"}}
     assert stamp_reader_version(dict(direct))["minReaderVersion"] == READER_VERSION
+
+
+def test_stamp_reader_version_scans_nested_tickets_and_matches():
+    """R15：正式汇总/知识产物的嵌套票也必须抬最低读取版本。"""
+    from bugfix_contracts.routing import READER_VERSION, stamp_reader_version
+
+    report = {
+        "schemaVersion": "0.4.0",
+        "tickets": [
+            {"defectId": "D1", "outcome": "plan_only"},
+            {"defectId": "D2", "outcome": "plan_only", "routeDecision": {"level": "L1"}},
+        ],
+    }
+    assert stamp_reader_version(dict(report))["minReaderVersion"] == READER_VERSION
+
+    knowledge = {
+        "schemaVersion": "0.4.0",
+        "defectCodeMatches": [
+            {"defectId": "D1", "routeDecision": {"level": "L2"}},
+        ],
+    }
+    assert stamp_reader_version(dict(knowledge))["minReaderVersion"] == READER_VERSION
+
+    legacy = {"schemaVersion": "0.4.0", "tickets": [{"defectId": "D1", "outcome": "plan_only"}]}
+    assert "minReaderVersion" not in stamp_reader_version(dict(legacy))

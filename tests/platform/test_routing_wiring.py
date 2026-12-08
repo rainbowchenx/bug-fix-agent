@@ -108,8 +108,6 @@ def test_adaptive_hands_off_l1_without_model(tmp_path, monkeypatch):
 def test_graph_records_route_decision_on_matches(tmp_path):
     """接进图之后：code-knowledge 里带 routeDecision，进度段带分布。"""
     from bugfix_platform.workflow.graph import _plan_and_route, _record_routing
-    from bugfix_platform.agents.cartographer.shared import build_shared_baseline
-    from bugfix_platform.workflow.routing import plan_routes
 
     work = _repo(tmp_path)
     batch = _batch()
@@ -128,3 +126,74 @@ def test_graph_records_route_decision_on_matches(tmp_path):
     assert plan.decisions["D2"].level == "L2", "没定位到入口的票不该走快速路径"
     assert recorded.investigationProgress["routing"]["mode"] == "adaptive"
     assert recorded.investigationProgress["routing"]["distribution"] == plan.distribution
+
+
+def test_shadow_does_not_drive_execution_routes_or_match_decisions(tmp_path):
+    """R04：shadow 只旁观——不注入执行 routes，不写匹配上的 routeDecision。"""
+    from bugfix_platform.workflow.graph import _plan_and_route, _record_routing
+
+    work = _repo(tmp_path)
+    batch = _batch()
+    plan, kwargs = _plan_and_route(
+        batch, {"work_dir": str(work), "cartography_profile": "device_web"}, "shadow",
+    )
+    assert plan.mode == "shadow"
+    assert plan.routes and all(plan.needs_agent2.values())
+    assert "routes" not in kwargs
+    assert "needs_agent2" not in kwargs
+    assert "probe_evidence" not in kwargs
+    recorded = _record_routing(_knowledge(work), plan)
+    assert all(m.routeDecision is None for m in recorded.defectCodeMatches)
+    routing = recorded.investigationProgress["routing"]
+    assert routing["mode"] == "shadow"
+    assert routing["delegated"] == []
+    assert set(routing["decisions"]) == set(plan.routes)
+
+
+def test_l1_with_needs_agent2_true_is_still_investigated(tmp_path, monkeypatch):
+    """即使等级是 L1，needs_agent2=True（shadow）也必须发模型，不能无条件跳过。"""
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 2, "strict": 2},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("D1", "D2")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": i, "candidates": [], "confidence": "low"} for i in ("D1", "D2")
+        ],
+    })
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        return CartographyResult(True, request.baseline.model_copy(update={
+            "partial": False,
+            "defectCodeMatches": [
+                m.model_copy(update={"investigationStatus": "complete"})
+                for m in request.baseline.defectCodeMatches
+            ],
+        }), "sdk")
+
+    inv.investigate_groups(
+        CartographyRequest(str(work), batch, knowledge),
+        runner,
+        grouping="fixed",
+        route_by_id={"D1": "L1", "D2": "L2"},
+        needs_agent2={"D1": True, "D2": True},
+        probe_evidence={"mode": "shadow", "evidence": {
+            "D1": {"scopes": ["filename"], "located": True},
+        }},
+    )
+    assert calls == [["D1", "D2"]], "shadow 调查集合必须与 off 相同"

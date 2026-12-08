@@ -218,6 +218,10 @@ def create_three_agent_graph(
             )
 
         dumped = validated.model_dump()
+        from bugfix_contracts.routing import stamp_reader_version
+
+        # 嵌套 defectCodeMatches[].routeDecision 也要抬最低读取版本。
+        stamp_reader_version(dumped)
         persist_artifact(state.get("artifact_dir"), "code-knowledge.json", dumped)
 
         if state.get("skip_agent3"):
@@ -363,7 +367,8 @@ def _plan_and_route(
     )
     routed = dict(call_kwargs)
     routed["shared_baseline"] = shared
-    if plan.routes:
+    # 只有 adaptive 才把等级注入执行参数。shadow 只旁观：调查集合与 off 相同。
+    if plan.routes and plan.mode == "adaptive":
         routed["routes"] = plan.routes
         routed["probe_evidence"] = plan.probe_evidence
         routed["needs_agent2"] = plan.needs_agent2
@@ -371,23 +376,32 @@ def _plan_and_route(
 
 
 def _record_routing(knowledge: Any, plan: Any) -> Any:
-    """把分级结论写回 ``DefectCodeMatch.routeDecision`` 与进度段（空即不写）。"""
+    """把分级结论写回进度段；adaptive 才写匹配上的 routeDecision 并交接。
+
+    shadow 的拟议等级只进 ``investigationProgress.routing``，不驱动调度、
+    快速路径或跳过调查，保证与同版本 off 的实际动作等价。
+    """
     payload = plan.as_progress()
     if not payload:
         return knowledge
     from bugfix_platform.agents.analyst.adaptive_route import attach_route
     from bugfix_platform.agents.cartographer.investigation import mark_handoff
 
-    delegated = [key for key, needed in plan.needs_agent2.items() if not needed]
-    if delegated and plan.mode == "adaptive":
-        # heuristic 也走同一条：直交的票必须留下"没调查 + 交接"的记录。
-        knowledge = mark_handoff(
-            knowledge, delegated=delegated, evidence=plan.probe_evidence,
-        )
-    matches = []
-    for match in getattr(knowledge, "defectCodeMatches", ()):
-        decision = plan.decisions.get(match.defectId)
-        matches.append(attach_route(match, _RouteLike(decision)) if decision is not None else match)
+    matches = list(getattr(knowledge, "defectCodeMatches", ()) or ())
+    if plan.mode == "adaptive":
+        delegated = [key for key, needed in plan.needs_agent2.items() if not needed]
+        if delegated:
+            knowledge = mark_handoff(
+                knowledge, delegated=delegated, evidence=plan.probe_evidence,
+            )
+            matches = list(getattr(knowledge, "defectCodeMatches", ()) or ())
+        updated = []
+        for match in matches:
+            decision = plan.decisions.get(match.defectId)
+            updated.append(
+                attach_route(match, _RouteLike(decision)) if decision is not None else match
+            )
+        matches = updated
     progress = dict(getattr(knowledge, "investigationProgress", {}) or {})
     payload["localizeSeconds"] = plan.timings.get("localize", 0.0)
     progress["routing"] = payload

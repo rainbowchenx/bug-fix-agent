@@ -64,6 +64,7 @@ def rebuild_analysis_report_from_snapshots(
     if not defects.is_dir():
         return None
     tickets: list[dict[str, Any]] = []
+    ticket_eligibility: dict[str, Any] = {}
     for folder in sorted(defects.iterdir()):
         if not folder.is_dir():
             continue
@@ -75,7 +76,19 @@ def rebuild_analysis_report_from_snapshots(
             snap = load_analysis_snapshot(base, defect_id, latest.attemptId)
         except (OSError, ValueError, TypeError):
             continue
+        # 票面 outcome 保持历史快照原样（commit 相等性依赖它）；
+        # 当前资格另挂报告级 map，展示与提交共用 evaluate。
         tickets.append(snap.ticketReport.model_dump())
+        try:
+            from bugfix_platform.agents.analyst.eligibility import evaluate
+
+            ticket_eligibility[defect_id] = evaluate(base, defect_id, snapshot=snap).as_dict()
+        except Exception:  # noqa: BLE001
+            ticket_eligibility[defect_id] = {
+                "allowed": False,
+                "reasons": ["feedback_unreadable"],
+                "detail": "eligibility could not be evaluated from persisted state",
+            }
     if not tickets:
         return None
     by_outcome: dict[str, int] = {}
@@ -92,6 +105,7 @@ def rebuild_analysis_report_from_snapshots(
         "integrateMode": "none",
         "summary": {"total": len(tickets), "byOutcome": by_outcome},
         "tickets": tickets,
+        "ticketEligibility": ticket_eligibility,
     }
     # 有票带新版字段（路由/验证等级/账本/预算）就抬高最低读取版本：
     # 旧读取器会明确拒绝，不会静默丢字段继续写。
@@ -134,11 +148,20 @@ def merge_analysis_report(
     tickets.update((ticket.defectId, ticket) for ticket in current.tickets)
     metadata = previous if keep_previous_metadata and previous is not None else current
     payload = metadata.model_dump()
-    payload["tickets"] = list(tickets.values())
+    payload["tickets"] = [ticket.model_dump() for ticket in tickets.values()]
     payload["summary"] = {
         "total": len(tickets),
         "byOutcome": dict(Counter(ticket.outcome for ticket in tickets.values())),
     }
+    eligibility = dict(getattr(previous, "ticketEligibility", None) or {})
+    eligibility.update(getattr(current, "ticketEligibility", None) or {})
+    if eligibility:
+        payload["ticketEligibility"] = eligibility
+    elif "ticketEligibility" in payload and not payload["ticketEligibility"]:
+        payload.pop("ticketEligibility", None)
+    # 合并后可能新出现 routeDecision 等字段；统一按嵌套票重算最低读取版本。
+    if not payload.get("minReaderVersion"):
+        stamp_reader_version(payload)
     return validate_analysis_report(payload)
 
 

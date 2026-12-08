@@ -247,12 +247,16 @@ class AnalysisReport(BaseModel):
     summary: Optional[ReportSummary] = None
     boundSkills: list[str] = Field(default_factory=list)
     tickets: list[TicketReport]
+    ticketEligibility: dict[str, Any] = Field(default_factory=dict)
+    """逐票当前交付资格（与历史 outcome 分开）。空即不写，旧摘要不变。"""
 
     @model_serializer(mode="wrap")
     def _serialize_report(self, handler):
         payload = handler(self)
         if payload.get("minReaderVersion") is None:
             payload.pop("minReaderVersion", None)
+        if not payload.get("ticketEligibility"):
+            payload.pop("ticketEligibility", None)
         return payload
 
 

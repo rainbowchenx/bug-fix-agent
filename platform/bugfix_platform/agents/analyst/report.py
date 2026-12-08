@@ -30,6 +30,7 @@ def render_report(report: dict[str, Any]) -> str:
     if report.get("batchWorktree"):
         lines.extend([f"batchBranch: {report['batchBranch']}", f"batchWorktree: {report['batchWorktree']}", ""])
     lines.extend([f"tickets: {len(tickets)}", ""])
+    eligibility_by_id = report.get("ticketEligibility") or {}
     for item in tickets:
         did = item.get("defectId") or ""
         resolution = item.get("resolution") or item.get("outcome") or ""
@@ -37,6 +38,12 @@ def render_report(report: dict[str, Any]) -> str:
         for key in ("baselineShas", "repairShas"):
             for repo, sha in (item.get(key) or {}).items():
                 lines.append(f"  {key}[{repo}]: {sha}")
+        if current := eligibility_by_id.get(did):
+            allowed = current.get("allowed")
+            reasons = ",".join(current.get("reasons") or []) or "-"
+            lines.append(f"  currentEligibility: allowed={allowed}; reasons={reasons}")
+            if detail := current.get("detail"):
+                lines.append(f"  currentEligibilityDetail: {detail}")
         if error := item.get("deliveryError"):
             lines.append(f"  deliveryError: {error}")
         if diagnostic := item.get("diagnosticPatch"):

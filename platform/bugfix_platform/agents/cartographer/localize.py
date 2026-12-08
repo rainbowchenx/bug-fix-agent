@@ -17,13 +17,20 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 
 from bugfix_contracts import BatchTicket
-from bugfix_contracts.code_knowledge import Architecture, RepoRoot
+from bugfix_contracts.code_knowledge import Architecture, MatchCandidate, RepoRoot
 from bugfix_platform.agents.cartographer.boundaries import repo_of
 from bugfix_platform.agents.cartographer.match import _is_test_path, _tokens
 from bugfix_platform.sdk.codegraph import has_codegraph_index
+
+# 历史别名 → 契约允许的定位来源；真实来源仍写 localize。
+_LOCALIZE_SOURCE_ALIASES = {
+    "localize": "localize",
+    "localization": "localize",
+    "local": "localize",
+}
 
 # 试点默认值：30 秒、最多 3 个主候选（清单任务 13）。
 DEFAULT_SECONDS = 30.0
@@ -70,15 +77,8 @@ class LocalizationHit:
         return f"{base}/{self.path}"
 
     def as_candidate(self) -> dict[str, object]:
-        payload: dict[str, object] = {
-            "repoPath": self.repo or ".",
-            "path": self.path,
-            "why": self.why,
-            "source": "localize",
-        }
-        if self.snippet:
-            payload["snippet"] = self.snippet
-        return payload
+        """产出可直接 ``MatchCandidate`` 校验的字典，供 probe / 交接共用。"""
+        return to_match_candidate(self).model_dump(exclude_none=True)
 
 
 @dataclass(frozen=True)
@@ -107,6 +107,62 @@ class LocalizationResult:
             "reads": self.reads,
             "located": self.located,
         }
+
+
+def to_match_candidate(
+    raw: Union["LocalizationHit", MatchCandidate, Mapping[str, Any]],
+) -> MatchCandidate:
+    """localize / investigation / mark_handoff 共用的候选转换。
+
+    保留物理仓、路径、真实来源、片段与行号。未验证线索不得当作已核实事实。
+    """
+    if isinstance(raw, MatchCandidate):
+        return raw
+    if isinstance(raw, LocalizationHit):
+        payload: dict[str, Any] = {
+            "repoPath": raw.repo or ".",
+            "path": raw.path,
+            "why": raw.why,
+            "source": "localize",
+        }
+        if raw.snippet:
+            payload["snippet"] = raw.snippet
+        if raw.line is not None:
+            payload["startLine"] = raw.line
+            payload["endLine"] = raw.line
+        return MatchCandidate.model_validate(payload)
+
+    data = dict(raw)
+    source = data.get("source")
+    if isinstance(source, str) and source in _LOCALIZE_SOURCE_ALIASES:
+        data["source"] = _LOCALIZE_SOURCE_ALIASES[source]
+    elif source in (None, ""):
+        # 缺省来源的定位字典按轻量定位处理，避免落到 heuristic 后丢失出处。
+        data["source"] = "localize"
+    if "line" in data and data.get("startLine") is None:
+        line = data.pop("line")
+        if line is not None:
+            data["startLine"] = line
+            data.setdefault("endLine", line)
+    else:
+        data.pop("line", None)
+    return MatchCandidate.model_validate(data)
+
+
+def handoff_fields_from_evidence(item: Mapping[str, Any] | None) -> dict[str, Any]:
+    """把探测证据转成 DefectCodeMatch 可接受的交接字段。
+
+    搜索范围进 ``searchedScopes``，不再塞进 ``openQuestions``。
+    """
+    evidence = item or {}
+    update: dict[str, Any] = {}
+    raw_candidates = evidence.get("candidates") or []
+    if raw_candidates:
+        update["candidates"] = [to_match_candidate(candidate) for candidate in raw_candidates]
+    scopes = evidence.get("scopes")
+    if scopes:
+        update["searchedScopes"] = list(scopes)
+    return update
 
 
 def index_state(work_dir: str | Path, repo_roots: Sequence[RepoRoot]) -> str:

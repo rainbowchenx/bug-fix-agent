@@ -239,6 +239,9 @@ def run_analyst(
             "boundSkills": bound_skills,
             "tickets": tickets,
         }
+        from bugfix_contracts.routing import stamp_reader_version
+
+        stamp_reader_version(report)
         if out_dir and not already_locked:
             _write_markdown_report(out_dir, report)
         return validate_analysis_report(report)
