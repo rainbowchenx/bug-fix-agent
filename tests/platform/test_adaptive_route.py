@@ -199,3 +199,15 @@ def test_same_directory_competing_candidates_do_not_enter_L1():
     ))
     assert route.level == "L2"
     assert route.question
+
+
+def test_candidate_spread_across_repos_alone_is_L2():
+    """审阅续：候选铺在两个真仓、但没有任何代码级证据，只是"入口不明"。"""
+    route = decide_route(RouteInput(
+        ticket=_ticket(), candidate_paths=("hct/a.vue", "transport/b.vue"),
+        candidate_repos=("hct", "transport"), located=False,
+        localization_stop="path_only",
+    ))
+    assert route.level == "L2", route.decision.reasonCodes
+    assert "cross_repo_evidence" not in route.decision.reasonCodes
+    assert route.needs_agent2 is True, "没证据就要补查"

@@ -41,6 +41,7 @@ from bugfix_platform.agents.analyst.attempt_store import store_lock
 from bugfix_platform.agents.analyst.report_store import publish_analysis_report
 from bugfix_platform.agents.analyst import run_analyst
 from bugfix_platform.agents.cartographer import run_cartographer
+from bugfix_platform.workflow.routing import plan_routes, routing_mode_from_env
 from bugfix_contracts import CodeKnowledge
 from bugfix_platform.workflow.gates import (
     ArtifactValidationError,
@@ -186,7 +187,13 @@ def create_three_agent_graph(
             call_kwargs["resume_dir"] = state["resume_dir"]
         if state.get("ticket_ids"):
             call_kwargs["ticket_ids"] = state["ticket_ids"]
+        plan = None
+        mode = routing_mode_from_env(state.get("routing_mode"))
+        if mode != "off":
+            plan, call_kwargs = _plan_and_route(batch, call_kwargs, mode)
         knowledge = cartographer(**call_kwargs)
+        if plan is not None:
+            knowledge = _record_routing(knowledge, plan)
         # 未预期异常向上抛，交给 RetryPolicy；出口 schema 由 validate_knowledge 把关。
         raw = knowledge.model_dump() if hasattr(knowledge, "model_dump") else knowledge
         return {
@@ -325,6 +332,62 @@ def create_three_agent_graph(
     builder.add_edge("agent2", "validate_knowledge")
     builder.add_edge("agent3", "validate_report")
     return builder.compile(checkpointer=checkpointer)
+
+
+def _plan_and_route(
+    batch: Any, call_kwargs: dict[str, Any], mode: str
+) -> tuple[Any, dict[str, Any]]:
+    """先建共享基线 → 逐票分级 → 把结论交给 Agent-2；整批只建一次基线。"""
+    from bugfix_platform.agents.cartographer.run import build_shared_baseline, baseline_knowledge
+    from bugfix_platform.agents.cartographer.shared import match_selected, select_tickets
+
+    shared = build_shared_baseline(
+        work_dir=call_kwargs["work_dir"],
+        defect_batch=batch,
+        cartography_profile=call_kwargs.get("cartography_profile"),
+        extra_skill_dirs=call_kwargs.get("extra_skill_dirs"),
+    )
+    selected = select_tickets(batch, call_kwargs.get("ticket_ids"))
+    baseline = baseline_knowledge(shared, matches=match_selected(shared, selected))
+    plan = plan_routes(
+        shared=shared, knowledge=baseline, defect_batch=batch, mode=mode,
+        ticket_ids=call_kwargs.get("ticket_ids"),
+    )
+    routed = dict(call_kwargs)
+    routed["shared_baseline"] = shared
+    if plan.routes:
+        routed["routes"] = plan.routes
+        routed["probe_evidence"] = plan.probe_evidence
+        routed["needs_agent2"] = plan.needs_agent2
+    return plan, routed
+
+
+def _record_routing(knowledge: Any, plan: Any) -> Any:
+    """把分级结论写回 ``DefectCodeMatch.routeDecision`` 与进度段（空即不写）。"""
+    payload = plan.as_progress()
+    if not payload:
+        return knowledge
+    from bugfix_platform.agents.analyst.adaptive_route import attach_route
+
+    matches = []
+    for match in getattr(knowledge, "defectCodeMatches", ()):
+        decision = plan.decisions.get(match.defectId)
+        matches.append(attach_route(match, _RouteLike(decision)) if decision is not None else match)
+    progress = dict(getattr(knowledge, "investigationProgress", {}) or {})
+    payload["localizeSeconds"] = plan.timings.get("localize", 0.0)
+    progress["routing"] = payload
+    return knowledge.model_copy(update={
+        "defectCodeMatches": matches, "investigationProgress": progress,
+    })
+
+
+class _RouteLike:
+    """``attach_route`` 只用到 ``.decision``；分级已定，不需要再包一层。"""
+
+    __slots__ = ("decision",)
+
+    def __init__(self, decision: Any) -> None:
+        self.decision = decision
 
 
 def _err_message(err: BaseException) -> str:

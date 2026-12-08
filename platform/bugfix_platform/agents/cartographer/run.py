@@ -47,6 +47,7 @@ def run_cartographer(
     routes: Optional[Mapping[str, str]] = None,
     probe_evidence: Optional[Mapping[str, Any]] = None,
     needs_agent2: Optional[Mapping[str, bool]] = None,
+    shared_baseline: Optional[Any] = None,
 ) -> CodeKnowledge:
     """Agent-2 公开入口：产出供 Agent-3 消费的 ``code-knowledge``。
 
@@ -85,7 +86,8 @@ def run_cartographer(
     Returns:
         通过 ``validate_code_knowledge`` 的 ``CodeKnowledge``。
     """
-    shared = build_shared_baseline(
+    # 调用方（workflow 分级）可能已经建过共享基线：整批只建一次，别重复走盘。
+    shared = shared_baseline or build_shared_baseline(
         work_dir=work_dir,
         defect_batch=defect_batch,
         cartography_profile=cartography_profile,

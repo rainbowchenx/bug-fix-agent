@@ -114,7 +114,8 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
     if data.shared_consumers:
         reasons.append("shared_consumers_unknown_scope")
         question = "这个能力被哪些子应用或宿主复用？需要先确认影响范围。"
-    needs_agent2 = bool(data.shared_consumers) or len(_physical_repos(data)) > 1
+    # 有缺口才补查：影响范围未知、跨物理仓，或压根没定位到入口（还要再去搜）。
+    needs_agent2 = bool(data.shared_consumers) or len(_physical_repos(data)) > 1 or not data.located
     if needs_agent2:
         reasons.append("needs_agent2_followup")
     if data.architecture is not None and "profile-unknown" in (
@@ -187,7 +188,11 @@ def _confirmed_cross_boundary(data: RouteInput) -> list[str]:
     boundaries = {b for b in data.cross_boundary if b}
     if boundaries & CROSS_BOUNDARY_BOUNDARIES:
         reasons.append("cross_process_evidence")
-    if len(_physical_repos(data)) > 1:
+    # 候选散落在多个物理仓只是"可能跨仓"，不是已确认的跨界改动：
+    # 候选是匹配噪声，不能凭它把票升到 L3（否则一个仓两颗候选就全变 L3）。
+    if len(_physical_repos(data)) > 1 and (
+        data.located or data.shared_consumers or data.protocol_change or boundaries
+    ):
         reasons.append("cross_repo_evidence")
     if data.protocol_change:
         reasons.append("protocol_change")

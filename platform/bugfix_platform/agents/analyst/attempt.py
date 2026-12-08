@@ -341,6 +341,10 @@ def _run_matched_ticket(
         **({"effectiveState": effective.summary()} if effective is not None else {}),
         **routed,
     }
+    # 分级决策随匹配记录一起从 Agent-2 传来：报告要能追溯"这张票为什么这样查"。
+    route_decision = getattr(match, "routeDecision", None) if match is not None else None
+    if route_decision is not None:
+        entry["routeDecision"] = route_decision.model_dump()
     analyze_session: Optional[str] = None
     usage = None
     limit, limit_source = resolve_ticket_limit(inputs.agent3_max_turns)

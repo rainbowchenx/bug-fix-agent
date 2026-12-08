@@ -469,7 +469,7 @@ def test_l2_without_gap_hands_off_and_with_gap_investigates(tmp_path, monkeypatc
         # A 证据充分 → 直交；B 有缺口 → 按范围补查。
         needs_agent2={"A": False, "B": True, "C": False},
         probe_evidence={"evidence": {
-            "A": {"scopes": ["filename"], "candidates": [
+            "A": {"scopes": ["filename"], "located": True, "candidates": [
                 MatchCandidate(repoPath=".", path="src/a.ts", source="grep")]},
         }},
     )

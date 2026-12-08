@@ -83,6 +83,7 @@ def run_three_agent_workflow(
     analyze_mode: Optional[Literal["heuristic", "sdk"]] = None,
     agent3_max_turns: int | None = None,
     cartography_mode: Optional[Literal["heuristic", "sdk"]] = None,
+    routing_mode: Optional[Literal["off", "shadow", "adaptive"]] = None,
     cartography_profile: Optional[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
     ] = None,
@@ -104,6 +105,8 @@ def run_three_agent_workflow(
     - ``defect_batch``：图外 Agent-1 产物（路径 / dict / ``DefectBatch``）。
     - ``product_line`` / ``posture``：可选的批次一致性校验，分析使用批次里的值。
     - ``cartography_profile``：Agent-2 仓型（调用方给定，不探测）。
+    - ``routing_mode``：按票分级（``off`` 默认；``shadow`` 只算只记；``adaptive``
+      让 L1 不发模型、L2 只在有缺口时补查）。
     - ``extra_skill_dirs``：Agent-2/3 额外 overlay skill 根目录（两边共用，overlay 优先）。
     - ``artifact_dir``：每个门禁成功后渐进写 JSON。
     - ``thread_id`` / ``checkpointer``：持久化执行（仅给 ``thread_id`` 时
@@ -163,6 +166,8 @@ def run_three_agent_workflow(
         initial["cartography_mode"] = cartography_mode
     if cartography_profile is not None:
         initial["cartography_profile"] = cartography_profile
+    if routing_mode is not None:
+        initial["routing_mode"] = routing_mode
     if extra_skill_dirs:
         initial["extra_skill_dirs"] = [str(p) for p in extra_skill_dirs]
     if agent3_mcp_tools:

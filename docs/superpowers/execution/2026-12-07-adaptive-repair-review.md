@@ -67,3 +67,31 @@ F 批工程验收通过后，使用冻结的 HCT、transport、LED 基线和一�
 - 29 · 正式流程接线（批次 F）：`routes` / `needs_agent2` 的 API 与测试已就绪，CLI/HTTP/LangGraph/续跑的模式开关与按票调度尚未接。
 - 02 · CLI 与 Skill 产物契约一致性检查：本轮未做。
 - transport `plan_only` 与不可行动状态矛盾：属批次 F 收尾项。
+
+---
+
+## 三仓零成本验证（2026-12-08）
+
+接线完成后在三个真实仓上跑完整链（heuristic 建图 + heuristic 分析 + `routing-mode=adaptive`，零 SDK、零 CodeGraph 索引）。
+脚本 `_baseline_runs/run_three_repo_heuristic.py`，产物与汇总在 `_baseline_runs/three-repo-adaptive/`。
+
+| 仓 | 形状 | 分级 | 直交 | 定位耗时 | 边界 / 缺口 | 结果分布 |
+|---|---|---|---:|---:|---|---|
+| hct | 宿主 + 21 子仓 | L2×8, blocked×2 | 2 | 3.5s | route-table / submodule×21 / host / shared | plan_only×5、unlocalized×4、not_code×1 |
+| transport | 双入口设备 Web | L2×8, L1×2 | 7 | 1.4s | capability / capability-bridge / host / route-table / route×32 / mixin×6 | plan_only×5、unlocalized×5 |
+| led | 两个真仓（calibrationtool + calibration-subsystem） | L3×3, L2×34, blocked×3 | 3 | 3.0s | route×10 + 缺口 2 | plan_only×36、unlocalized×1、needs_ticket_info×3 |
+
+全链耗时：hct 251s、transport 82s、led 115s（其中建图与匹配占大头，分级本身 <5s）。全票 `verificationCoverage.minLevel=V0`——没跑构建/测试，符合"没有可判定的通过证据就是 V0"。三个仓工作区仍干净（只有 12-07 遗留的 `.codegraph/`，本次运行没有新增）。
+
+### 这轮真仓跑出来的 4 个问题（都已修）
+
+1. **led 假 L3：37/40 票被判跨仓**。`_confirmed_cross_boundary` 只看"候选落在两个物理仓"，而 led 确实是两个真仓，于是几乎每票都升 L3。修法：候选铺开只算"可能跨仓"，要 `located`（有代码级证据）或多仓共享消费者/协议变化才升 L3。修后 37→3，剩下 3 张是真跨两仓的票。
+2. **transport 仓型配置错**。之前基线一直用 `electron_node`，而它是双入口 PC/mobile 设备 Web（`APP-pc.vue` / `APP-mobile.vue` / `Router` / `dispatch.asp`），于是建图只出 1 个模块并报 `main/preload/renderer-missing`——缺口是自己配置错造出来的。换成 `device_web` 后 45 个模块、边界与缺口都合理。
+3. **`architecture.gaps` 没进产物**。`SharedBaseline.architecture` 只带了 summary/entryPoints/modules，边界模块算出的缺口（led 的 `capability-object-missing`、`end-unknown`）在 `code-knowledge.json` 里看不到。已补，且空即不写。
+4. **报告缺 `routeDecision`**。决策只写在 `DefectCodeMatch` 上，`TicketReport` 没带，事后无法追溯"这张票为什么这么查"。已在 attempt 组装时写入。
+
+### 仍未接线（后续批次）
+
+- L1/L2 直交目前只影响"要不要发 Agent-2 模型调查"；Agent-3 侧仍是每票都分析。按票调度（跳过不必要的分析会话）属任务 29 剩余部分。
+- `BUGFIX_CODEGRAPH=0` 时仍会创建 `.codegraph/`：三处 `ensure_codegraph` 调用点还没收敛到共享基线（任务 19 前置）。
+- 19（循环消费回执）、16（L1 接执行链）、17（动态补查）未做。

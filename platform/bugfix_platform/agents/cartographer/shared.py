@@ -86,6 +86,7 @@ class SharedBaseline:
             summary=self.mapped.summary,
             entryPoints=self.mapped.entry_points,
             modules=self.mapped.modules,
+            gaps=list(self.mapped.gaps),
         )
 
     @property
@@ -261,6 +262,8 @@ def baseline_knowledge(
                 "summary": shared.summary_line(),
                 "entryPoints": architecture.entryPoints,
                 "modules": [m.model_dump() for m in architecture.modules],
+                # 空即不写：没探到缺口时旧产物逐字节不变。
+                **({"gaps": list(architecture.gaps)} if architecture.gaps else {}),
             },
             "conventions": {
                 "fromClaudeMd": shared.conventions["fromClaudeMd"][:30],

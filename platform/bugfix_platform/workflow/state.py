@@ -33,6 +33,8 @@ class ThreeAgentState(TypedDict):
     analyze_mode: NotRequired[Literal["heuristic", "sdk"]]
     agent3_max_turns: NotRequired[int]
     cartography_mode: NotRequired[Literal["heuristic", "sdk"]]
+    routing_mode: NotRequired[Literal["off", "shadow", "adaptive"]]
+    """按票分级：off（不跑）/ shadow（算但全查）/ adaptive（L1 直交、L2 按需）。"""
     cartography_profile: NotRequired[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
     ]

@@ -147,9 +147,15 @@ def investigate_groups(
     routes = dict(route_by_id or {})
     needs = dict(needs_agent2 or {})
     # L1 一律直接交接；L2 只有在"确有缺口要补查"时才发模型（否则同样直交）。
+    located = {
+        defect_id: bool((evidence or {}).get("located"))
+        for defect_id, evidence in ((probe_evidence or {}).get("evidence") or {}).items()
+    }
     delegated = [
         i for i in selected
-        if routes.get(i) == "L1" or (routes.get(i) == "L2" and needs.get(i) is False)
+        if routes.get(i) == "L1"
+        # L2 直交只在"确有代码级证据"时成立；没定位到入口的仍交给模型去搜。
+        or (routes.get(i) == "L2" and needs.get(i) is False and located.get(i, False))
     ]
     investigate_ids = [i for i in selected if i not in set(delegated)]
     groups = plan_groups(investigate_ids, group_size)

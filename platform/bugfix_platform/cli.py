@@ -118,6 +118,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Agent-2 cartography enrich: heuristic or Claude Agent SDK",
     )
     run_p.add_argument(
+        "--routing-mode",
+        choices=["off", "shadow", "adaptive"],
+        default=None,
+        help=(
+            "Per-ticket leveling before Agent-2: off (default), "
+            "shadow (decide and record, still investigate all), "
+            "adaptive (L1 hands off without a model call)."
+        ),
+    )
+    run_p.add_argument(
         "--cartography-profile",
         choices=["electron_node", "micro_frontend", "device_web", "unknown"],
         default=None,
@@ -262,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
             analyze_mode=args.analyze_mode,
             cartography_mode=args.cartography_mode,
             cartography_profile=args.cartography_profile,
+            routing_mode=getattr(args, "routing_mode", None),
             extra_skill_dirs=args.skills_dirs,
             agent3_mcp_tools=args.agent3_mcp_tool,
             artifact_dir=args.out_dir,
