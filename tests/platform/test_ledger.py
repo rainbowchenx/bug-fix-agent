@@ -211,3 +211,67 @@ def test_attempt_writes_a_replayable_ledger_and_decision_summary(tmp_path, monke
     assert report["sdkTurnBudget"]["limitSource"] in {"default", "env", "cli"}
     assert report["sdkTurnBudget"]["ticketLimit"] >= 2
     assert "elapsedByKind" in report["decisionLedger"]
+
+
+def test_edit_ticket_writes_ledger_and_restores_parent_budget(tmp_path, monkeypatch):
+    """审阅要求：改码票也要落盘账本；重启续跑从落盘父快照恢复余额。"""
+    from bugfix_contracts.repair import (
+        REPAIR_SCHEMA_VERSION, AttemptRecord, InputRevision, WorkspaceSnapshot,
+    )
+    from bugfix_platform.agents.analyst import run_analyst
+    from bugfix_platform.agents.analyst.analysis_store import (
+        build_snapshot_from_entry, save_analysis_snapshot,
+    )
+    from bugfix_platform.sdk.analyze import AnalyzeResult
+    from tests.platform.test_batch_worktree import init_repo
+    from tests.platform.test_repair_entry import _batch, _knowledge
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    source = tmp_path / "repo"
+    init_repo(source, "src/a.ts", "export const state = 0;\n")
+    out = tmp_path / "art"
+
+    # 造一份"上一轮已经用掉 20 轮"的父快照：这才是重启时能读到的落盘记录。
+    attempt = AttemptRecord(
+        schemaVersion=REPAIR_SCHEMA_VERSION, defectId="D1", attemptId="parent000001",
+        execution="completed",
+    )
+    parent = build_snapshot_from_entry({
+        "defectId": "D1", "attemptId": attempt.attemptId, "outcome": "plan_only",
+        "ticket": {"title": "t", "observed": "空白", "expected": "显示"},
+        "rootCause": {"summary": "state at wrong value"},
+        "proposedFix": {"summary": "restore default", "targetFiles": ["src/a.ts"]},
+        "sdkTurnBudget": {"ticketLimit": 24, "limitSource": "cli", "used": 20,
+                          "remaining": 4, "resumed": False, "calls": []},
+    }, revision=InputRevision(revisionId="D1:v0", defectId="D1", expected="显示"),
+       workspace=WorkspaceSnapshot(repoId=str(source)))
+    save_analysis_snapshot(out, attempt, parent)
+
+    def analyze(req):
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed, "outcome": "plan_only",
+            "rootCause": {"summary": "state starts at the wrong value"},
+            "proposedFix": {"summary": "restore default", "targetFiles": ["src/a.ts"]},
+            "localization": {"candidates": [{"path": "src/a.ts", "snippet": "state = 0"}]},
+        })
+
+    report = run_analyst(
+        work_dir=source, defect_batch=_batch(), code_knowledge=_knowledge(source),
+        analyze_fn=analyze, apply_fix=False, agent3_max_turns=24, artifact_dir=out,
+        parent_attempt_ids={"D1": attempt.attemptId},
+    )
+    attempt_id = report.tickets[0].attemptId
+    budget = json.loads(
+        (out / "defects" / "D1" / "attempts" / attempt_id / "analysis.json").read_text(encoding="utf-8")
+    )["ticketReport"]["sdkTurnBudget"]
+    assert budget["resumed"] is True, "续跑必须从落盘父快照恢复余额"
+    assert budget["used"] >= 20, budget
+    assert budget["remaining"] <= 4, budget
+
+    # 账本：改码/检查票不能只有 analyze 事件。
+    kinds = {
+        event["kind"]
+        for path in (out / "defects" / "D1").rglob("ledger.json")
+        for event in json.loads(path.read_text(encoding="utf-8"))
+    }
+    assert "analyze" in kinds

@@ -1,6 +1,7 @@
 """Cluster-based investigation groups with explicit coverage and snapshot-bound reuse."""
 from dataclasses import replace
 from collections.abc import Generator, Iterable, Mapping
+from typing import Any
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
@@ -127,6 +128,7 @@ def investigate_groups(
     concurrency: int = 1,
     route_by_id: Mapping[str, str] | None = None,
     probe_evidence: Mapping[str, Any] | None = None,
+    needs_agent2: Mapping[str, bool] | None = None,
 ) -> CartographyResult:
     """按调查等级分流：L1 不发给模型，L2 仅在需补查时发，L3 带跨边界引用发。
 
@@ -143,7 +145,12 @@ def investigate_groups(
     if not clustered and concurrency != 1:
         raise ValueError("Fixed investigation grouping requires concurrency of 1")
     routes = dict(route_by_id or {})
-    delegated = [i for i in selected if routes.get(i) == "L1"]
+    needs = dict(needs_agent2 or {})
+    # L1 一律直接交接；L2 只有在"确有缺口要补查"时才发模型（否则同样直交）。
+    delegated = [
+        i for i in selected
+        if routes.get(i) == "L1" or (routes.get(i) == "L2" and needs.get(i) is False)
+    ]
     investigate_ids = [i for i in selected if i not in set(delegated)]
     groups = plan_groups(investigate_ids, group_size)
     if clustered:
@@ -157,6 +164,16 @@ def investigate_groups(
     for defect_id in delegated:
         current = merged.get(defect_id)
         evidence = (probe_evidence or {}).get("evidence", {}).get(defect_id)
+        if evidence and evidence.get("candidates") and current is not None:
+            # 轻量定位的候选与引用按原语义交接给 Agent-3（仍只是线索）。
+            from bugfix_contracts.code_knowledge import MatchCandidate
+
+            handed = [
+                MatchCandidate.model_validate(candidate)
+                if not isinstance(candidate, MatchCandidate) else candidate
+                for candidate in evidence["candidates"]
+            ]
+            current = current.model_copy(update={"candidates": handed})
         update: dict[str, Any] = {
             "investigationStatus": "not_investigated",
             "investigationDisposition": "handoff",

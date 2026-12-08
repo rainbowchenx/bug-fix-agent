@@ -179,3 +179,23 @@ def test_route_can_be_attached_to_the_match_for_traceability():
     other = DefectCodeMatch(defectId="D2", confidence="low")
     with pytest.raises(ValueError):
         attach_route(other, route)
+
+
+def test_same_repo_multiple_directories_is_not_cross_repo():
+    """审阅反例：单仓 src/a 与 views/b 曾被判 L3。"""
+    route = decide_route(RouteInput(
+        ticket=_ticket(), located=True, localization_stop="found",
+        candidate_paths=("src/a.vue", "views/b.vue"), candidate_repos=(".",),
+    ))
+    assert route.level != "L3"
+    assert "cross_repo_evidence" not in route.decision.reasonCodes
+
+
+def test_same_directory_competing_candidates_do_not_enter_L1():
+    """审阅反例：同目录竞争候选曾被判 L1。"""
+    route = decide_route(RouteInput(
+        ticket=_ticket(), located=True, localization_stop="found",
+        candidate_paths=("src/a.vue", "src/b.vue"), candidate_repos=(".",),
+    ))
+    assert route.level == "L2"
+    assert route.question

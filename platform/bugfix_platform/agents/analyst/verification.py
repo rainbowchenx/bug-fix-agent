@@ -109,7 +109,7 @@ def classify_runs(
     graded: list[TargetGrade] = []
     for target_id in target_ids:
         graded.append(_grade_one(
-            target_id, current, baseline,
+            target_id, current, baseline, multi=len(target_ids) > 1,
             candidate_digest=candidate_digest, acceptance=acceptance,
         ))
     gaps: list[str] = []
@@ -157,6 +157,7 @@ def _grade_one(
     runs: Sequence[dict[str, Any]],
     baseline: Sequence[dict[str, Any]],
     *,
+    multi: bool = False,
     candidate_digest: Optional[str],
     acceptance: Optional[dict[str, Any]],
 ) -> TargetGrade:
@@ -164,15 +165,19 @@ def _grade_one(
     gaps: list[str] = []
     failed = stale = blocked = False
 
+    unbound = 0
+
     def _ref(run: dict[str, Any]) -> str:
         command = " ".join(str(part) for part in (run.get("command") or ()))
         return f"check:{command}@{run.get('cwd') or '.'}#{run.get('candidateDigest') or 'unknown'}"
 
-    multi = len({str(r.get("targetId") or "") for r in runs} - {""}) > 0
+    # 多目标时每条回执必须能说明覆盖了哪个目标；单目标允许未绑定。
     usable: list[dict[str, Any]] = []
     for run in runs:
         bound = str(run.get("targetId") or "")
         if multi and bound != target_id:
+            if not bound:
+                unbound += 1
             # 多目标时必须能说明这条检查覆盖了哪个目标，否则不算这一目标的证据。
             continue
         kind = _kind(run)
@@ -225,6 +230,8 @@ def _grade_one(
         gaps.append(f"{target_id}: regression failed; ticket cannot pass completely")
     if stale:
         level = "V0" if level != "V4" else level
+    if multi and unbound:
+        gaps.append(f"{target_id}: {unbound} passing check(s) did not declare target coverage")
     if not usable and not _manual_accepts(target_id, acceptance, candidate_digest):
         gaps.append(f"{target_id}: no valid passing check for the current candidate")
     return TargetGrade(
@@ -249,33 +256,72 @@ def _reproduced(
     baseline: Sequence[dict[str, Any]],
     candidate_digest: Optional[str],
 ) -> bool:
-    """V3：同一命令、同一环境，修改前失败、修改后通过。"""
+    """V3：同一命令、同一环境、同一目标版本，修改前失败、修改后通过。
+
+    只比命令名不够——不同目标/不同环境下的同名命令不能互相证明。
+    """
     if candidate_digest is None:
         return False
     failing = {
-        _key(run) for run in baseline
+        (_key(run), _env(run), _target_version(run), str(run.get("targetId") or ""))
+        for run in baseline
         if run.get("result") == "failed" and _kind(run) in {"targeted", "build"}
+        and _target_compatible(run, target_id)
     }
     if not failing:
         return False
-    return any(
-        _key(run) in failing and run.get("candidateDigest") == candidate_digest
-        for run in usable
-    )
+    for run in usable:
+        if run.get("candidateDigest") != candidate_digest:
+            continue
+        if not _target_compatible(run, target_id):
+            continue
+        key = (_key(run), _env(run), _target_version(run), str(run.get("targetId") or ""))
+        if key in failing:
+            return True
+        # 允许基线未声明 targetVersion：此时按命令+环境+目标归属匹配。
+        loose = {(k[0], k[1], k[3]) for k in failing}
+        if (key[0], key[1], key[3]) in loose and not key[2]:
+            return True
+    return False
+
+
+def _env(run: dict[str, Any]) -> str:
+    return str(run.get("environment") or run.get("env") or "")
+
+
+def _target_version(run: dict[str, Any]) -> str:
+    coverage = run.get("targetCoverage") or {}
+    if isinstance(coverage, dict):
+        return str(coverage.get("targetDigest") or run.get("targetVersion") or "")
+    return str(run.get("targetVersion") or "")
+
+
+def _target_compatible(run: dict[str, Any], target_id: str) -> bool:
+    bound = str(run.get("targetId") or "")
+    return not bound or bound == target_id
 
 
 def _manual_accepts(
     target_id: str, acceptance: Optional[dict[str, Any]], candidate_digest: Optional[str]
 ) -> bool:
-    """V4：人工验收必须绑定目标、候选摘要与确认人，缺一不算。"""
+    """V4：明确通过 + 确认人 + 目标 + 目标版本 + 当前候选摘要，缺一不算。
+
+    只有确认人一件事远不够：没有目标、没有版本、没有候选，等于无法追溯。
+    """
     if not acceptance:
         return False
-    if str(acceptance.get("targetId") or "") not in {"", target_id}:
+    if acceptance.get("confirmed") is not True and str(acceptance.get("acceptance") or "") not in {
+        "accepted", "passed", "confirmed",
+    }:
         return False
     if not acceptance.get("confirmedBy"):
         return False
+    if str(acceptance.get("targetId") or "") != target_id:
+        return False
+    if not acceptance.get("targetVersion") and not acceptance.get("targetDigest"):
+        return False
     bound = acceptance.get("candidateDigest")
-    if candidate_digest and bound != candidate_digest:
+    if candidate_digest is None or bound != candidate_digest:
         return False
     return True
 

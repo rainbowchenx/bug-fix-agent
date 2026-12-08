@@ -1,6 +1,6 @@
 """Shared inputs and decisions for adaptive defect investigation."""
 
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -37,6 +37,26 @@ def check_reader_version(required: str | None) -> None:
         raise IncompatibleArtifactError(
             f"artifact requires reader {required}; this build reads {READER_VERSION}"
         )
+
+
+ADAPTIVE_FIELDS = (
+    "routeDecision", "verificationCoverage", "decisionLedger", "sdkTurnBudget",
+)
+
+
+def stamp_reader_version(payload: dict[str, Any], *, when: Iterable[str] = ADAPTIVE_FIELDS) -> dict[str, Any]:
+    """写了新版字段就声明最低读取者版本。
+
+    旧读取器遇到会明确报 ``IncompatibleArtifactError``，而不是把
+    ``routeDecision`` / ``verificationCoverage`` 静默丢掉继续写。
+    旧产物不带新版字段时不动它，摘要逐字节不变。
+    """
+    if payload.get("minReaderVersion"):
+        return payload
+    ticket = payload.get("ticketReport") if isinstance(payload.get("ticketReport"), dict) else payload
+    if any(ticket.get(key) is not None for key in when):
+        payload["minReaderVersion"] = READER_VERSION
+    return payload
 
 
 def require_reader_compatible(artifact: Any) -> None:

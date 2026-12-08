@@ -46,6 +46,7 @@ def run_cartographer(
     ticket_ids: Optional[Sequence[str]] = None,
     routes: Optional[Mapping[str, str]] = None,
     probe_evidence: Optional[Mapping[str, Any]] = None,
+    needs_agent2: Optional[Mapping[str, bool]] = None,
 ) -> CodeKnowledge:
     """Agent-2 公开入口：产出供 Agent-3 消费的 ``code-knowledge``。
 
@@ -140,6 +141,7 @@ def run_cartographer(
             concurrency=concurrency,
             route_by_id=routes,
             probe_evidence=probe_evidence,
+            needs_agent2=needs_agent2,
         )
         sdk_seconds = time.monotonic() - sdk_started
     else:

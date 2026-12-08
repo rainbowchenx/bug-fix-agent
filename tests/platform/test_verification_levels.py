@@ -92,18 +92,28 @@ def test_v3_requires_same_scene_failure_before_success():
 
 
 def test_v4_needs_traceable_acceptance_bound_to_candidate():
-    manual = {"targetId": "t1", "candidateDigest": "cand-1", "confirmedBy": "业务验收人"}
+    # 五要件齐全：明确通过 + 确认人 + 目标 + 目标版本 + 当前候选摘要。
+    manual = {"targetId": "t1", "candidateDigest": "cand-1", "confirmedBy": "业务验收人",
+              "confirmed": True, "targetVersion": "D1:F3"}
     grade = classify_runs([], candidate_digest="cand-1", targets=["t1"], acceptance=manual)
     assert grade.targets[0].level == "V4"
     assert grade.as_dict()["automatedChecksRun"] is False
     assert any("without automated checks" in gap for gap in grade.gaps)
-    # 没绑定确认人 / 绑定到别的候选 → 不算 V4。
-    assert classify_runs([], candidate_digest="cand-1", targets=["t1"],
-                         acceptance={"targetId": "t1", "candidateDigest": "cand-1"}
-                         ).targets[0].level == "V0"
-    assert classify_runs([], candidate_digest="cand-1", targets=["t1"],
-                         acceptance={"targetId": "t1", "candidateDigest": "cand-2",
-                                     "confirmedBy": "x"}).targets[0].level == "V0"
+    # 任何一项缺失都不算 V4（审阅反例：只有确认人也曾判 V4）。
+    for broken in (
+        {"targetId": "t1", "candidateDigest": "cand-1"},                     # 缺确认人
+        {"targetId": "t1", "candidateDigest": "cand-1", "confirmedBy": "x"},  # 缺明确通过
+        {"targetId": "t1", "candidateDigest": "cand-2", "confirmedBy": "x",
+         "confirmed": True, "targetVersion": "v"},                            # 候选对不上
+        {"targetId": "other", "candidateDigest": "cand-1", "confirmedBy": "x",
+         "confirmed": True, "targetVersion": "v"},                            # 目标对不上
+        {"candidateDigest": "cand-1", "confirmedBy": "x",
+         "confirmed": True, "targetVersion": "v"},                            # 缺目标
+        {"targetId": "t1", "candidateDigest": "cand-1", "confirmedBy": "x",
+         "confirmed": True},                                                  # 缺目标版本
+    ):
+        assert classify_runs([], candidate_digest="cand-1", targets=["t1"],
+                             acceptance=broken).targets[0].level == "V0", broken
 
 
 def test_two_targets_only_one_passing_does_not_pass_the_ticket():

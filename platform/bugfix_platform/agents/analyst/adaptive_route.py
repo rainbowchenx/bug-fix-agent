@@ -114,7 +114,7 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
     if data.shared_consumers:
         reasons.append("shared_consumers_unknown_scope")
         question = "这个能力被哪些子应用或宿主复用？需要先确认影响范围。"
-    needs_agent2 = bool(data.shared_consumers) or len(set(data.candidate_repos)) > 1
+    needs_agent2 = bool(data.shared_consumers) or len(_physical_repos(data)) > 1
     if needs_agent2:
         reasons.append("needs_agent2_followup")
     if data.architecture is not None and "profile-unknown" in (
@@ -178,12 +178,16 @@ def _ask_for(gaps: Sequence[str]) -> str:
 
 
 def _confirmed_cross_boundary(data: RouteInput) -> list[str]:
-    """只有真实引用构成的跨界证据才强制 L3。"""
+    """只有真实引用构成的跨界证据才强制 L3。
+
+    ``candidate_repos`` 必须是候选自带的 ``repoPath``（物理仓），不能拿路径首段
+    当仓名——同一仓的 ``src/a`` 与 ``views/b`` 不是跨仓。
+    """
     reasons: list[str] = []
     boundaries = {b for b in data.cross_boundary if b}
     if boundaries & CROSS_BOUNDARY_BOUNDARIES:
         reasons.append("cross_process_evidence")
-    if len(set(data.candidate_repos)) > 1:
+    if len(_physical_repos(data)) > 1:
         reasons.append("cross_repo_evidence")
     if data.protocol_change:
         reasons.append("protocol_change")
@@ -199,11 +203,14 @@ def _local_fast_check(data: RouteInput) -> bool:
     """L1 条件：入口已由源码对应、单一归属、无共享消费者、有低成本区分假设的下一步。"""
     if not data.located:
         return False
-    if len(set(data.candidate_repos)) > 1:
+    if len(_physical_repos(data)) > 1:
         return False
     if data.shared_consumers:
         return False
     if not data.candidate_paths:
+        return False
+    # 多个候选（哪怕同目录）意味着还有竞争入口，不满足"入口已由源码对应"。
+    if len(set(data.candidate_paths)) > 1:
         return False
     if data.localization_stop not in {None, "found"}:
         return False
@@ -212,6 +219,14 @@ def _local_fast_check(data: RouteInput) -> bool:
         if gaps & {"profile-unknown", "boundaries-unverified"}:
             return False
     return True
+
+
+def _physical_repos(data: RouteInput) -> set[str]:
+    """物理仓集合：只认显式 ``repo`` / 候选 ``repoPath``，缺省视为单仓。"""
+    repos = {str(r).strip().strip("/") for r in (data.candidate_repos or ()) if str(r).strip()}
+    if not repos:
+        return {"."}
+    return {("." if r in {"", "."} else r) for r in repos}
 
 
 def _boundary_question(data: RouteInput, reasons: Sequence[str]) -> Optional[str]:
@@ -351,9 +366,11 @@ def route_from_knowledge(
     ) or tuple(
         f"{c.repoPath}/{c.path}" for c in (getattr(match, "candidates", ()) or ())
     )
-    candidate_repos = tuple(
-        {p.split("/", 1)[0] for p in candidate_paths if "/" in p} or {"."}
-    )
+    # 仓身份只认候选自带的 repoPath（物理仓）；没有候选时才退回单仓。
+    candidate_repos = tuple(dict.fromkeys(
+        str(getattr(c, "repoPath", "") or ".").strip().strip("/") or "."
+        for c in (getattr(match, "candidates", ()) or ())
+    )) or (".",)
     return decide_route(RouteInput(
         ticket=ticket,
         match=match,

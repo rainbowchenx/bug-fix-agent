@@ -41,3 +41,29 @@
 | 12 | 29 · 正式流程 | 接通 CLI、HTTP、LangGraph 和续跑的模式选项。先旁观验证，再通过显式模式验证按票调度、切换、进程重启、报告及打包。同步修复 transport 的 `plan_only` 与不可行动状态矛盾 |
 
 F 批工程验收通过后，使用冻结的 HCT、transport、LED 基线和一致的模型配置做配对试点。记录真实改码验收、耗时、模型费用、人工投入和回归。历史只读归档支持对照背景，收益以正式试点数据为准。
+
+---
+
+## 复核意见处理记录（2026-12-08）
+
+按上表顺序逐项修复；每项都补了对应反例的回归测试。全量 **1102 通过、4 跳过**，冻结基线校验仍通过。
+
+| 优先 | 复核项 | 处理 | 回归 |
+|---:|---|---|---|
+| 1 | 12 · SDK 导入 | `investigation.py` 补 `typing.Any`（该模块没有 `from __future__ import annotations`，Python 3.12 在 `def` 时求值会 `NameError`）；另加一段 AST 检查，扫描全仓无 `__future__` 的模块，确认没有第二处同类问题 | `test_investigation_batches.py` 在标准命令下可收集 |
+| 2 | 22 · 旧候选交付 | 新增 `analyst/eligibility.py`：`evaluate()` 用最新有效输入判定，`assert_deliverable()` 接进 `workflow/commit.py`。拒绝/目标变更/候选后又来反馈/工作区不符 → 提交失败且 HEAD 与暂存区保持原样；明确验收 → 转归档并拒绝重复交付；判断只读落盘记录，快照与历史提交不改写 | 新增 `tests/platform/test_eligibility.py` 6 例（含复核的两条反例） |
+| 3 | 25、05 · 验证证据 | 目标改从 `entry.ticket.acceptanceCriteria` 取；多目标要求每条回执声明 `targetCoverage.criterionId`，未声明的记缺口；V3 增加目标版本与环境下同名命令的隔离；V4 要求"明确通过 + 确认人 + 目标 + 目标版本 + 当前候选摘要"五要件；新增 `stamp_reader_version()`，写快照汇总时带新版字段就抬 `minReaderVersion`，旧产物不受影响 | `test_verification_levels.py` 14 例（三个误判反例均转为未通过）、`test_reader_version_gate.py` |
+| 4 | 02、08 · 检索 | 文件名命中不再中断内容扫描（原先 `break` 直接跳出，导致 reads=0）；命中项可被正文命中升级为代码级证据；任务 02 的 `searchHints` 参与定位 | `test_localize.py` 新增审阅反例；真实 `previewUrl.vue` 现为 `found/located=True` |
+| 5 | 03、06 · 分级 | 仓身份改用候选自带 `repoPath`（`_physical_repos`），不再用路径首段猜仓；同仓多目录不再判 L3；同目录竞争候选不得进 L1 | `test_adaptive_route.py` 新增两条审阅反例 |
+| 6 | 12 · 按需调查 | `investigate_groups()` 接受 `needs_agent2`：L2 证据充分直接交接（零模型调用），有缺口才按范围补查；交接时把定位候选按原语义传给 Agent-3；`run_cartographer()` 透传 | `test_localize.py` 新增 L2 直交 vs 补查用例（替换原来"名字叫 L2、实际只有 L1/L3"的夹具） |
+| 7 | 21、22 · 反馈与有效状态 | 导入时落盘 `detectedChanges`（分类器真正接入导入路径）；问答收敛在"明确清空 expected"时不再回退旧 `confirmedTarget`；续跑以**父轮有效目标**为比较基准；目标变更时丢弃旧会话并清空旧事实/引用/验证结论 | `test_feedback_kinds.py`、`test_effective_state.py` |
+| 8 | 09、10 · 预算与决策记录 | 预算恢复改从**落盘父快照**读取（原实现读 `previous_payload`，该结构无预算字段，等于从未恢复）；只有"没有新反馈"才恢复，新反馈独立计量；账本补 `edit` / `check` / `wait` 事件，改码票不再只有 `analyze` | `test_ledger.py` 新增端到端（父快照 used=20 → 续跑 `resumed=True`、`remaining<=4`） |
+
+### 仍未处理（按计划属后续批次）
+
+- 19 · 候选循环消费验证结果（批次 E）：本轮只做了 V0~V4 的判定与报告接线，循环内按候选摘要消费回执仍待实现。
+- 16 · L1 快速路径与"L1 执行链延迟建图"：`localize` 已做到零建图，但 L1 要接到 Agent-3 执行链上才有意义，属批次 E。
+- 17 · 动态补查回传（批次 E）。
+- 29 · 正式流程接线（批次 F）：`routes` / `needs_agent2` 的 API 与测试已就绪，CLI/HTTP/LangGraph/续跑的模式开关与按票调度尚未接。
+- 02 · CLI 与 Skill 产物契约一致性检查：本轮未做。
+- transport `plan_only` 与不可行动状态矛盾：属批次 F 收尾项。

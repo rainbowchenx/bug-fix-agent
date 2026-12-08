@@ -12,6 +12,7 @@ from bugfix_contracts.routing import require_reader_compatible
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot, snapshot_digest
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy, store_lock
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
+from bugfix_platform.agents.analyst.eligibility import assert_deliverable
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 
 
@@ -38,6 +39,14 @@ def _commit_locked(root: Path, defect_id: str) -> str:
             or snapshot_digest(snapshot.model_dump()) != snapshot.digest):
         raise ValueError(f"Analysis snapshot does not match committed attempt {attempt.attemptId}")
 
+    # 反馈已持久化 / 续跑失败 / 报告重建三个窗口都用同一套资格判断：
+    # 最新有效输入否定了这份候选，就不能交付（历史快照与提交保持原样）。
+    eligibility = assert_deliverable(root, defect_id, snapshot=snapshot)
+    if eligibility.acceptedAt:
+        raise ValueError(
+            f"Candidate for {defect_id} was already accepted at {eligibility.acceptedAt}; "
+            "archive it instead of committing a new delivery"
+        )
     report = AnalysisReport.model_validate_json(
         (root / "analysis-report.json").read_text(encoding="utf-8")
     )

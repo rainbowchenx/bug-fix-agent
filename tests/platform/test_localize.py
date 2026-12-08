@@ -423,3 +423,62 @@ def test_l3_carries_cross_repo_references_and_a_bad_response_keeps_other_tickets
     assert by_id["B"].investigationStatus == "failed"
     assert by_id["A"].investigationStatus == "complete"
     assert by_id["C"].investigationStatus == "not_investigated"
+
+
+def test_l2_without_gap_hands_off_and_with_gap_investigates(tmp_path, monkeypatch):
+    """审阅要求：L2 直交（零模型）与 L2 补查两条路都要真测。"""
+    from bugfix_contracts import CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import MatchCandidate
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 3, "strict": 3},
+        "clusters": [], "tickets": [
+            {"defectId": i, "title": f"t{i}", "pool": "strict", "expectQuality": "explicit"}
+            for i in ("A", "B", "C")
+        ],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [
+            {"defectId": i, "candidates": [], "confidence": "low"} for i in ("A", "B", "C")
+        ],
+    })
+    req = CartographyRequest(str(work), batch, knowledge)
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        return CartographyResult(True, request.baseline.model_copy(update={
+            "partial": False,
+            "defectCodeMatches": [
+                m.model_copy(update={"investigationStatus": "complete", "searchedScopes": ["src"]})
+                for m in request.baseline.defectCodeMatches
+            ],
+        }), "sdk")
+
+    result = inv.investigate_groups(
+        req, runner, grouping="fixed",
+        route_by_id={"A": "L2", "B": "L2", "C": "L1"},
+        # A 证据充分 → 直交；B 有缺口 → 按范围补查。
+        needs_agent2={"A": False, "B": True, "C": False},
+        probe_evidence={"evidence": {
+            "A": {"scopes": ["filename"], "candidates": [
+                MatchCandidate(repoPath=".", path="src/a.ts", source="grep")]},
+        }},
+    )
+    assert calls == [["B"]], "只有需要补查的 B 发模型"
+    by_id = {m.defectId: m for m in result.knowledge.defectCodeMatches}
+    # 直交的 A 保留定位候选（按原语义交接），状态是"未调查 + 交接"。
+    assert by_id["A"].investigationStatus == "not_investigated"
+    assert by_id["A"].investigationDisposition == "handoff"
+    assert [c.path for c in by_id["A"].candidates] == ["src/a.ts"]
+    assert by_id["C"].investigationStatus == "not_investigated"
+    progress = result.knowledge.investigationProgress
+    assert set(progress["delegatedToAgent3"]) == {"A", "C"}

@@ -95,7 +95,7 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     # 分析与编辑共用同一份有效输入（任务 22）：目标变化会撤销旧候选与旧结论。
     effective = build_effective_state(
         inputs.out_dir or ".", ticket, revision=revision,
-        previous_target=raw.expected,
+        previous_target=_parent_target(inputs.out_dir, raw, inputs.parents.get(raw.defectId)),
     )
     ticket = effective.ticket(ticket)
     if not is_match_pool(ticket.pool):
@@ -348,6 +348,9 @@ def _run_matched_ticket(
     ledger = TicketLedger()
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
+    if resume_session and effective is not None and not effective.allows_analysis_reuse():
+        # 目标变了：旧会话会把旧目标带回来，直接丢；约束按有效状态重建。
+        resume_session = None
     previous_payload = None
     parent_attempt = parent_map.get(ticket.defectId)
     parent_explicit = parent_attempt is not None
@@ -393,11 +396,21 @@ def _run_matched_ticket(
             tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
-    if previous_used := (previous_payload or {}).get("sdkTurnBudget", {}).get("used"):
-        # 重启后续跑同一逻辑尝试：沿用已用轮次，不重新发满预算。
+    # 重启后续跑同一逻辑尝试：从**落盘的父快照**恢复已用轮次，不重新发满预算。
+    # （previous_payload 是 PreviousAttemptContext，里面没有预算字段；读它等于没恢复。）
+    if out_dir and parent_attempt:
         try:
-            turn_budget.restore(int(previous_used))
-        except (TypeError, ValueError):
+            from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+
+            parent_snapshot = load_analysis_snapshot(Path(out_dir), ticket.defectId, parent_attempt)
+            parent_used = (parent_snapshot.ticketReport.sdkTurnBudget or {}).get("used")
+            parent_revision = getattr(parent_snapshot.effectiveRevision, "revisionId", None)
+            current_revision = revision.revisionId if revision is not None else None
+            # 没有新反馈 → 仍是同一次逻辑尝试，恢复余额；有新反馈 → 独立计量。
+            same_attempt = current_revision is None or parent_revision == current_revision
+            if parent_used and same_attempt:
+                turn_budget.restore(int(parent_used))
+        except (OSError, ValueError, TypeError):
             pass
     waiting_for_feedback = bool(
         match and match.investigationDisposition == "waiting_feedback"
@@ -815,6 +828,20 @@ def _run_matched_ticket(
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
     entry["sdkTurnBudget"] = turn_budget.describe()
+    if entry.get("repairShas"):
+        ledger.record(kind="edit", defect_id=ticket.defectId, phase="end",
+                      attempt_id=analysis_attempt_id, calls=turn_budget.used,
+                      budget=turn_budget.describe(), roots=(work_dir, out_dir or ""),
+                      detail=",".join(sorted(entry["repairShas"])))
+    if entry.get("verifyStatus") and entry.get("verifyStatus") != "skipped":
+        ledger.record(kind="check", defect_id=ticket.defectId, phase="end",
+                      attempt_id=analysis_attempt_id,
+                      reasons=[str(entry["verifyStatus"])],
+                      roots=(work_dir, out_dir or ""))
+    if waiting_for_feedback:
+        ledger.record(kind="wait", defect_id=ticket.defectId, phase="point",
+                      attempt_id=analysis_attempt_id,
+                      reasons=list(entry.get("rootCause", {}).get("openQuestions") or [])[:4])
     if len(ledger):
         from bugfix_platform.agents.analyst.ledger import summarize
 
@@ -1519,14 +1546,39 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     return entry
 
 
+def _parent_target(
+    out_dir: Optional[str], ticket: BatchTicket, parent_attempt_id: Optional[str]
+) -> Optional[str]:
+    """上一轮生效的目标：优先父轮快照的有效输入，其次票面 expected。
+
+    拿票面 expected 当基准会把"父轮已经改过目标"的情况判成没变。
+    """
+    if not (out_dir and parent_attempt_id):
+        return ticket.expected
+    try:
+        from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+
+        parent = load_analysis_snapshot(Path(out_dir), ticket.defectId, parent_attempt_id)
+        revision = getattr(parent, "effectiveRevision", None)
+        expected = getattr(revision, "expected", None)
+        if (expected or "").strip():
+            return expected
+    except (OSError, ValueError, TypeError):
+        pass
+    return ticket.expected
+
+
 def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
     """按目标算 V0~V4：等级、证据、缺口；缺检查只记缺口，不判根因错。"""
     from bugfix_platform.agents.analyst.verification import classify_runs
 
     runs = list(attempt.checks or ())
+    # 目标在票面上：entry["ticket"]["acceptanceCriteria"]（不是 entry 顶层）。
+    slice_payload = entry.get("ticket") if isinstance(entry.get("ticket"), dict) else {}
+    criteria = slice_payload.get("acceptanceCriteria") or entry.get("acceptanceCriteria") or ()
     targets = [
         str(item.get("criterionId") or item.get("targetId"))
-        for item in (entry.get("acceptanceCriteria") or ())
+        for item in criteria
         if isinstance(item, dict) and (item.get("criterionId") or item.get("targetId"))
     ]
     digest = _patchset_digest(attempt.patchSet)

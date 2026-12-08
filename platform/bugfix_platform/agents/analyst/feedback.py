@@ -87,10 +87,20 @@ def _import_feedback_locked(root: Path, feedback: Feedback) -> InputRevision:
         parent = InputRevision(revisionId=f"{feedback.defectId}:v0", defectId=feedback.defectId)
     merge_source = feedback.model_copy(update={"parentRevisionId": parent.revisionId})
     revision = merge_revision(parent, merge_source)
+    from bugfix_platform.agents.analyst.revisions import classify_feedback
+
+    # 一条消息可能同时"报告失败 + 改目标"：把拆出来的每项变化连同出处落盘，
+    # 事后可审计，也供续跑判断该撤销什么。
+    detected = [
+        {"kind": change.kind, "field": change.field,
+         "source": change.source, "evidence": change.evidence}
+        for change in classify_feedback(merge_source)
+    ]
     temporary = dest.with_suffix(".tmp")
     temporary.write_text(
         json.dumps(
-            {"feedback": feedback.model_dump(), "revision": revision.model_dump()},
+            {"feedback": feedback.model_dump(), "revision": revision.model_dump(),
+             "detectedChanges": detected},
             ensure_ascii=False,
             indent=2,
         ),

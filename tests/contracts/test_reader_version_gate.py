@@ -136,3 +136,19 @@ def test_requirement_survives_json_round_trip():
     assert DefectBatch.model_validate_json(artifact.model_dump_json()) == artifact
     with pytest.raises(IncompatibleArtifactError):
         load_defect_batch(json.loads(artifact.model_dump_json()))
+
+
+def test_adaptive_fields_stamp_min_reader_version():
+    """写了新版字段就声明最低读取版本；旧产物不动，摘要不变。"""
+    from bugfix_contracts.routing import READER_VERSION, stamp_reader_version
+
+    plain = {"ticketReport": {"defectId": "D1", "outcome": "plan_only"}}
+    assert stamp_reader_version(dict(plain)) == plain, "旧产物不许被改写"
+
+    adaptive = {"ticketReport": {"defectId": "D1", "verificationCoverage": {"minLevel": "V0"}}}
+    stamped = stamp_reader_version(dict(adaptive))
+    assert stamped["minReaderVersion"] == READER_VERSION
+
+    # 顶层 ticket 形态（TicketReport 直接当 payload）同样生效。
+    direct = {"defectId": "D1", "routeDecision": {"level": "L1"}}
+    assert stamp_reader_version(dict(direct))["minReaderVersion"] == READER_VERSION

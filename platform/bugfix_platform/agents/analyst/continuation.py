@@ -158,8 +158,12 @@ def consume_question_answers(
     proposed_by_id = {q.id: q for q in proposed}
     parent_ids = {q.id for q in parent_questions}
     current_target = ""
+    cleared = revision is not None and "expected" in revision.model_fields_set and not revision.expected
     if revision is not None and revision.expected:
         current_target = revision.expected
+    elif cleared:
+        # 明确清空是持续有效的状态：不能回退到旧 confirmedTarget。
+        current_target = ""
     elif previous.confirmedTarget:
         current_target = previous.confirmedTarget
     td = target_digest(current_target)

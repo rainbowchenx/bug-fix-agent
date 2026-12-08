@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
@@ -144,6 +144,14 @@ def localize_ticket(
     table = files_by_root if files_by_root is not None else _walk(root, roots)
     index = index_state(root, roots)
     toks = _tokens(ticket)
+    # 任务 02 的检索线索有出处，是"精确键"的首选来源；只在有来源时并进来。
+    hinted = [str(hint.text) for hint in (getattr(ticket, "searchHints", None) or ())
+              if getattr(hint, "text", None)]
+    for hint in hinted:
+        for piece in re.split(r"[\s,，、/|;；()（）:：]+", hint):
+            piece = piece.strip()
+            if len(piece) >= 2 and piece not in toks:
+                toks.append(piece)
     scopes: list[str] = []
     alternatives: list[str] = []
     hits: dict[str, LocalizationHit] = {}
@@ -156,7 +164,18 @@ def localize_ticket(
         rel: str, why: str, *, snippet: Optional[str] = None,
         line: Optional[int] = None, weak: bool = False,
     ) -> None:
-        if rel in hits or len(hits) >= budget.max_candidates * 4:
+        existing = hits.get(rel)
+        if existing is not None:
+            # 文件名先命中、正文后命中：升级成代码级证据，别停在 path_only。
+            stronger = bool(snippet) and (not existing.snippet or (existing.weak and not weak))
+            if stronger:
+                hits[rel] = replace(
+                    existing,
+                    snippet=snippet, line=line, weak=weak,
+                    why="content" if why == "filename" else why,
+                )
+            return
+        if len(hits) >= budget.max_candidates * 4:
             return
         repo = repo_of(rel, roots) or "."
         inner = rel[len(repo.strip("/")) + 1:] if repo not in ("", ".") and rel.startswith(repo + "/") else rel
@@ -189,9 +208,11 @@ def localize_ticket(
         # 或读完预算。
         if strong_count(hits) >= budget.max_candidates * 2:
             break
-        if rel in hits or reads >= budget.max_reads:
-            read_budget_hit = reads >= budget.max_reads
+        if reads >= budget.max_reads:
+            read_budget_hit = True
             break
+        # 文件名已命中也要读正文：把 weak/path_only 升级成代码级证据。
+
         if expired():
             return _result(hits, scopes, alternatives, started, clock(), "timeout", index, reads)
         if _GENERATED.search(rel):

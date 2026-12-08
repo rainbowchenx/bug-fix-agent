@@ -12,7 +12,7 @@ from bugfix_contracts.analysis_report import (
     AnalysisReport,
     validate_analysis_report,
 )
-from bugfix_contracts.routing import IncompatibleArtifactError
+from bugfix_contracts.routing import IncompatibleArtifactError, stamp_reader_version
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 
@@ -93,6 +93,9 @@ def rebuild_analysis_report_from_snapshots(
         "summary": {"total": len(tickets), "byOutcome": by_outcome},
         "tickets": tickets,
     }
+    # 有票带新版字段（路由/验证等级/账本/预算）就抬高最低读取版本：
+    # 旧读取器会明确拒绝，不会静默丢字段继续写。
+    stamp_reader_version(payload)
     try:
         return validate_analysis_report(payload)
     except IncompatibleArtifactError:
