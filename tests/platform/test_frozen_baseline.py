@@ -209,3 +209,42 @@ def test_verify_returns_nonzero_on_drift(repo_with_tool_commit, tmp_path):
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "drift")
     assert fb.verify(manifest_path, tmp_path) == 1
+
+
+def test_released_repo_stops_being_verified(tmp_path):
+    """放回给用户的仓不再冻结：不校验，但记录保留、verify 明确报出来。"""
+    import json
+
+    from evals.frozen_baseline import compare, main
+
+    repos = tmp_path / "repos"
+    repo = repos / "hct"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    (repo / "a.ts").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+
+    manifest = {
+        "reposRoot": repos.as_posix(),
+        "business": {
+            "hct": {"name": "hct", "path": repo.as_posix(), "head": head, "baseCommit": head,
+                    "submodules": [], "businessDiffVsBase": [],
+                    "nonToolDiffVsBase": []},
+            "transport": {"name": "transport", "path": (repos / "transport").as_posix(),
+                          "head": "deadbeef", "baseCommit": "deadbeef",
+                          "submodules": [], "businessDiffVsBase": [],
+                          "nonToolDiffVsBase": [],
+                          "releasedAt": "2026-12-08T00:00:00+08:00"},
+        },
+        "platform": {},
+    }
+    path = tmp_path / "frozen-baseline.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # transport 的 HEAD 完全对不上（已放出）也不该报错。
+    assert compare(manifest, repos) == []
+    assert main(["verify", "--file", str(path), "--repos-root", str(repos)]) == 0

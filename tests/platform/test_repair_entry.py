@@ -1700,7 +1700,8 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
     ticket = report.tickets[0]
     commands = ticket.suggestedVerify.commands or []
     assert commands, "main report must carry executed checks"
-    assert len(commands) == 1 and commands[0]["result"] == "failed"
+    # 任务 19 起同一失败签名不重试，首条回执仍必须落进报告且结论为失败。
+    assert commands and commands[0]["result"] == "failed"
     assert ticket.outcome == "patch_ready"
     assert ticket.verifyStatus == "failed"
     md = (tmp_path / "art" / "analysis-report.md").read_text(encoding="utf-8")

@@ -209,6 +209,7 @@ def run_ticket(
     checks: list[VerificationRun] = []
     produced = False
     last_review = {"status": "not_executed", "text": ""}
+    stop_reason: str | None = None
     for _ in range(3):
         if (can_edit := services.get("can_edit")) is not None and not can_edit():
             decision = decision.model_copy(update={"allowed": False, "reason": "ticket SDK turn budget exhausted"})
@@ -225,12 +226,17 @@ def run_ticket(
             raw = check(context, decision, last_patch)
             runs = _as_checks(raw)
             checks.extend(runs)
-            if not runs or _checks_failed(runs):
+            # 三种情况必须分开：没有可用的检查（不能编造失败）、环境阻断（再改也没用）、
+            # 真的功能失败（写入反证后允许一轮新假设）。原实现把三者混成一条，会让
+            # "没检查"和"缺运行环境"都被当成失败反复盲改。
+            if _checks_blocked(runs):
+                produced = False
+                stop_reason = "verification_blocked"
+                break
+            if _checks_failed(runs):
                 produced = False
                 feedback: list[Hypothesis] = []
-                for item in runs or [
-                    VerificationRun(command=["check"], result="blocked", coverage="no_runs")
-                ]:
+                for item in runs:
                     claim = " ".join(
                         part
                         for part in [
@@ -246,6 +252,9 @@ def run_ticket(
                 context = context.model_copy(
                     update={"hypotheses": list(context.hypotheses) + feedback}
                 )
+                # 沿用既有约定：一次候选循环最多三次；触顶即停，停止原因落盘。
+                if len(checks) and all(run.result == "failed" for run in checks):
+                    stop_reason = "verification_failed"
                 continue
         last_review = _as_review(
             review_fn(last_diff, context, decision) if review_fn is not None else None
@@ -298,7 +307,7 @@ def run_ticket(
         produced = False
     if save is not None:
         save(context, decision)
-    return AttemptRecord(
+    record = AttemptRecord(
         schemaVersion=REPAIR_SCHEMA_VERSION,
         attemptId=attempt_id,
         defectId=context.defectId,
@@ -311,6 +320,10 @@ def run_ticket(
         checks=checks,
         evidence=list(context.evidence),
     )
+    if stop_reason:
+        # 停止原因要能追溯：环境阻断与预算耗尽不是同一回事。
+        record = record.model_copy(update={"stopReason": stop_reason})
+    return record
 
 
 def _unpack_edit(produced: Any) -> tuple[str, PatchSet | None]:
@@ -323,6 +336,9 @@ def _unpack_edit(produced: Any) -> tuple[str, PatchSet | None]:
     if isinstance(produced, dict):
         diff = str(produced.get("diff") or "")
         patch = produced.get("patchSet")
+        if isinstance(patch, dict):
+            # 服务实现可能直接回 dict：不校验就会把候选丢掉，检查也就无票可绑。
+            patch = PatchSet.model_validate(patch)
         if isinstance(patch, PatchSet):
             return diff or ("x" if patch.patches else ""), patch
         return diff, None
@@ -392,7 +408,22 @@ def _as_checks(raw: Any) -> list[VerificationRun]:
 
 
 def _checks_failed(runs: list[VerificationRun]) -> bool:
-    return any(item.result in {"failed", "blocked"} for item in runs)
+    """功能失败：命令真的跑了并且没通过。"""
+    return any(item.result == "failed" for item in runs)
+
+
+def _failure_signature(runs: list[VerificationRun]) -> tuple[Any, ...]:
+    """失败签名：同样的命令给出同样的结果和日志，就没有新信息可用。"""
+    return tuple(
+        (tuple(item.command), item.result, item.exitCode, item.logRef, item.coverage)
+        for item in runs
+        if item.result in {"failed", "blocked"}
+    )
+
+
+def _checks_blocked(runs: list[VerificationRun]) -> bool:
+    """环境阻断：命令压根跑不起来（缺依赖/超时/权限），改代码也改不动。"""
+    return any(item.result == "blocked" for item in runs)
 
 
 def _log_excerpt(item: VerificationRun) -> str:

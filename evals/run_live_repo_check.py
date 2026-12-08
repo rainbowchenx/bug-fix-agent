@@ -1,7 +1,10 @@
-"""三仓零成本全链体检：heuristic 建图 + heuristic 分析 + 自适应分级。
+"""活仓零成本全链体检：heuristic 建图 + heuristic 分析 + 自适应分级。
 
 不花钱（零 SDK、零建图索引），只验证：真实仓上不炸、分级分布合理、
-账本/验证等级/定位耗时真的落盘。产物写 ``_baseline_runs/three-repo-<模式>/<仓>``。
+账本/验证等级/定位耗时真的落盘。产物写 ``_baseline_runs/live-<模式>/<仓>``。
+
+仓清单跟着冻结基线走：``transport`` 已放出（见 ``frozen-baseline.json`` 的
+``releasedAt``），所以这里只剩 hct 与 led。要用它跑得先重新冻结。
 """
 from __future__ import annotations
 
@@ -16,14 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = Path(r"E:\working_code_webfront\bug-fix-demo-project")
 REPOS = [
     ("hct", DEMO / "hct", "micro_frontend"),
-    ("transport", DEMO / "transport", "device_web"),
     ("led", DEMO / "led", "device_web"),
 ]
 
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "adaptive"
-    out_root = Path(os.environ.get("BUGFIX_THREE_REPO_OUT") or ROOT / "_baseline_runs" / f"three-repo-{mode}")
+    out_root = Path(os.environ.get("BUGFIX_LIVE_REPO_OUT") or ROOT / "_baseline_runs" / f"live-{mode}")
     # -P 不把 cwd 放进 sys.path：必须显式指到工作树，否则跑的是已装的旧包。
     env = {
         **os.environ,

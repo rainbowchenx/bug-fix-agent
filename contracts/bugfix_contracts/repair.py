@@ -403,6 +403,8 @@ class AttemptRecord(BaseModel):
     analysisToolHistory: Optional[AnalysisToolHistory] = None
     cost: Optional[dict[str, Any]] = None
     analysisRef: Optional[AnalysisSnapshotRef] = None
+    stopReason: Optional[str] = None
+    """停止原因（如 ``verification_blocked``）；无则省略，旧产物摘要不变。"""
     analysisDigest: Optional[str] = None
 
     @model_validator(mode="after")

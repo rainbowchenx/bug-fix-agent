@@ -95,3 +95,37 @@ F 批工程验收通过后，使用冻结的 HCT、transport、LED 基线和一�
 - L1/L2 直交目前只影响"要不要发 Agent-2 模型调查"；Agent-3 侧仍是每票都分析。按票调度（跳过不必要的分析会话）属任务 29 剩余部分。
 - `BUGFIX_CODEGRAPH=0` 时仍会创建 `.codegraph/`：三处 `ensure_codegraph` 调用点还没收敛到共享基线（任务 19 前置）。
 - 19（循环消费回执）、16（L1 接执行链）、17（动态补查）未做。
+
+---
+
+## 批次 E 进展（2026-12-08）
+
+### transport 已放出
+
+用户要自行使用，已从冻结基线摘出并放回原分支（`master` → `329437591`，快进 228 个提交、子模块对齐、工作区干净）。
+
+- `frozen_baseline.py` 新增 `release` 动作：写入 `releasedAt` / `releasedHead` / `releasedNote`；
+  `compare()` 跳过已放出的仓，`verify` 明确打印"已放出"。记录保留，重新冻结才能再比基线。
+- 校验口径变为 **2 类业务仓、23 个仓库/子模块**。
+- 活仓体检脚本改名 `evals/run_live_repo_check.py`，仓清单只剩 hct / led。
+
+### 19 · 候选循环内消费验证结果（已完成）
+
+- 回执按工作区指纹归属：只有"命令跑完后工作区没再变"的回执算当前候选，旧候选上的通过/失败只当历史。
+- 分类点前移到**编辑会话之间**：失败/阻断写成反证，在下一次编辑的 `retryFeedback` 里交给模型，不再等循环结束才汇总。
+- 三种情况分开：没有声明检查（不编造失败）、环境阻断（`stopReason=verification_blocked`，不再盲改）、功能失败（沿用最多三次候选循环）。
+- 报告口径不变：会话里跑过的全部命令照旧进 `suggestedVerify.commands`，只有绑定到最终候选摘要的才参与 `verifyStatus`。
+- 新增 `tests/platform/test_repair_receipts.py`（5 例：跨候选归属、无检查不编造、环境阻断、失败→通过绑定第二个摘要）。
+
+### 16 · L1 快速路径（核心完成）
+
+- 新增 `analyst/fast_path.py`：`plan_fast_path()` 只对 L1 裁剪上下文（有效证据 + 引用 + 范围 + 检查），非 L1 返回空计划、行为不变；`escalation_request()` 在 L1 发现共享消费者或跨仓时请求升级。
+- `attempt.py` 接线：L1 票写 `fastPath`（含用量对照）、越界时写 `escalation` 并停止写入（`outcome=other_blocked`，不产生候选）。
+- 契约新增可选 `TicketReport.fastPath` / `escalation`，空即不写，旧产物摘要不变（同步进 `snapshot_digest` 的 `added_optional` 与旧载荷测试的模拟清单）。
+- 新增 `tests/platform/test_fast_path.py`（9 例）。
+
+### 仍未做
+
+- 17 · L2/L3 动态重入（结构化补查请求 + 一次往返）。
+- 09/22/25 之外的 29 剩余项：按票调度、恢复对账、灰度回退。
+- 三处 `ensure_codegraph` 收口（`BUGFIX_CODEGRAPH=0` 仍会创建 `.codegraph/`）。

@@ -69,8 +69,9 @@ def test_snapshot_digest_matches_older_candidate_and_usage_layout():
     ticket["localization"]["candidates"][0].pop("evidenceId")
     for key in ("duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed"):
         ticket["analysisUsage"].pop(key)
-    for key in ("baselineShas", "repairShas", "diagnosticPatch", "deliveryError"):
-        if ticket[key] is None:
+    for key in ("baselineShas", "repairShas", "diagnosticPatch", "deliveryError",
+                "fastPath", "escalation"):
+        if key in ticket and ticket[key] is None:
             ticket.pop(key)
     payload.pop("digest")
     original = sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()

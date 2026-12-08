@@ -198,7 +198,10 @@
      "codeDate": "2026-10-13T14:39:11+08:00"
     }
    ],
-   "worktreeDirty": []
+   "worktreeDirty": [],
+   "releasedAt": "2026-12-08T13:17:24+08:00",
+   "releasedHead": "92ed6fc0cf03035523dc8d6da656b083a60722cb",
+   "releasedNote": "用户要自行使用，停止作为基线仓"
   },
   "led": {
    "name": "led",

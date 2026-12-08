@@ -18,6 +18,9 @@ from bugfix_platform.agents.analyst.commit_message import normalize_commit_messa
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.effective import EffectiveState, build_effective_state
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
+from bugfix_platform.agents.analyst.fast_path import (
+    escalation_request, fast_path_usage, plan_fast_path,
+)
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
 from bugfix_platform.agents.analyst.ledger import TicketLedger, record_route
 from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_ticket, semantic_review
@@ -345,6 +348,26 @@ def _run_matched_ticket(
     route_decision = getattr(match, "routeDecision", None) if match is not None else None
     if route_decision is not None:
         entry["routeDecision"] = route_decision.model_dump()
+    # L1：入口已核实，只带已验证源码与影响范围，不做整仓复查。
+    fast_plan = plan_fast_path(
+        route_level=getattr(route_decision, "level", None),
+        target=ticket.expected or ticket.title,
+        evidence=[ev for ev in packet.get("evidence") or [] if isinstance(ev, Evidence)],
+        references=list(upstream.values()),
+        candidate_paths=[
+            f"{candidate.repoPath}/{candidate.path}" if getattr(candidate, "repoPath", ".") not in ("", ".")
+            else candidate.path
+            for candidate in (getattr(match, "candidates", ()) or ())[:MAX_FAST_CANDIDATES]
+        ],
+    )
+    if fast_plan.enabled:
+        entry["fastPath"] = fast_plan.as_dict()
+        usage_note = fast_path_usage(
+            fast_plan, baseline_evidence=len(list(upstream.values())) + len(fast_plan.evidence_ids),
+        )
+        if usage_note:
+            entry["fastPath"].update({f"usage{k[:1].upper()}{k[1:]}": v for k, v in usage_note.items()})
+
     analyze_session: Optional[str] = None
     usage = None
     limit, limit_source = resolve_ticket_limit(inputs.agent3_max_turns)
@@ -779,11 +802,36 @@ def _run_matched_ticket(
                             f"Repair baseline differs from the analyzed source: {changed.as_posix()}. "
                             f"Analysis applies to {work_dir}; automatic editing in {edit_root} is blocked."
                         )
+            except _FastPathEscalation:
+                pass
             except (OSError, ValueError, RuntimeError) as err:
                 edit_ready = False
                 entry["deliveryError"] = str(err)
                 decision = decision.model_copy(update={"allowed": False, "reason": str(err)})
             else:
+                if fast_plan.enabled:
+                    # 局部路径的授权只是"这一处"：分析中若发现共享消费者或跨仓，
+                    # 先停手并请求升级，不要先改了再解释。
+                    escalation = _fast_path_escalation(
+                        fast_plan, ctx, checkout.batch, edit_root,
+                    )
+                else:
+                    escalation = None
+                if escalation is not None:
+                    entry["escalation"] = escalation
+                    entry["outcome"] = "other_blocked"
+                    entry["blockers"] = {
+                        "kind": "other_blocked",
+                        "detail": "L1 fast path discovered out-of-scope impact; upgrade requested",
+                        "missingInfo": None,
+                        "envNeeds": None,
+                    }
+                    edit_ready = False
+                    decision = decision.model_copy(update={
+                        "allowed": False,
+                        "reason": "fast path escalation: " + ", ".join(escalation["reasons"]),
+                    })
+                    raise _FastPathEscalation()
                 attempt, entry = _run_fix_loop(
                     work_dir=str(edit_root), ticket=ticket, entry=entry,
                     context=ctx.model_copy(update={"generatePatch": True}),
@@ -1153,6 +1201,8 @@ def _run_fix_loop(
     shell_checks: SkillShellChecks | None = None
     last_collected: PatchSet | None = None
     last_edit_has_patch = False
+    consumed_receipts: set[str] = set()
+    pending_feedback: list[str] = []
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
         nonlocal last_collected, last_edit_has_patch, repair_usage, shell_checks
@@ -1177,8 +1227,10 @@ def _run_fix_loop(
                 analysis["verifiedReferences"] = extra
         if previous_attempt:
             analysis["previousAttempt"] = previous_attempt
-        if ctx.hypotheses:
-            analysis["retryFeedback"] = [h.claim for h in ctx.hypotheses]
+        feedback = [h.claim for h in ctx.hypotheses] + pending_feedback
+        if feedback:
+            analysis["retryFeedback"] = feedback
+        pending_feedback.clear()
         if repair_skill and shell_checks is None:
             shell_checks = _skill_checks(
                 wt, out_dir, ticket.defectId, attempt_id,
@@ -1235,6 +1287,16 @@ def _run_fix_loop(
         last_edit_has_patch = bool(collected.patches)
         if last_edit_has_patch:
             last_collected = collected
+        # 本轮会话跑过的检查：只认"跑完之后工作区没再变"的回执，然后在下一次
+        # 编辑之前把失败原因交给模型（而不是等循环结束后才汇总）。
+        pending_feedback.extend(
+            _classify_receipts(
+                shell_checks, consumed_receipts,
+                current=(batch.candidate_digest() if batch is not None
+                         else _check_workspace_digest(wt)),
+                candidate_digest=_patchset_digest(collected),
+            )
+        )
         diffs: list[str] = []
         for item in collected.patches:
             path = Path(item.archivePath)
@@ -1426,6 +1488,63 @@ def _deliver_batch_ticket(
         "resolution": "analysis_only", "patchDelivery": "diagnostic",
         "patchSet": patch.model_copy(update={"delivery": "diagnostic"}),
     }), entry
+
+
+def _classify_receipts(
+    shell_checks: Any, consumed: set[str], *, current: Optional[str], candidate_digest: Optional[str],
+) -> list[str]:
+    """把新到的回执分成"属于当前候选"和"历史"，并把失败写成反证交给下一轮。
+
+    没有声明检查时返回空：没有检查不等于检查失败。
+    """
+    if shell_checks is None:
+        return []
+    feedback: list[str] = []
+    for tool_id, (run, before) in list(shell_checks.receipts.items()):
+        if tool_id in consumed:
+            continue
+        consumed.add(tool_id)
+        if before is not None and current is not None and before != current:
+            continue  # 旧候选上跑的回执：只当历史
+        if run.result not in {"failed", "blocked"}:
+            continue
+        detail = " ".join(str(part) for part in [run.result, *run.command, run.logRef or ""] if part)
+        feedback.append(f"check {detail}"[:240])
+    return feedback
+
+
+class _FastPathEscalation(Exception):
+    """局部路径越界：停止写入，交给 workflow 升级。"""
+
+
+MAX_FAST_CANDIDATES = 4
+
+
+def _fast_path_escalation(
+    plan: Any, ctx: TaskContext, batch: Any, worktree: Path,
+) -> Optional[dict[str, Any]]:
+    """L1 票在写入前确认改动仍只落在一处；越界就请求升级。"""
+    if plan is None or not getattr(plan, "enabled", False):
+        return None
+    changed = list(batch.changes()) if batch is not None else []
+    repos = []
+    if batch is not None:
+        for path, _digest in batch.changes():
+            owner = max(
+                (repo for repo in batch.repos if Path(path).is_relative_to(repo)),
+                key=lambda repo: len(repo.parts), default=None,
+            )
+            repos.append((path, owner.name if owner is not None else ""))
+    shared = [
+        ev.path for ev in ctx.evidence
+        if getattr(ev, "validity", "valid") == "valid" and getattr(ev, "path", "")
+        and getattr(ev, "category", "") in {"code_observation", "reference"}
+        and Path(ev.path).parts and "shell" in Path(ev.path).parts
+    ]
+    return escalation_request(
+        route_level="L1", changed_paths=changed, shared_consumers=shared, repos=repos,
+        evidence=", ".join(shared)[:200] or None,
+    )
 
 
 def _check_workspace_digest(workspace: Path) -> str | None:

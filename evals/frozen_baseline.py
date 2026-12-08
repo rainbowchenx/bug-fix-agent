@@ -319,6 +319,9 @@ def compare(manifest: dict[str, Any], repos_root: Path) -> list[str]:
     problems: list[str] = []
 
     for name, saved in manifest["business"].items():
+        if saved.get("releasedAt"):
+            # 已放回给用户使用的仓：不再冻结、不再校验，但记录保留可追溯。
+            continue
         # 清单记绝对路径；换机器时用 --repos-root 覆盖。
         repo = (repos_root / Path(saved["path"]).relative_to(manifest["reposRoot"])
                 if repos_root and str(repos_root) != manifest["reposRoot"]
@@ -373,22 +376,43 @@ def verify(manifest_path: Path, repos_root: Path | None = None) -> int:
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    units = sum(len(v.get("submodules") or v.get("repos") or []) for v in manifest["business"].values())
-    print(f"冻结基线校验通过：{len(manifest['business'])} 类业务仓、{units} 个仓库/子模块"
+    frozen = {n: v for n, v in manifest["business"].items() if not v.get("releasedAt")}
+    units = sum(len(v.get("submodules") or v.get("repos") or []) for v in frozen.values())
+    print(f"冻结基线校验通过：{len(frozen)} 类业务仓、{units} 个仓库/子模块"
           f"停在冻结值，工作区干净")
+    for name, entry in manifest["business"].items():
+        if entry.get("releasedAt"):
+            print(f"  已放出：{name}（{entry['releasedAt']}；不再冻结，需重新冻结才能再比基线）")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="冻结/校验实验基线")
-    parser.add_argument("action", choices=("record", "verify"))
+    parser.add_argument("action", choices=("record", "verify", "release"))
     parser.add_argument("--repos-root", type=Path, default=DEFAULT_REPOS_ROOT)
     parser.add_argument("--platform", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--out", type=Path,
                         default=Path(__file__).resolve().parents[1]
                         / "docs" / "baseline-runs" / "frozen-baseline.json")
     parser.add_argument("--file", type=Path, default=None)
+    parser.add_argument("--repo", default=None, help="release: 要放出的业务仓名（如 transport）")
+    parser.add_argument("--note", default="", help="release: 放出原因")
     args = parser.parse_args(argv)
+
+    if args.action == "release":
+        if not args.repo:
+            parser.error("release 需要 --repo")
+        manifest = json.loads(args.out.read_text(encoding="utf-8"))
+        entry = manifest["business"].get(args.repo)
+        if entry is None:
+            parser.error(f"清单里没有 {args.repo}；可选：{', '.join(manifest['business'])}")
+        entry["releasedAt"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        entry["releasedHead"] = entry.get("head") or ""
+        if args.note:
+            entry["releasedNote"] = args.note
+        args.out.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(f"已放出 {args.repo}：不再冻结、不再校验（HEAD 记录为 {entry['releasedHead'][:9]}）")
+        return 0
 
     if args.action == "record":
         manifest = record(args.repos_root, args.platform, args.out)

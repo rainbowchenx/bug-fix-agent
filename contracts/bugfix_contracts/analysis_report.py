@@ -178,6 +178,10 @@ class TicketReport(BaseModel):
     decisionLedger: Optional[dict[str, Any]] = None
     """决策账本摘要：按类型耗时、每票首候选与用量来源（明细在 ledger.json）。"""
     verificationCoverage: Optional[dict[str, Any]] = None
+    fastPath: Optional[dict[str, Any]] = None
+    """L1 快速路径的上下文裁剪与用量；非 L1 或未启用时省略。"""
+    escalation: Optional[dict[str, Any]] = None
+    """局部路径发现越界影响时的升级请求；无则省略。"""
     """验证等级（V0~V4）与目标覆盖：等级、证据、缺口、是否可交付/已验收。"""
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
