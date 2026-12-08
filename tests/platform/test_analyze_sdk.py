@@ -870,7 +870,8 @@ def test_analysis_preserves_usable_evidence_after_failed_validation(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path / "art"),
         max_turns=limit, turn_budget=TicketTurnBudget(configured_limit=limit),
     ))
-    assert calls == ([2, 1] if salvage_returns_invalid_fields else [1])
+    # limit=4：主调用预留收尾后最多 1；limit=2：只能发一次短输出。
+    assert calls == ([1, 1] if salvage_returns_invalid_fields else [1])
     assert result.source == "sdk_fallback" and result.payload["outcome"] == "other_blocked"
     assert "state cleared too early" in result.payload["rootCause"]["summary"]
     assert [claim["claimId"] for claim in result.payload["rootCause"]["claims"]] == ["C1"]
@@ -1093,8 +1094,9 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
 
 
 @pytest.mark.parametrize("limit,initial_turns,retry_turns", [
-    (None, 18, 14),
-    (28, 26, 18),
+    # 主调用按 B−3 预留收尾（设计表 / T01）；默认主请求 18 不被放大。
+    (None, 18, 13),
+    (28, 25, 17),
 ])
 def test_analysis_retry_and_salvage_share_the_ticket_budget(
     tmp_path, monkeypatch, limit, initial_turns, retry_turns,
@@ -1117,7 +1119,7 @@ def test_analysis_retry_and_salvage_share_the_ticket_budget(
         call = len(attempts)
         result = ResultMessage(
             subtype="error_max_turns" if call == 2 else "success", duration_ms=1, duration_api_ms=1,
-            is_error=call == 1, num_turns=(8, 10, 2, 6)[call-1], session_id="session",
+            is_error=call == 1, num_turns=(8, 10, 2, 6)[call - 1], session_id="session",
             errors=["session unavailable"] if call == 1 else None,
             structured_output=_sdk_routed() if call == 3 else None,
             result='{"semanticReviewStatus":"passed","semanticReviewExecuted":true}' if call == 4 else None,
@@ -1203,8 +1205,8 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
 
 @pytest.mark.parametrize("limit,apply_fix,offered", [
     (None, False, 18), (None, True, 18),
-    (48, False, 46), (48, True, 46),
-    (6, False, 4), (6, True, 4),
+    (48, False, 45), (48, True, 45),
+    (6, False, 3), (6, True, 3),
 ])
 def test_null_questions_is_a_complete_analysis_not_a_format_failure(tmp_path, monkeypatch, limit, apply_fix, offered):
     """模型把 ``questions`` 留成 null（合规）时不应触发格式补救或判 incomplete。"""

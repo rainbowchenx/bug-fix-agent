@@ -163,3 +163,69 @@ def test_l3_cannot_bypass_the_configured_limit():
     assert budget.used <= 14
     assert len(budget.history) <= 14
     assert budget.describe()["ticketLimit"] == 14
+
+
+def test_t01_explicit_24_main_leaves_room_for_one_closing():
+    """T01：显式 24，主请求按发放+1 扣量后仍可发一次收尾；默认 18 不被放大。"""
+    from bugfix_platform.sdk.turn_budget import BudgetGrant
+
+    budget = TicketTurnBudget(configured_limit=24, source="cli")
+    grant = budget.plan_main(24, reserve_closing=True)
+    assert isinstance(grant, BudgetGrant)
+    assert grant.offered <= 21
+    assert grant.action == "main"
+    offered = budget.offer_grant(grant)
+    budget.charge(offered, offered + 1)  # 主调用按发放加一扣量，末次无 JSON
+    assert budget.remaining >= 2
+    assert budget.can_start
+    closing = budget.plan_closing(2)
+    assert closing.offered >= 1
+    assert closing.can_send
+
+    # 常规主请求 18：不因整票上限 24 被放大。
+    regular = TicketTurnBudget(configured_limit=24, source="default")
+    assert regular.plan_main(18, reserve_closing=True).offered == 18
+
+
+def test_t02_balance_table_and_overrides():
+    """T02：余额 0/1/2/3/4/9、L1 上限、超报、CLI/环境覆盖逐项符合设计表。"""
+    for balance, (action, offered) in (
+        (0, ("none", 0)),
+        (1, ("none", 0)),
+        (2, ("closing_only", 1)),
+        (3, ("closing_only", 2)),
+        (4, ("main", 1)),
+        (9, ("main", 6)),
+    ):
+        budget = TicketTurnBudget(configured_limit=14, source="cli")
+        budget.used = 14 - balance
+        grant = budget.plan_main(24, reserve_closing=True)
+        assert grant.action == action, balance
+        assert grant.offered == offered, balance
+
+    # L1 上限：probe 不超过 PROBE_MAX_TURNS，且受预留约束。
+    probe = TicketTurnBudget(configured_limit=24)
+    assert probe.probe_offer(99) == PROBE_MAX_TURNS
+    probe.used = 20  # remaining 4 → main 最多 1
+    assert probe.probe_offer() == 1
+
+    # 超报截断；CLI / 环境覆盖来源分列。
+    over = TicketTurnBudget(configured_limit=9, source="cli")
+    grant = over.plan_main(9, reserve_closing=True)
+    over.offer_grant(grant)
+    over.charge(grant.offered, 999)
+    assert over.used == grant.offered + 1
+    assert resolve_ticket_limit(None, environ={LIMIT_ENV: "14"})[1] == "env"
+    assert resolve_ticket_limit(20, environ={LIMIT_ENV: "14"}) == (20, "cli")
+
+
+def test_agent2_tiny_group_budget_does_not_promise_two_salvage_turns():
+    """T02 Agent2：极小显式上限不能在主调用后固定再发两轮。"""
+    from bugfix_platform.sdk.cartography import main_call_turns, salvage_turns_for
+
+    assert main_call_turns(2) == 1
+    assert salvage_turns_for(2) == 0
+    assert main_call_turns(3) == 2
+    assert salvage_turns_for(3) == 0
+    assert main_call_turns(24) == 21
+    assert salvage_turns_for(24) == 2

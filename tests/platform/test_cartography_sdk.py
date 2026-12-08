@@ -946,10 +946,11 @@ def test_main_call_reserves_turns_for_output_recovery():
     assert SALVAGE_RESERVE_TURNS == 3
     assert main_call_turns(24) == 21
     assert main_call_turns(13) == 10
-    # 极小预算也要能发出一次调用。
+    # 极小预算也要能发出一次调用，但不能再固定承诺两轮收尾。
     assert main_call_turns(2) == 1
+    assert salvage_turns_for(2) == 0
     assert main_call_turns(None) is None
-    # 兜底额度固定，不受撞顶时 SDK 报的 num_turns 影响。
+    # 常规预算下兜底额度固定，不受撞顶时 SDK 报的 num_turns 影响。
     assert salvage_turns_for(24) == 2
     assert salvage_turns_for(13) == 2
     assert salvage_turns_for(None) == 2

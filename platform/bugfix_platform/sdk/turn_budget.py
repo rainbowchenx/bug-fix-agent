@@ -8,14 +8,27 @@
 * **实际扣量**（``charged``，只认 ``offer`` 说明的溢出，别的一律截断）
 
 局部核查（L1）另有更短的单独上限 ``PROBE_MAX_TURNS``，但仍受整票余额约束。
+
+主调用若需保证一次只输出收尾：预留启动收尾的 2 个单位 + 本次可能多扣的 1 个
+单位。余额 B≥4 时主调用上限取 min(Q, B−3)。见设计 §1.2 与验收 T01/T02。
 """
+
+from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from typing import Literal
 
 MAX_TICKET_TURNS = 24
 PROBE_MAX_TURNS = 6
 LIMIT_ENV = "BUGFIX_AGENT3_MAX_TURNS"
+
+# 收尾至少余 2 才能启动；主调用最坏多扣 1 个终止轮 → 预留 3。
+CLOSING_START_COST = 2
+CLI_OVERCOUNT = 1
+MAIN_RESERVE_FOR_CLOSING = CLOSING_START_COST + CLI_OVERCOUNT
+
+BudgetAction = Literal["none", "closing_only", "main", "closing"]
 
 
 def resolve_ticket_limit(
@@ -34,6 +47,21 @@ def resolve_ticket_limit(
     return None, "default"
 
 
+@dataclass(frozen=True)
+class BudgetGrant:
+    """一次发放：实际可写进 ``max_turns`` 的值，以及策略动作。"""
+
+    offered: int
+    action: BudgetAction
+    requested: int
+    remaining_before: int
+    reserve_closing: bool = False
+
+    @property
+    def can_send(self) -> bool:
+        return self.offered > 0 and self.action != "none"
+
+
 @dataclass
 class TicketTurnBudget:
     configured_limit: int | None = None
@@ -49,17 +77,57 @@ class TicketTurnBudget:
 
     @property
     def can_start(self) -> bool:
-        return self.remaining >= 2
+        return self.remaining >= CLOSING_START_COST
+
+    def plan_main(self, requested: int, *, reserve_closing: bool = True) -> BudgetGrant:
+        """按设计表分配主调用（或余额不足时的单次短输出）。
+
+        * B∈{0,1} → 不发
+        * B∈{2,3} 且要预留收尾 → 只发一次短输出（无第二次机会）
+        * B≥4 且要预留 → min(Q, B−3)
+        * 不预留 → min(Q, B−1)（仅 CLI 终止轮）
+        """
+        balance = self.remaining
+        want = max(0, int(requested))
+        if balance < CLOSING_START_COST or want <= 0:
+            return BudgetGrant(0, "none", want, balance, reserve_closing)
+        if reserve_closing and balance < MAIN_RESERVE_FOR_CLOSING + 1:
+            # 2 或 3：只能安排一次，上限 B−1（最坏扣光）。
+            offered = min(want, balance - CLI_OVERCOUNT)
+            return BudgetGrant(max(0, offered), "closing_only", want, balance, True)
+        if reserve_closing:
+            offered = min(want, max(0, balance - MAIN_RESERVE_FOR_CLOSING))
+            return BudgetGrant(offered, "main", want, balance, True)
+        offered = min(want, max(0, balance - CLI_OVERCOUNT))
+        return BudgetGrant(offered, "main", want, balance, False)
+
+    def plan_closing(self, requested: int = CLOSING_START_COST) -> BudgetGrant:
+        """只输出收尾：上限 min(requested, B−1)，调用前 B≥2。"""
+        balance = self.remaining
+        want = max(0, int(requested))
+        if balance < CLOSING_START_COST or want <= 0:
+            return BudgetGrant(0, "none", want, balance, False)
+        offered = min(want, balance - CLI_OVERCOUNT)
+        return BudgetGrant(max(0, offered), "closing", want, balance, False)
 
     def offer(self, requested: int, *, stage: str = "analysis") -> int:
-        # Claude CLI can count the terminal turn on top of max_turns after a tool call.
-        offered = min(requested, max(0, self.remaining - 1))
+        """低层发放：只预留 CLI 终止轮（B−1）。新路径优先 ``plan_main`` / ``plan_closing``。"""
+        offered = min(int(requested), max(0, self.remaining - CLI_OVERCOUNT))
         self._pending = (int(requested), int(offered), stage)
         return offered
 
+    def offer_grant(self, grant: BudgetGrant, *, stage: str | None = None) -> int:
+        """把 ``plan_*`` 结果登记为待扣量并返回 offered。"""
+        label = stage or (
+            "closing" if grant.action in {"closing", "closing_only"} else "analysis"
+        )
+        self._pending = (int(grant.requested), int(grant.offered), label)
+        return grant.offered
+
     def probe_offer(self, requested: int = PROBE_MAX_TURNS) -> int:
-        """L1 局部核查的短请求：先按 6 轮，再受整票余额与预留约束。"""
-        return self.offer(min(int(requested), PROBE_MAX_TURNS), stage="probe")
+        """L1 局部核查的短请求：先按 6 轮，再受整票余额与收尾预留约束。"""
+        grant = self.plan_main(min(int(requested), PROBE_MAX_TURNS), reserve_closing=True)
+        return self.offer_grant(grant, stage="probe")
 
     def restore(self, used: int) -> None:
         """重启后恢复同一逻辑尝试的余额；只允许恢复一次。"""
@@ -86,10 +154,10 @@ class TicketTurnBudget:
             # —— ``--json-schema`` 的校验重试也算在里面。按 reported 直接扣会把留给
             # salvage 的余额一次打光，补救轮还没发就撞 ``can_start == False``。
             # 只接受 ``offer()`` 已说明的「CLI 多算一个终止轮」这点溢出，其余截断。
-            turns = min(reported, offered + 1)
+            turns = min(reported, offered + CLI_OVERCOUNT)
         else:
             # An interrupted transport may have used any of the turns it was offered.
-            turns = offered + 1
+            turns = offered + CLI_OVERCOUNT
         charged = min(self.remaining, turns)
         self.used += charged
         requested, pending_offered, pending_stage = self._pending or (offered, offered, "analysis")

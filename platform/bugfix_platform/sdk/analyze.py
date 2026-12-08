@@ -296,9 +296,14 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         output_only: bool = False,
     ) -> tuple[Any, str | None, int]:
         requested = turns if turns is not None else max_turns
-        # Leave room for output recovery. Repair runs outside this budget with no turn cap.
-        reserve = 2 if turns is None else 0
-        offered = budget.offer(min(requested, max(1, budget.remaining - reserve)))
+        # 主调用按设计表预留收尾；只输出收尾用 plan_closing。改码在预算外。
+        if output_only:
+            grant = budget.plan_closing(requested)
+            stage = "closing"
+        else:
+            grant = budget.plan_main(requested, reserve_closing=True)
+            stage = "analysis" if grant.action == "main" else "closing"
+        offered = budget.offer_grant(grant, stage=stage)
         shell = req.repair_skill is not None and not req.apply_fix and not output_only
         integrations, extra_tools = skill_options(
             project, req.work_dir, req.repair_skill, shell=shell,
@@ -1017,6 +1022,8 @@ the current text is needed, Read that range directly (offset and limit, up to
 80 lines). Read another range only for a new question.
 Expand only for a specific unresolved blocker. Once evidence supports a conclusion
 or a specific request for missing information, stop searching and return the JSON.
+Before turns run out, emit citations, ruledOut, and openQuestions even if prose is
+incomplete; the platform keeps observed tool evidence and will only ask for true gaps.
 Heuristic paths and unverified claims are leads. Reuse relevant ruledOut findings
 when the source and assumptions still hold. A routing catalog is a navigation aid.
 Read relevant project guidance or a selected spec index when it affects the ticket.

@@ -94,9 +94,14 @@ def cartography_turns_for_tickets(ticket_count: int) -> int:
 
 
 def main_call_turns(max_turns: Optional[int]) -> Optional[int]:
-    """主调用实际用多少 ``--max-turns``：先把兜底输出轮让出来。"""
+    """主调用实际用多少 ``--max-turns``：先把兜底输出轮让出来。
+
+    与 Agent3 ``plan_main`` 同口径：组预算 <4 时不能再假定主调用后还能发两轮收尾。
+    """
     if max_turns is None:
         return None
+    if max_turns < 4:
+        return max(1, max_turns - 1)
     return max(1, max_turns - SALVAGE_RESERVE_TURNS)
 
 
@@ -108,7 +113,17 @@ def salvage_turns_for(max_turns: Optional[int]) -> int:
     与 ``--max-turns`` 不是同一把尺子——实测 ``--max-turns 24`` 的单轮返回
     ``num_turns=30`` 且 ``subtype=success``。早先按两者相减算剩余，撞顶时恒为 0，
     于是最需要兜底的时候一次结构化输出都发不出去，整轮调查作废。
+
+    极小显式上限：主调用让出不足 2 个单位时返回 0，禁止固定再发两轮。
     """
+    if max_turns is None:
+        return SALVAGE_TURNS
+    main = main_call_turns(max_turns) or 0
+    reserved = max(0, int(max_turns) - main)
+    if reserved < 2:
+        return 0
+    if reserved < SALVAGE_RESERVE_TURNS:
+        return min(SALVAGE_TURNS, reserved - 1)
     return SALVAGE_TURNS
 
 
@@ -776,7 +791,7 @@ How to work:
 2) Thicken architecture (entryPoints, route/business modules, runtime shape).
    Prefer CodeGraph explore for module/symbol maps; catalog files next.
    Do not walk the whole repo file-by-file. Do not read trellis/spec bodies.
-3) Investigate EVERY ticket in this bounded matchPoolTickets group. Cap 3 real paths
+3) Investigate EVERY ticket in this bounded matchPoolTickets group.    Cap 3 real paths
    per ticket; 0 is valid — do not pad. Empty is better than a wrong path or
    sibling stubs (mixin.js / isapi.js with no logic).
    CodeGraph MUST be used for ticket localization when ready; set
@@ -792,6 +807,9 @@ How to work:
    fact and how it would narrow the search in openQuestions. A candidate may be empty.
    Route tables, shells, hosts and entryPoints are secondary leads unless source evidence locates the defect in them. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
+   Finish one ticket's short match fields before deep-diving the next. For a long
+   single ticket, emit citations, ruledOut, and nextChecks as soon as the entry or
+   exclusion is confirmed — do not wait for a final all-ticket dump.
 4) Leave a turn to emit JSON. Incomplete is OK; set partial=true.
 
 Return one JSON object (optionally in a ```json fence) with any of:
