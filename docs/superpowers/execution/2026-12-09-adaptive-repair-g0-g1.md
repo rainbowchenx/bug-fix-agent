@@ -122,3 +122,7 @@ _baseline_runs/g1-led-low-budget-20261209-095440/  # led 压低轮次（calls=1�
 
 每个目录内：`g1-record.json`（条件与指标）、`cli.log`、`code-knowledge.json`、
 `analysis-report.json`、`agent2/**/response.json`、`agent2/**/format-repair.json`。
+
+**归档（随仓库，可复核）**：`docs/baseline-runs/20261209-g0-g1-evidence.zip`
+（78 个文件 / 275 KB）——只收条件记录、日志、产物与原始响应/解析候选/格式修复件，
+不含 `transcript.jsonl` 等大件。解压即为上面五个运行目录的同名结构。
