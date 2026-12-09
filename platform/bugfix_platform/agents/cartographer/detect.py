@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Callable, Sequence
 
 from bugfix_contracts.code_knowledge import CartographyProfile, RepoRoot, SpecEntry
 
@@ -44,12 +45,25 @@ def is_git_repo(path: str | Path) -> bool:
     return False
 
 
-def discover_repo_roots(work_dir: str | Path) -> list[RepoRoot]:
-    """只认 git 仓根：``workDir`` 自身，或其**直接子目录**里带 ``.git`` 的项。
+_SHELL_SKIP_DIRS = frozenset({
+    "node_modules", "dist", "build", "coverage", "vendor", "out", "target",
+    ".venv", "venv", "__pycache__",
+})
+
+
+def discover_repo_roots(
+    work_dir: str | Path,
+    *,
+    max_depth: int = 2,
+    explicit_roots: Sequence[str] | None = None,
+) -> list[RepoRoot]:
+    """只认 git 仓根：``workDir`` 自身，或壳目录下授权深度内的 git 仓。
 
     - 命中 ``workDir`` 自身为仓 → 只返回 ``.``（不再把子目录升成根；微前端
       submodule 的 ``.git`` 因此不会炸成几十个 repoRoots）。
     - ``workDir`` 是壳、下面并列多个仓（led）→ 每个子仓一条。
+    - 壳下深层仓（如 ``deep/c``，S8）在 ``max_depth``（默认 2）内一并收录。
+    - ``explicit_roots``：额外声明的相对路径，必须自身是 git 仓。
     - ``package.json`` / ``pyproject.toml`` 不再当仓的代理判据（只服务
       techStack / fingerprint）。
     - 一个 git 都没有 → :class:`NoGitRepoError`，禁止回落 ``['.']``。
@@ -61,38 +75,73 @@ def discover_repo_roots(work_dir: str | Path) -> list[RepoRoot]:
         ]
 
     roots: list[RepoRoot] = []
+    seen: set[str] = set()
+
+    def _add(rel: str, abs_path: Path) -> None:
+        key = rel.strip().strip("/") or "."
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append(
+            RepoRoot(
+                path=key,
+                gitHead=_git_head(abs_path),
+                fingerprint=_fingerprint(abs_path),
+            )
+        )
+
+    depth = max(1, int(max_depth))
     try:
-        entries = list(root.iterdir())
+        _walk_shell_repos(root, root, depth=depth, add=_add)
     except OSError as err:
         raise NoGitRepoError(
             f"cannot read workDir {root}: {err}; point workDir at a git repo "
             "or a parent of git repos"
         ) from err
 
-    for child in entries:
-        if not child.is_dir() or child.name.startswith(".") or child.name in {
-            "node_modules",
-            "dist",
-            ".venv",
-        }:
+    for raw in explicit_roots or ():
+        rel = str(raw).strip().replace("\\", "/").strip("/")
+        if not rel or rel == ".":
             continue
-        if not is_git_repo(child):
-            continue
-        roots.append(
-            RepoRoot(
-                path=child.name,
-                gitHead=_git_head(child),
-                fingerprint=_fingerprint(child),
-            )
-        )
+        abs_path = (root / rel).resolve()
+        try:
+            abs_path.relative_to(root.resolve())
+        except ValueError as err:
+            raise NoGitRepoError(f"explicit repo root escapes workDir: {rel}") from err
+        if is_git_repo(abs_path):
+            _add(rel, abs_path)
 
     if not roots:
         raise NoGitRepoError(
             f"no git repo under workDir {root}: expected {root}/.git or "
-            f"{root}/<child>/.git; point workDir at a git repo or its parent "
-            "(do not use a non-git shell as the only root)"
+            f"{root}/<child>/.git (depth<={depth}); point workDir at a git repo "
+            "or its parent (do not use a non-git shell as the only root)"
         )
     return roots
+
+
+def _walk_shell_repos(
+    root: Path,
+    current: Path,
+    *,
+    depth: int,
+    add: Callable[[str, Path], None],
+) -> None:
+    """在非 git 壳下按深度收集 git 仓；子树已是仓则不再下钻。"""
+    if depth < 1:
+        return
+    try:
+        entries = list(current.iterdir())
+    except OSError:
+        return
+    for child in entries:
+        if not child.is_dir() or child.name.startswith(".") or child.name in _SHELL_SKIP_DIRS:
+            continue
+        if is_git_repo(child):
+            rel = child.relative_to(root).as_posix()
+            add(rel, child)
+            continue
+        _walk_shell_repos(root, child, depth=depth - 1, add=add)
 
 
 _TS_SCAN_SKIP = {"node_modules", "dist", "build", "coverage", "vendor", "out", "target"}

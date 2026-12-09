@@ -1,23 +1,26 @@
 """发现并合并 Agent-2 / Agent-3 可注入的仓特异性 skill。
 
-优先级（同名后者覆盖；提示词里 overlay 永远压过包内置）::
+优先级（同名按来源覆盖；提示词里 overlay 永远压过包内置）::
 
     包内置 → 仓内 ``.claude/skills`` → ``workDir/.bugfix/skills``
-    → ``--skills-dir`` / ``BUGFIX_SKILLS_DIR``
+    → ``BUGFIX_SKILLS_DIR``（环境）→ ``--skills-dir`` / ``extra_dirs``（显式）
+
+显式目录优先于环境目录（S9）。同名按仓隔离。
 
 Profile 过滤（frontmatter 顶层或 ``metadata.profiles``）：
 
-- ``cartography`` → Agent-2
-- ``analyze`` → Agent-3 只读分析
-- ``fix`` → Agent-3 ``--apply-fix`` 改码会话
-- ``bugfix`` → 两边都加载（推荐给线别 overlay）
-- ``.bugfix/skills`` / ``--skills-dir`` 未写 profiles 的，默认两边都加载
+    - ``cartography`` → Agent-2
+    - ``analyze`` → Agent-3 只读分析
+    - ``fix`` → Agent-3 ``--apply-fix`` 改码会话
+    - ``bugfix`` → 两边都加载（推荐给线别 overlay）
+    - ``.bugfix/skills`` / ``--skills-dir`` 未写 profiles 的，默认两边都加载
 
 指导怎么读这个仓、测试/开发习惯、模块别名；不改契约门禁。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -54,8 +57,9 @@ PACKAGE_FIX_SKILLS = (
     "electron-process-boundary",
     "monorepo-workspace",
 )
-_SOURCE_RANK = {"explicit": 0, "bugfix": 1, "claude_dir": 2, "package": 3}
-SkillSource = Literal["package", "claude_dir", "bugfix", "explicit"]
+# 数字越小优先级越高：显式 > 环境 > .bugfix > 仓内 > 包内置。
+_SOURCE_RANK = {"explicit": 0, "env": 1, "bugfix": 2, "claude_dir": 3, "package": 4}
+SkillSource = Literal["package", "claude_dir", "bugfix", "env", "explicit"]
 
 
 @dataclass(frozen=True)
@@ -220,7 +224,18 @@ def discover_injected_skills(
             repo_id=".",
         )
     )
-    for extra in list(extra_dirs or []) + extra_skill_dirs_from_env():
+    # 环境先吸、显式后吸：同名时显式覆盖环境（S9）。
+    for env_dir in extra_skill_dirs_from_env():
+        absorb(
+            _skills_in_dir(
+                Path(env_dir),
+                source="env",
+                match_profiles=match_profiles,
+                allow_unprofiled=True,
+                repo_id=".",
+            )
+        )
+    for extra in list(extra_dirs or []):
         absorb(
             _skills_in_dir(
                 Path(extra),
@@ -480,3 +495,97 @@ def _frontmatter_profiles(fm: str) -> tuple[str, ...]:
             found.append(item.group(2).strip().strip("\"'"))
             i += 1
     return tuple(dict.fromkeys(found))
+
+
+def skill_manifest_entry(skill: InjectedSkill | RepairSkill) -> dict:
+    """可落盘的生效 Skill 摘要（不含正文，避免产物膨胀）。"""
+    if isinstance(skill, RepairSkill):
+        return {
+            "name": skill.name,
+            "source": "repair",
+            "path": str(skill.skill_md) if skill.skill_md else None,
+            "required": True,
+        }
+    return {
+        "name": skill.name,
+        "source": skill.source,
+        "repoId": skill.repoId,
+        "path": str(skill.skill_md),
+        "profiles": list(skill.profiles),
+        "required": skill.source in {"explicit", "env", "bugfix"},
+    }
+
+
+def build_skill_manifest(
+    *,
+    injected: Sequence[InjectedSkill] = (),
+    repair_skill: RepairSkill | None = None,
+    stage: str,
+) -> dict:
+    """首跑/补查/续跑共用的生效清单。"""
+    entries = [skill_manifest_entry(skill) for skill in injected]
+    if repair_skill is not None:
+        entries.insert(0, skill_manifest_entry(repair_skill))
+    return {
+        "stage": stage,
+        "skills": entries,
+        "names": [entry["name"] for entry in entries],
+    }
+
+
+def persist_skill_manifest(artifact_dir: str | Path | None, manifest: dict) -> Path | None:
+    """把生效清单写到产物目录；失败返回 None，不挡主流程。"""
+    if artifact_dir is None:
+        return None
+    path = Path(artifact_dir) / "skill-manifest.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
+def repair_skill_is_loaded(
+    skill: RepairSkill | None,
+    skill_reads: set[str] | Sequence[str] | None,
+    *,
+    body_injected: bool = False,
+) -> bool:
+    """必要修复 Skill 是否已载入：正文已注入、或轨迹里读过该文件/同名 Skill。"""
+    if skill is None:
+        return True
+    if body_injected and skill.skill_md is not None:
+        return True
+    reads = {str(item) for item in (skill_reads or ())}
+    if not reads:
+        return False
+    if skill.skill_md is not None:
+        target = str(skill.skill_md.resolve()) if skill.skill_md.exists() else str(skill.skill_md)
+        for item in reads:
+            if item == target or item.endswith(skill.skill_md.name) or skill.name in item:
+                return True
+        return False
+    return any(skill.name == item or skill.name in item for item in reads)
+
+
+def parse_skill_route_constraints(skills: Sequence[InjectedSkill]) -> dict:
+    """从 overlay Skill 正文抽出可影响分级的短约束（缺省空）。"""
+    force_l2 = False
+    required_checks: list[str] = []
+    for skill in skills:
+        if skill.source == "package":
+            continue
+        text = f"{skill.description}\n{skill.body}"
+        if re.search(r"(?i)(?:force[_-]?l2|require[_-]?investigation|禁止\s*L1|must\s+investigate)", text):
+            force_l2 = True
+        for match in re.finditer(
+            r"(?im)^(?:required_check|check_command|检查命令)\s*[:=]\s*(.+)$", text
+        ):
+            value = match.group(1).strip().strip("`\"'")
+            if value:
+                required_checks.append(value)
+    return {
+        "skill_force_l2": force_l2,
+        "concrete_checks": tuple(dict.fromkeys(required_checks)),
+    }

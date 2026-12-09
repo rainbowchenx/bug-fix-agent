@@ -44,6 +44,7 @@ class _BatchInputs:
     on_decision: Optional[Callable[[SessionDecision], None]]
     agent3_mcp_tools: Sequence[str]
     repair_skill_path: Optional[str | Path]
+    extra_skill_dirs: Sequence[str | Path]
     project_integrations: bool
     analyze_mode: Optional[str]
     agent3_max_turns: int | None
@@ -60,6 +61,7 @@ def resume_defects(
     on_decision: Callable[[SessionDecision], None] | None = None,
     agent3_mcp_tools: Sequence[str] = (),
     repair_skill_path: str | Path | None = None,
+    extra_skill_dirs: Sequence[str | Path] = (),
     project_integrations: bool = False,
     analyze_mode: str | None = None,
     agent3_max_turns: int | None = None,
@@ -79,6 +81,7 @@ def resume_defects(
                 apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
+                extra_skill_dirs=extra_skill_dirs,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
                 agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=True,
@@ -97,6 +100,7 @@ def resume_defect(
     agent3_mcp_tools: Sequence[str] = (),
     feedback_file: Path | None = None,
     repair_skill_path: str | Path | None = None,
+    extra_skill_dirs: Sequence[str | Path] = (),
     project_integrations: bool = False,
     analyze_mode: str | None = None,
     agent3_max_turns: int | None = None,
@@ -113,6 +117,7 @@ def resume_defect(
                 apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
                 repair_skill_path=repair_skill_path,
+                extra_skill_dirs=extra_skill_dirs,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
                 agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=False,
@@ -290,6 +295,7 @@ def _resume_locked(
             already_locked=True,
             agent3_mcp_tools=options.agent3_mcp_tools,
             repair_skill_path=options.repair_skill_path,
+            extra_skill_dirs=options.extra_skill_dirs,
             project_integrations=options.project_integrations,
             analyze_mode=options.analyze_mode,
             agent3_max_turns=options.agent3_max_turns,

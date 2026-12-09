@@ -106,6 +106,8 @@ def enqueue_run(
                 call_kwargs["routing_mode"] = opts.routingMode
             if opts.skillsDirs:
                 call_kwargs["extra_skill_dirs"] = list(opts.skillsDirs)
+            if opts.repairSkillPath:
+                call_kwargs["repair_skill_path"] = opts.repairSkillPath
             if opts.agent3McpTools:
                 call_kwargs["agent3_mcp_tools"] = list(opts.agent3McpTools)
             # 内置 LangGraph runner：渐进落盘 + 阶段流式。

@@ -257,6 +257,7 @@ def run_three_agent_workflow(
             extra_skill_dirs=extra_skill_dirs, ticket_ids=ticket_ids,
             analyze_mode=analyze_mode, agent3_max_turns=agent3_max_turns,
             apply_fix=want_fix, agent2=agent2, agent3=agent3,
+            repair_skill_path=repair_skill_path, agent3_mcp_tools=agent3_mcp_tools,
         )
     return result
 
@@ -277,6 +278,8 @@ def _apply_followup_round(
     apply_fix: bool,
     agent2: Optional[CartographerFn],
     agent3: Optional[AnalystFn],
+    repair_skill_path: Any = None,
+    agent3_mcp_tools: Sequence[str] = (),
 ) -> "ThreeAgentWorkflowResult":
     """按报告里的补查请求再问 Agent-2 一次，然后只重跑受影响的票。"""
     from bugfix_platform.agents.analyst.report_store import (
@@ -308,6 +311,7 @@ def _apply_followup_round(
     analyst = agent3 or run_analyst
     try:
         with store_lock(artifact_dir):
+            # S10：补查重跑必须继承首跑的 Skill / MCP，不能静默丢规则。
             refreshed = analyst(
                 work_dir=work_dir,
                 defect_batch=batch,
@@ -318,6 +322,9 @@ def _apply_followup_round(
                 ticket_ids=list(outcome.requested),
                 apply_fix=apply_fix,
                 already_locked=True,
+                repair_skill_path=repair_skill_path,
+                extra_skill_dirs=extra_skill_dirs,
+                agent3_mcp_tools=agent3_mcp_tools,
             )
             previous = load_or_rebuild_analysis_report(artifact_dir)
             merged = merge_analysis_report(refreshed, previous, keep_previous_metadata=True)

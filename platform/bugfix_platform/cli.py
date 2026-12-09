@@ -39,6 +39,8 @@ def _cmd_resume(
     apply_fix: bool = False,
     execute: bool = False,
     agent3_mcp_tools: list[str] | None = None,
+    repair_skill_path: str | None = None,
+    extra_skill_dirs: list[str] | None = None,
     trace_mode: TraceMode | None = None,
 ) -> int:
     from bugfix_platform.workflow.resume import (
@@ -58,6 +60,8 @@ def _cmd_resume(
                 report = resume_defect(
                     Path(root), defect_ids[0], revision_id, apply_fix=apply_fix, execute=execute,
                     on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                    repair_skill_path=repair_skill_path,
+                    extra_skill_dirs=extra_skill_dirs or (),
                 )
             else:
                 if revision_id is not None:
@@ -66,6 +70,8 @@ def _cmd_resume(
                 report = resume_defects(
                     Path(root), defect_ids, apply_fix=apply_fix, execute=execute,
                     on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                    repair_skill_path=repair_skill_path,
+                    extra_skill_dirs=extra_skill_dirs or (),
                 )
             if display.mode == "detailed" and report is not None:
                 display.write("\n" + render_analysis_markdown(report))
@@ -196,6 +202,21 @@ def main(argv: list[str] | None = None) -> int:
             "--agent3-mcp-tool", action="append", default=[], metavar="MCP_TOOL",
             help="Approve an exact mcp__<server>__<tool> from the business repo for this Agent 3 run (repeatable)",
         )
+        command.add_argument(
+            "--repair-skill",
+            default=None,
+            dest="repair_skill",
+            metavar="PATH_OR_NAME",
+            help="Required user repair Skill (file/dir/native name); inherited by follow-up and resume",
+        )
+    resume_p.add_argument(
+        "--skills-dir",
+        action="append",
+        default=None,
+        dest="skills_dirs",
+        metavar="DIR",
+        help="Extra overlay skill root for resume (repeatable); same as run --skills-dir",
+    )
 
     commit_p = sub.add_parser("commit", help="Commit a staged Agent-3 candidate locally")
     commit_p.add_argument("--root", required=True, help="Artifact / report root")
@@ -245,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
         mcp_kwargs = {"agent3_mcp_tools": args.agent3_mcp_tool} if args.agent3_mcp_tool else {}
         if args.trace_mode is not None:
             mcp_kwargs["trace_mode"] = args.trace_mode
+        if getattr(args, "repair_skill", None):
+            mcp_kwargs["repair_skill_path"] = args.repair_skill
+        if getattr(args, "skills_dirs", None):
+            mcp_kwargs["extra_skill_dirs"] = args.skills_dirs
         return _cmd_resume(
             args.root,
             ids,
@@ -275,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
             routing_mode=getattr(args, "routing_mode", None),
             extra_skill_dirs=args.skills_dirs,
             agent3_mcp_tools=args.agent3_mcp_tool,
+            repair_skill_path=getattr(args, "repair_skill", None),
             artifact_dir=args.out_dir,
             resume_dir=getattr(args, "resume_dir", None),
             ticket_ids=[x for x in (args.ticket_ids or "").split(",") if x] or None,

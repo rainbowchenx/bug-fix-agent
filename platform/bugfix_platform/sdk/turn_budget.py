@@ -69,6 +69,9 @@ class TicketTurnBudget:
     used: int = field(init=False, default=0)
     history: list[dict] = field(default_factory=list)
     resumed: bool = False
+    # 单次主调用请求帽（如 BUGFIX_ANALYZE_MAX_TURNS），与整票 ticketLimit 分列。
+    request_cap: int | None = None
+    request_cap_source: str | None = None
     _pending: tuple[int, int, str] | None = field(init=False, default=None, repr=False)
 
     @property
@@ -137,15 +140,31 @@ class TicketTurnBudget:
         self.resumed = True
 
     def describe(self) -> dict:
-        """产物里记的实际值：上限、来源、已用、剩余、每次调用明细。"""
-        return {
+        """产物里记的实际值：票面上限、实际发放、已用、剩余、每次调用明细。
+
+        ``ticketLimit`` / ``limitSource`` 是整票上限口径（cli/env/default），
+        **不是**某次 SDK 调用的发放量。压低 ``BUGFIX_ANALYZE_MAX_TURNS`` 时看
+        ``requestCap`` 与 ``totalOffered``，别把 ticketLimit 当成实际发放。
+        """
+        total_offered = sum(int(call.get("offered") or 0) for call in self.history)
+        out = {
             "ticketLimit": self.configured_limit or MAX_TICKET_TURNS,
             "limitSource": self.source,
+            "totalOffered": total_offered,
             "used": self.used,
             "remaining": max(0, self.remaining),
             "resumed": self.resumed,
             "calls": list(self.history),
         }
+        if self.request_cap is not None:
+            out["requestCap"] = int(self.request_cap)
+            out["requestCapSource"] = self.request_cap_source or "unknown"
+        return out
+
+    def stamp_request_cap(self, cap: int, *, source: str) -> None:
+        """记录本阶段实际请求帽；不改整票 ``configured_limit``。"""
+        self.request_cap = max(0, int(cap))
+        self.request_cap_source = source
 
     def charge(self, offered: int, reported: object, *, stage: str | None = None) -> None:
         if type(reported) is int and reported >= 0:

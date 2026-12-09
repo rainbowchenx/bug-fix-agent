@@ -17,6 +17,10 @@ class CreateRunOptions(BaseModel):
         default_factory=list,
         description="Agent-2/3 overlay skill roots; overlay outranks package SOP",
     )
+    repairSkillPath: Optional[str] = Field(
+        default=None,
+        description="Required user repair Skill (file/dir/native name)",
+    )
     agent3McpTools: list[str] = Field(
         default_factory=list,
         description="Exact repository MCP tool names approved for this Agent 3 run",
