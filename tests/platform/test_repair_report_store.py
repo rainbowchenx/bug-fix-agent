@@ -39,6 +39,28 @@ def test_save_attempt_roundtrip_and_busy(tmp_path: Path):
     assert "analysis_only" in text
 
 
+def test_render_report_separates_reported_and_charged_with_overrun():
+    text = render_report(
+        {
+            "batchId": "b1",
+            "tickets": [{
+                "defectId": "D1",
+                "resolution": "analysis_only",
+                "sdkTurnBudget": {
+                    "totalOffered": 18,
+                    "totalReported": 31,
+                    "totalCharged": 19,
+                    "used": 19,
+                    "remaining": 5,
+                    "overrun": True,
+                    "overrunTurns": 12,
+                },
+            }],
+        }
+    )
+    assert "sdkTurnBudget: offered=18 reported=31 charged=19 remaining=5 overrun=True overrunTurns=12" in text
+
+
 def test_run_analyst_persists_all_tickets_including_excluded(tmp_path: Path):
     from bugfix_contracts import CodeKnowledge, DefectBatch
     from bugfix_platform.agents.analyst import run_analyst
