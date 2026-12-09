@@ -22,7 +22,9 @@ from bugfix_contracts import BatchTicket
 from bugfix_contracts.code_knowledge import Architecture, DefectCodeMatch
 from bugfix_contracts.routing import RouteDecision
 
-POLICY_VERSION = "adaptive-route/1"
+POLICY_VERSION = "adaptive-route/1.1"
+# 与 cartography 选票阈值对齐：跨票完全相同的候选集不能当唯一落点。
+SHARED_SIGNATURE_MIN_TICKETS = 3
 
 # 已确认的跨界信号：只有这些才算"必须换路径"，仓库数/IPC 名字本身不算。
 CROSS_BOUNDARY_BOUNDARIES = frozenset({"external-node", "ipc-domain"})
@@ -116,6 +118,9 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
     elif data.located:
         reasons.append("multiple_candidates")
         question = "请确认哪个入口/归属仓是本次要修的目标（候选见 evidenceRefs）。"
+    elif data.localization_stop == "shared_signature":
+        reasons.append("shared_candidate_signature")
+        question = "多张缺陷共享同一组候选，当前命中缺少票面区分度；需要补查真实落点。"
     elif data.localization_stop in {"empty", "path_only", "read_budget", "timeout"}:
         reasons.append("entry_unknown")
         question = "哪个页面/入口触发了这个问题？现有源码里没有可核实的入口。"
@@ -397,13 +402,23 @@ def route_from_knowledge(
     candidate_paths: tuple[str, ...] = tuple(
         getattr(hit, "rel", "") for hit in getattr(localization, "candidates", ()) if getattr(hit, "rel", "")
     ) or tuple(
-        f"{c.repoPath}/{c.path}" for c in (getattr(match, "candidates", ()) or ())
+        _match_candidate_rel(c) for c in (getattr(match, "candidates", ()) or ())
+        if _match_candidate_rel(c)
     )
     # 仓身份只认候选自带的 repoPath（物理仓）；没有候选时才退回单仓。
     candidate_repos = tuple(dict.fromkeys(
         str(getattr(c, "repoPath", "") or ".").strip().strip("/") or "."
         for c in (getattr(match, "candidates", ()) or ())
     )) or (".",)
+    located = bool(getattr(localization, "located", False)) if localization is not None else False
+    localization_stop = (
+        getattr(localization, "stop_reason", None) if localization is not None else None
+    )
+    # 跨票同签名候选：降为未定位，避免噪声当唯一落点（可达性诊断 R1）。
+    shared_sigs = _shared_candidate_signatures(getattr(knowledge, "defectCodeMatches", ()) or ())
+    if candidate_paths and _path_signature(candidate_paths) in shared_sigs:
+        located = False
+        localization_stop = "shared_signature"
     shared, cross, protocol = _scope_from_architecture(architecture, candidate_paths)
     # 调用方可显式覆盖；否则用架构推导的共享/跨界信号填上（改动 10）。
     kwargs.setdefault("shared_consumers", shared)
@@ -413,8 +428,8 @@ def route_from_knowledge(
         ticket=ticket,
         match=match,
         architecture=architecture,
-        located=bool(getattr(localization, "located", False)) if localization is not None else False,
-        localization_stop=getattr(localization, "stop_reason", None) if localization is not None else None,
+        located=located,
+        localization_stop=localization_stop,
         candidate_paths=candidate_paths,
         candidate_repos=candidate_repos,
         baseline_fingerprint=getattr(knowledge, "investigationProgress", {})
@@ -424,10 +439,45 @@ def route_from_knowledge(
     ))
 
 
+def _match_candidate_rel(candidate: Any) -> str:
+    path = str(getattr(candidate, "path", "") or "").replace("\\", "/").lstrip("./")
+    repo = str(getattr(candidate, "repoPath", "") or ".").strip().strip("/") or "."
+    if not path:
+        return ""
+    if repo in {"", "."}:
+        return path
+    return f"{repo}/{path}"
+
+
+def _path_signature(paths: Sequence[str]) -> tuple[str, ...]:
+    return tuple(sorted({
+        str(path).replace("\\", "/").lstrip("./") for path in paths if path
+    }))
+
+
+def _shared_candidate_signatures(matches: Sequence[Any]) -> set[tuple[str, ...]]:
+    """被至少 ``SHARED_SIGNATURE_MIN_TICKETS`` 张票共用的候选集指纹（含单候选）。"""
+    counts: dict[tuple[str, ...], int] = {}
+    for match in matches:
+        paths = [
+            _match_candidate_rel(c)
+            for c in (getattr(match, "candidates", None) or ())
+        ]
+        sig = _path_signature(paths)
+        if not sig:
+            continue
+        counts[sig] = counts.get(sig, 0) + 1
+    return {sig for sig, n in counts.items() if n >= SHARED_SIGNATURE_MIN_TICKETS}
+
+
 def _scope_from_architecture(
     architecture: Any, candidate_paths: Sequence[str]
 ) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
-    """从 architecture.modules 推导共享消费者与跨界边界（只认命中候选的模块）。"""
+    """从 architecture.modules 推导共享模块与跨界边界（只认命中候选的模块）。
+
+    ``consumer`` 是归属/路由信息（宿主、preload），**不是**「这段代码被多方复用」。
+    共享只认模块自身 ``shared`` / ``boundary==shared`` / ``role∈{shared_kernel,mixin}``。
+    """
     if architecture is None or not candidate_paths:
         return (), (), False
     shared: list[str] = []
@@ -454,9 +504,6 @@ def _scope_from_architecture(
                 cross.append(str(boundary or role))
             if role in PROTOCOL_CODES or boundary in PROTOCOL_CODES:
                 protocol = True
-            consumer = getattr(module, "consumer", None)
-            if consumer:
-                shared.append(str(consumer))
     return (
         tuple(dict.fromkeys(shared)),
         tuple(dict.fromkeys(cross)),

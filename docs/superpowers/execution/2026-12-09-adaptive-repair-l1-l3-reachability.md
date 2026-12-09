@@ -122,3 +122,16 @@ G2（[执行记录](2026-12-09-adaptive-repair-g2.md)）的结论「L1 未见证
 机理解释：不是分级规则太严，是**喂给规则的两类证据（候选、共享消费者）被两个实现缺陷污染**。
 G2 的人工复核（9 票最小范围都落在单一进程边界内）依然成立；受影响的只是"候选数量/共享标记"
 这两个字段的可信度。
+
+## 8. 修复回执（R2 → R1）
+
+| 项 | 落点 | 行为 |
+|---|---|---|
+| R2 | `adaptive_route._scope_from_architecture` | 不再把模块 `consumer` 塞进 `shared`；共享只认 `shared` / `boundary==shared` / `role∈{shared_kernel,mixin}` |
+| R1 入口 | `localize._rank_business_first` | 有业务强证据时，`entryPoints` / `entry+content` 不占 `max_candidates`，改入 `alternatives` |
+| R1 同签名 | `route_from_knowledge` | ≥`SHARED_SIGNATURE_MIN_TICKETS` 张票同候选集 → `located=False`、`shared_candidate_signature` |
+| 策略版本 | `POLICY_VERSION` | `adaptive-route/1` → `adaptive-route/1.1` |
+
+回归：`tests/platform/test_l1_evidence_quality.py` + 既有 adaptive/localize/batch3 路由用例。
+
+**仍未放行**：不得据此固定「跳过调查」或开放 L3 多仓联合；需用真仓 +（可选）`l1_reachability.py` 重测后再论 G2 签收。L3 仍待真跨仓票。
