@@ -67,10 +67,10 @@
 
 ### 不能签收的部分（阻塞"固定路由 / 跳过调查"）
 
-- **L1 与 L3 在真仓一次都没被见证**。L1 没触发是因为每票都有 2～3 个候选（不满足"单一
-  归属 + 具体检查"）；L3 没触发是因为确实没有票跨进程边界。因此
-  "L1 直交零模型调用"与"L3 多仓联合调查"目前只有单测与构造票证据，**不足以固定
-  分级规则或开放跳过调查**。
+- **L1 与 L3 在真仓一次都没被有效见证**。L1 没触发是因为每票都有 2～3 个候选（不满足"单一
+  归属 + 具体检查"）；L3 历史上确有过真仓标签，但无真执行、且 3 张经复核**全部是假阳性**
+  （见 §9）。因此"L1 直交零模型调用"与"L3 多仓联合调查"目前只有单测与构造票证据，
+  **不足以固定分级规则或开放跳过调查**。
 - 若要真验 L1/L3，需要另取票：真正单文件单入口且带可执行检查的票（L1），以及
   真跨 main/preload/renderer 或宿主↔子仓的票（L3）。这两类在现有冻结样本里没有。
 
@@ -159,3 +159,50 @@ manifest: 注入 23 | 仓内 16 | 正文注入 0 | 按需 16
 
 **验收**：`test_charge_records_five_different_measures`、`test_budget_describe_marks_reported_overrun`；
 同票 `offered=18 reported=31` → `totalCharged=19`、`overrunTurns=12`。
+
+## 9. L1 / L3 历史证据追溯（2026-12-09 补）
+
+### 9.1 L1：只有两张「假 L1」，已被改动 10 堵住
+
+| 出处 | 票 | 实况 |
+|---|---|---|
+| `_baseline_runs/three-repo-adaptive/transport`（12-08，heuristic） | BGCM2026103010967、BGCM2026103011603 | 判 L1（`entry_verified`/`single_owner`/`no_shared_consumer`/`low_cost_check_available`），但 Agent-2 自身 `investigationStatus=failed`、产物候选为空，最终 **outcome=unlocalized、analysisUsage=null（零模型）、无 `fastPath` 记录** —— 典型「危险误入 L1 且零产出」 |
+| `_baseline_runs/mixed-l1-hct`、`mixed-l1-sched`（12-08） | `BGCM-SYNTH-L1-001` | **合成票**，不是真仓票 |
+
+改动 10 之后，**所有真仓运行（含 G2 的 15 次真实 SDK + CodeGraph）的 `reasonCodes` 里再没出现过**
+`entry_verified` / `single_owner` / `low_cost_check_available`（只有 `multiple_candidates` /
+`shared_consumers_unknown_scope` / `needs_agent2_followup` / `entry_unknown`）。结论：**L1 目前
+在真仓不可达**，不是「没样本」，是三个必要条件从未同时成立。
+
+### 9.2 L3：真仓有过 3 张标签，经复核是假阳性
+
+`_baseline_runs/live-adaptive/led` 等（12-08，heuristic，**cartographyProfile 误填 `device_web`**）
+判出 3 张 L3（`cross_repo_evidence`）：BGCM2026051102234 / BGCM2026051305582 /
+BGCM2026051400655。三张票的候选**完全相同**：
+
+```
+calibration-subsystem/src/controllers/LED/index.ts
+calibration-subsystem/src/service/LED.ts
+calibrationtool/web/src/views/boxManagement/scripts/recordData.ts
+```
+
+且 `status=search_draft`、`needsAgent2=None`、`followupRequest=false`、**`analysisUsage=null`（零模型）**
+—— 从未真正执行过跨仓调查。
+
+复核（2026-12-09，真实 SDK + CodeGraph，`electron_node`，两票各 319s / 499s）：
+
+| 票 | 分级 | 目标文件 | 判定 |
+|---|---|---|---|
+| BGCM2026051102234 | L2 | `calibrationtool/web/src/i18n/zh_CN/projectDetail.json` | 单仓文案，L2 正确 |
+| BGCM2026051305582 | L2 | `web/src/views/config/CameraAdjust.vue` + `PicturePreview.vue` + `electron/electron/controller/projectDetail/index.ts` + `common/type.ts` | 全部 `calibrationtool`；日志 0 次提到 `calibration-subsystem`；L2 正确 |
+| BGCM2026051400655 | L2 | `web/src/views/config/EnvironmentPrep.vue` + `electron/controller/camera/index.ts` + `service/calibration/index.ts` + `controller/polling/cameraPolling.ts` | 全部 `calibrationtool`（USB 未连接提示与 `ResponseUtil.error` 把 HTTP 状态写死 400）；L2 正确 |
+
+并且旧候选本身就是噪声：`calibration-subsystem/src/controllers/LED/index.ts` 是 **LED 屏列表**
+接口（`getScreenList`），`grep -c -iE "camera|定位|标定|覆盖"` 结果为 **0**，与相机标定无关。
+
+三票日志中出现 `calibration-subsystem` 的次数：0 / 0（前两票复核），说明 Agent-3 自己也没把
+它当相关仓。
+
+**结论：改动 10 让 led 的 L3 从 3 降到 0 不是漏判，而是去掉了 3 张同源假阳性。** 真跨仓证据
+（`cross_repo_evidence`）要求「候选分布在**不同仓**且都站得住」，而不是关键词命中另一个仓的
+同名概念。
