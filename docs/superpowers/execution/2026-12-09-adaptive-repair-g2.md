@@ -106,3 +106,39 @@ git -C E:/working_code_webfront/bug-fix-demo-project/transport worktree add --de
     E:/working_code_webfront/bug-fix-demo-project/_g2-device-web 92ed6fc0c
 git -C .../_g2-device-web submodule update --init --recursive
 ```
+
+## 7. P0 修复回执（2026-12-09，提交见 `fix(skills)`）
+
+**问题**：仓内 `.claude/skills` 走 `allow_unprofiled=False`，而仓内 skill 的 frontmatter 只写
+name/description/version/author（没有 `profiles`）→ 18 个业务 skill 全被过滤，manifest 只列 7 个
+包内置 skill，日志无提示。
+
+**修法**（`platform/bugfix_platform/sdk/skill_inject.py`）：
+
+| 项 | 行为 |
+|---|---|
+| 默认策略 `BUGFIX_REPO_SKILLS=auto` | 未写 profiles 的仓内 skill **每个 stage 都可用**，但**正文按需载入**（prompt 只给名称/描述/路径 + 明确要求相关时 `Read`）；写了 profiles 且命中的照旧注正文 |
+| `=strict` | 回到旧行为（未写 profiles 不注入），**但仍记账** |
+| `=off` | 完全不发现仓内 skill（「有/无业务 Skill」对照实验的干净开关），**仍记账** |
+| 记账 | `SkippedSkill(name/path/reason)` → manifest `skipped`（空即不写）+ 产物 `skillDiscovery` 逐条原因 + stderr `[skills] <stage>: injected=… (repo_body=… repo_on_demand=…) skipped=…` |
+| 跳过原因 | `profile_mismatch` / `strict_unprofiled` / `repo_skills_disabled` / `unreadable`（原来「SKILL.md 不是普通文件」会悄悄 `continue`，现在也记账） |
+| 正文预算 | 未写 profiles 的仓内 skill 一律 `bodyInjected=False`；`BUGFIX_SKILL_ALLOWLIST` 选中 = 明确要求注正文 |
+| 分级 | `parse_skill_route_constraints` 读的是文件（不是 prompt），按需载入**不丢** `required_check` / `force_l2` 约束 |
+
+**真仓验证（零成本 heuristic，独立 worktree `_p0-verify`@`92ed6fc0c`，用完已删）**：
+
+```
+[skills] cartography: injected=20 (repo_body=0 repo_on_demand=16) skipped=0
+[skills] analyze:     injected=23 (repo_body=0 repo_on_demand=16) skipped=0
+manifest: 注入 23 | 仓内 16 | 正文注入 0 | 按需 16
+产物 skillDiscovery: 23 行，全部 selected，原因 "body on demand (Read SKILL.md when it applies)"
+```
+
+对比修复前：同一仓 18 个仓内 skill **一个都不可见**，manifest 只有 7 个包内置。
+
+**回归**：`tests/platform/test_repo_skill_visibility.py`（17 条，先写失败样例再实现）；
+全量 **1203 passed / 4 skipped（4 分 26 秒）**。
+
+**已知取舍**：仓内业务 skill 现在也参与 `parse_skill_route_constraints`——正文里出现
+`must investigate` / `禁止 L1` 之类措辞会让该仓所有票强制 L2。方向是保守的（宁可多调查），
+且 `routeDecision.reasonCodes` 里能看到 `skill_requires_investigation`，不是暗箱。

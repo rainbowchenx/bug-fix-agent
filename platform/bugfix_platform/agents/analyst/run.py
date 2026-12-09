@@ -19,8 +19,9 @@ from bugfix_platform.sdk.project_mcp import load_project_mcp
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.skill_inject import (
     build_skill_manifest,
-    discover_analyze_skills,
+    discover_analyze_skills_report,
     discover_fix_skills,
+    format_skill_report,
     load_repair_skill,
     persist_skill_manifest,
 )
@@ -102,17 +103,21 @@ def run_analyst(
     if repair_skill is not None and (mode != "sdk" or (analyze_fn is None and not has_credentials())):
         raise ValueError("repair_skill requires Agent3 SDK mode and model credentials")
     match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
-    injected = discover_analyze_skills(
+    discovery = discover_analyze_skills_report(
         work_dir,
         repo_roots=code_knowledge.repoRoots,
         extra_dirs=extra_skill_dirs,
     )
+    injected = list(discovery.injected)
+    # 仓内业务 skill 不得静默缺失：跳过的每一项都带原因，写进 manifest + stderr。
+    print(format_skill_report(discovery, stage="analyze"), file=sys.stderr)
     bound_skills = list(dict.fromkeys(s.name for s in injected))[:40]
     persist_skill_manifest(
         artifact_dir,
         build_skill_manifest(
             injected=injected,
             repair_skill=repair_skill,
+            skipped=discovery.skipped,
             stage="analyze",
         ),
     )

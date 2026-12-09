@@ -371,7 +371,7 @@ bugfix-platform commit --root <产物目录> --defect-id <票号>
 
 命令核对报告与最新逐票快照、候选补丁摘要及 Git 暂存内容，使用该轮的提交信息创建本地 Git 提交并返回 `commitSha`。提交目标须是快照记录的 Git 仓库根目录。缺少补丁摘要或模型提交信息的旧候选须重新生成。
 
-配置参见 `.env.example`：模型窗口/模态均是声明，不自动当已验证能力；Agent2 默认每组8票，支持整批新组数/时间预算及可选完成组缓存（缓存目录放在业务工作区外）。业务技能可通过显式目录或 `BUGFIX_SKILL_ALLOWLIST` 选择。真实模型 smoke 与业务效果须另行实测。
+配置参见 `.env.example`：模型窗口/模态均是声明，不自动当已验证能力；Agent2 默认每组8票，支持整批新组数/时间预算及可选完成组缓存（缓存目录放在业务工作区外）。业务技能可通过显式目录或 `BUGFIX_SKILL_ALLOWLIST` 选择；仓内 `.claude/skills` 未写 `profiles` 的业务 skill 默认全 stage 可用（正文按需载入），`BUGFIX_REPO_SKILLS=strict|off` 可改回严格/关闭，跳过项一律记账。真实模型 smoke 与业务效果须另行实测。
 
 ## License
 

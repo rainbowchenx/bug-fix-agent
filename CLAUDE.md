@@ -17,7 +17,8 @@ validate_batch → Agent-2 → validate → Agent-3 → validate
 - Agent-1 不在 LangGraph 内；入口是 `bugfix-agent` CLI（`prepare-batch` / `apply-review` / `preflight` / `xlsx-to-raw` / `self-check`），`agent1/skills/defect-batch-prepare/` 只提供操作文档（无脚本）
 - 编排：LangGraph Python 只跑 Agent-2→3（`platform/bugfix_platform/workflow/graph.py`）；CLI 是 `bugfix-platform`
 - 跨段只传落盘 JSON + Pydantic 校验；Agent-1 与平台禁止互相 import
-- Agent-2/3 可注入仓特异性 overlay skill（`.claude/skills`、`workDir/.bugfix/skills`、`--skills-dir` / `BUGFIX_SKILLS_DIR`）；overlay 压过包内置 SOP。发现逻辑：`platform/bugfix_platform/sdk/skill_inject.py`。写法见 `docs/prompts/agent2/`
+- Agent-2/3 可注入仓特异性 overlay skill（`.claude/skills`、`workDir/.bugfix/skills`、`--skills-dir` / `BUGFIX_SKILLS_DIR`）；overlay 压过包内置 SOP。发现逻辑：`platform/bugfix_platform/sdk/skill_inject.py`。写法见 `docs/prompts/agent2/`。
+- 仓内 `.claude/skills` 未写 `profiles` 的业务 skill **默认每个 stage 都可用**（正文按需 Read，不塞进 prompt）；`BUGFIX_REPO_SKILLS=strict|off` 可改回严格/关闭。被跳过的仓内 skill 一律记账（manifest `skipped` + 产物 `skillDiscovery` + stderr `[skills]` 行），**不许静默缺失**（G2 P0）。
 - Agent-2 cartography / Agent-3 analyze 默认可走 Claude Agent SDK（只读）。Agent-3 匹配池票全程 analyze（`needs_info` 除外）；无 key 的 SDK 路径记 `other_blocked`，不装启发式分析。`--apply-fix` 默认关
 - 旧 TypeScript 簇级 BugFix / npm LangGraph 路径已退役
 

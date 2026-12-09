@@ -14,7 +14,7 @@ profiles: bugfix
 - 某仓根 `.claude/skills/acme-player-layout/SKILL.md`
 - `--skills-dir` 指向的目录下 `acme-player-layout/SKILL.md`
 
-`profiles: bugfix` 表示 Agent-2 和 Agent-3 都加载（最高优先级 overlay）。只要给一边：`cartography` 或 `analyze`。放在 `.bugfix/skills` / `--skills-dir` 且不写 profiles 时，默认两边都加载。仓内 `.claude/skills` 必须写 profiles。
+`profiles: bugfix` 表示 Agent-2 和 Agent-3 都加载（最高优先级 overlay）。只要给一边：`cartography` 或 `analyze`。放在 `.bugfix/skills` / `--skills-dir` 且不写 profiles 时，默认两边都加载（正文直接注入）。仓内 `.claude/skills` 不写 profiles 也可以：两边都**可用**，但正文**按需载入**——prompt 只给名称/描述/路径，模型判断相关时自己 `Read` 该 `SKILL.md`（避免把整仓 skill 正文塞进 prompt）；写了 profiles 且命中的照旧注正文。`BUGFIX_REPO_SKILLS=strict` 可恢复“不写 profiles 就不注入”的旧行为，`=off` 整个关掉仓内 skill。
 
 ## 怎么读这个仓
 

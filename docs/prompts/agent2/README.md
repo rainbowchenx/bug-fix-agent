@@ -43,8 +43,11 @@ SOP 以 `platform/skills/code-cartography/SKILL.md` 为准；本页说明「怎�
 | `cartography` | 仅 Agent-2 |
 | `analyze` | 仅 Agent-3 只读分析 |
 | `fix` | 仅 Agent-3 `--apply-fix` 改码会话 |
-| `.bugfix/skills` / `--skills-dir` 且未写 profiles | 两边都加载 |
-| `defect-batch` 等其它值 | 不进 2/3 |
+| `.bugfix/skills` / `--skills-dir` 且未写 profiles | 两边都加载（正文注入） |
+| 仓内 `.claude/skills` 且未写 profiles | 两边都**可用**，正文**按需载入**（prompt 只给名称/描述/路径，模型判断相关时自己 Read） |
+| `defect-batch` 等其它值 | 不进 2/3（记入 `skillDiscovery` / manifest `skipped`，原因 `profile_mismatch`） |
+
+仓内 `.claude/skills` 的策略由 `BUGFIX_REPO_SKILLS` 控制：`auto`（默认，上面这套）/ `strict`（未写 profiles 的不注入，回到旧行为）/ `off`（完全不发现仓内 skill，做「有/无业务 Skill」对照用）。**任何模式下被跳过的仓内 skill 都必须记账**，不许静默缺失（见 `docs/superpowers/execution/2026-12-09-adaptive-repair-g2.md` 的 P0）。
 
 同名覆盖之后，**overlay 在 system prompt 里永远高于包内置 SOP**。
 

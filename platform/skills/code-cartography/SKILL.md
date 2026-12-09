@@ -94,7 +94,7 @@ Users may overlay **repo-specific** skills (read order, test vs src layout, modu
 3. `workDir/.bugfix/skills`
 4. `--skills-dir` / `options.skillsDirs` / `BUGFIX_SKILLS_DIR`
 
-Load if frontmatter `profiles` contains `cartography` (this agent), `analyze` (Agent-3), or `bugfix` (both). Unlabelled skills under `.bugfix/skills` or `--skills-dir` also load for both. Overlay skills **guide** matching bias and directory habits; they do **not** change schema gates, match-pool, or the 3-candidate cap.
+Load if frontmatter `profiles` contains `cartography` (this agent), `analyze` (Agent-3), or `bugfix` (both). Unlabelled skills under `.bugfix/skills` or `--skills-dir` also load for both (body inlined). Unlabelled repo skills under `.claude/skills` are **available to every stage with body on demand** (name/description/path only; Read the SKILL.md when it applies) — never silently dropped; `BUGFIX_REPO_SKILLS=strict|off` changes that and still records why. Overlay skills **guide** matching bias and directory habits; they do **not** change schema gates, match-pool, or the 3-candidate cap.
 
 Template: `docs/prompts/agent2/example-injected-skill.md`.
 

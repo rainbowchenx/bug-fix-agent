@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -56,7 +57,11 @@ from bugfix_platform.agents.cartographer.match import (
     ticket_variant,
 )
 from bugfix_platform.sdk.codegraph import CodeGraphStatus, ensure_codegraph
-from bugfix_platform.sdk.skill_inject import InjectedSkill, discover_cartography_skills
+from bugfix_platform.sdk.skill_inject import (
+    InjectedSkill,
+    discover_cartography_skills_report,
+    format_skill_report,
+)
 from bugfix_platform.workspace_fingerprint import workspace_digest
 
 
@@ -163,7 +168,10 @@ def build_shared_baseline(
     _mark("conventions", started)
 
     started = time.monotonic()
-    injected = discover_cartography_skills(work_dir, repo_roots, extra_skill_dirs)
+    discovery = discover_cartography_skills_report(work_dir, repo_roots, extra_skill_dirs)
+    injected = list(discovery.injected)
+    # 仓内业务 skill 不得静默缺失：跳过的每一项都带原因（详见产物 skillDiscovery）。
+    print(format_skill_report(discovery, stage="cartography"), file=sys.stderr)
     bound_skills, atlas_entries = bind_injected_skills(work_dir, conventions, injected)
     _mark("skills", started)
 

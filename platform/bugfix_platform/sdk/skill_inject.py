@@ -15,6 +15,18 @@ Profile 过滤（frontmatter 顶层或 ``metadata.profiles``）：
     - ``bugfix`` → 两边都加载（推荐给线别 overlay）
     - ``.bugfix/skills`` / ``--skills-dir`` 未写 profiles 的，默认两边都加载
 
+仓内 ``.claude/skills``（``BUGFIX_REPO_SKILLS``）：
+
+    - ``auto``（默认）—— 未写 profiles 的仓内 skill 视为**业务 skill，每个 stage 都可用**，
+      但**正文按需载入**（prompt 只给名称/描述/路径，让模型自己 Read），避免把整仓 skill
+      正文塞进 prompt。写了 profiles 且命中的照旧注正文。
+    - ``strict`` —— 回到旧行为：未写 profiles 的仓内 skill 不注入。
+    - ``off`` —— 完全不发现仓内 skill（做「有/无业务 Skill」对照实验用）。
+
+无论哪种模式，**被跳过的仓内 skill 一律记账**（``SkippedSkill`` + manifest ``skipped``
++ 产物 ``skillDiscovery`` + stderr 一行）——G2 真仓核查抓到过「18 个业务 skill 被静默
+过滤、manifest 只列 7 个包内置」的事故。
+
 指导怎么读这个仓、测试/开发习惯、模块别名；不改契约门禁。
 """
 
@@ -60,11 +72,39 @@ PACKAGE_FIX_SKILLS = (
 # 数字越小优先级越高：显式 > 环境 > .bugfix > 仓内 > 包内置。
 _SOURCE_RANK = {"explicit": 0, "env": 1, "bugfix": 2, "claude_dir": 3, "package": 4}
 SkillSource = Literal["package", "claude_dir", "bugfix", "env", "explicit"]
+# 仓内 .claude/skills 的发现策略（G2 P0：默认不能让业务 skill 静默消失）。
+REPO_SKILL_MODES = ("auto", "strict", "off")
+REPO_SKILL_ENV = "BUGFIX_REPO_SKILLS"
+SKILL_ALLOWLIST_ENV = "BUGFIX_SKILL_ALLOWLIST"
+SKIP_PROFILE_MISMATCH = "profile_mismatch"
+SKIP_STRICT_UNPROFILED = "strict_unprofiled"
+SKIP_REPO_DISABLED = "repo_skills_disabled"
+SKIP_UNREADABLE = "unreadable"
+
+
+def repo_skill_mode_from_env(environ: Optional[dict] = None) -> str:
+    """仓内 skill 策略：``auto``（默认）/ ``strict`` / ``off``；非法值回落 ``auto``。"""
+    source = os.environ if environ is None else environ
+    raw = (source.get(REPO_SKILL_ENV) or "auto").strip().lower()
+    return raw if raw in REPO_SKILL_MODES else "auto"
+
+
+def _allowlisted_names() -> set[str]:
+    return {
+        x.strip()
+        for x in (os.environ.get(SKILL_ALLOWLIST_ENV) or "").split(",")
+        if x.strip()
+    }
 
 
 @dataclass(frozen=True)
 class InjectedSkill:
-    """一份已解析的注入 skill。"""
+    """一份已解析的注入 skill。
+
+    ``bodyInjected``：正文是否直接进 system prompt。为 ``False`` 时 prompt 只给
+    名称/描述/路径，模型判断相关后自己 ``Read``——用于未声明 profiles 的仓内业务
+    skill（体积大、与 stage 无关，但绝不能因为没写 profiles 就消失）。
+    """
 
     name: str
     skill_md: Path
@@ -73,6 +113,33 @@ class InjectedSkill:
     body: str
     profiles: tuple[str, ...]
     repoId: str = "."
+    bodyInjected: bool = True
+
+
+@dataclass(frozen=True)
+class SkippedSkill:
+    """一份被发现但未注入的 skill——必须带原因，不许静默消失。"""
+
+    name: str
+    skill_md: Path
+    source: SkillSource
+    repoId: str
+    reason: str
+    profiles: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SkillDiscovery:
+    """一次发现的完整账：注入的 + 跳过的（带原因）。"""
+
+    injected: tuple[InjectedSkill, ...]
+    skipped: tuple[SkippedSkill, ...] = ()
+
+    def __iter__(self):
+        return iter(self.injected)
+
+    def __len__(self) -> int:
+        return len(self.injected)
 
 
 def extra_skill_dirs_from_env() -> list[Path]:
@@ -89,7 +156,23 @@ def discover_cartography_skills(
     extra_dirs: Sequence[str | Path] | None = None,
 ) -> list[InjectedSkill]:
     """发现 Agent-2 cartography skill（overlay 在前）。"""
-    return discover_injected_skills(
+    return list(
+        discover_injected_skills_report(
+            work_dir,
+            repo_roots=repo_roots,
+            extra_dirs=extra_dirs,
+            profile=CARTOGRAPHY_PROFILE,
+        ).injected
+    )
+
+
+def discover_cartography_skills_report(
+    work_dir: str | Path,
+    repo_roots: Sequence[RepoRoot] | None = None,
+    extra_dirs: Sequence[str | Path] | None = None,
+) -> SkillDiscovery:
+    """同 :func:`discover_cartography_skills`，但连跳过项一起返回。"""
+    return discover_injected_skills_report(
         work_dir,
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
@@ -103,7 +186,23 @@ def discover_analyze_skills(
     extra_dirs: Sequence[str | Path] | None = None,
 ) -> list[InjectedSkill]:
     """发现 Agent-3 analyze skill（overlay 在前）。"""
-    return discover_injected_skills(
+    return list(
+        discover_injected_skills_report(
+            work_dir,
+            repo_roots=repo_roots,
+            extra_dirs=extra_dirs,
+            profile=ANALYZE_PROFILE,
+        ).injected
+    )
+
+
+def discover_analyze_skills_report(
+    work_dir: str | Path,
+    repo_roots: Sequence[RepoRoot] | None = None,
+    extra_dirs: Sequence[str | Path] | None = None,
+) -> SkillDiscovery:
+    """同 :func:`discover_analyze_skills`，但连跳过项一起返回。"""
+    return discover_injected_skills_report(
         work_dir,
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
@@ -117,11 +216,13 @@ def discover_fix_skills(
     extra_dirs: Sequence[str | Path] | None = None,
 ) -> list[InjectedSkill]:
     """发现 Agent-3 ``--apply-fix`` 改码 skill（overlay 在前）。"""
-    return discover_injected_skills(
-        work_dir,
-        repo_roots=repo_roots,
-        extra_dirs=extra_dirs,
-        profile=FIX_PROFILE,
+    return list(
+        discover_injected_skills_report(
+            work_dir,
+            repo_roots=repo_roots,
+            extra_dirs=extra_dirs,
+            profile=FIX_PROFILE,
+        ).injected
     )
 
 
@@ -180,7 +281,25 @@ def discover_injected_skills(
     *,
     profile: str,
 ) -> list[InjectedSkill]:
-    """按 merge 顺序发现指定 profile 的 skill。
+    """按 merge 顺序发现指定 profile 的 skill（只看注入项）。"""
+    return list(
+        discover_injected_skills_report(
+            work_dir,
+            repo_roots=repo_roots,
+            extra_dirs=extra_dirs,
+            profile=profile,
+        ).injected
+    )
+
+
+def discover_injected_skills_report(
+    work_dir: str | Path,
+    repo_roots: Sequence[RepoRoot] | None = None,
+    extra_dirs: Sequence[str | Path] | None = None,
+    *,
+    profile: str,
+) -> SkillDiscovery:
+    """按 merge 顺序发现指定 profile 的 skill，并带回**跳过的账**。
 
     Args:
         work_dir: 目标代码根。
@@ -189,68 +308,115 @@ def discover_injected_skills(
         profile: ``cartography`` / ``analyze`` / ``fix``。
 
     Returns:
-        overlay（显式 / ``.bugfix`` / 仓内）在前、包内置在后；同名已按来源覆盖。
+        :class:`SkillDiscovery`——``injected`` 为 overlay（显式 / 环境 / ``.bugfix`` /
+        仓内）在前、包内置在后；``skipped`` 为每个被跳过项 + 原因。
     """
     root = Path(work_dir)
     match_profiles = frozenset({profile, BUGFIX_PROFILE})
     by_key: dict[tuple[str, str], InjectedSkill] = {}
+    skipped: list[SkippedSkill] = []
 
     def absorb(skills: Iterable[InjectedSkill]) -> None:
         for skill in skills:
             by_key[(skill.repoId, skill.name)] = skill
 
     absorb(_package_skills(match_profiles))
+    mode = repo_skill_mode_from_env()
     roots = list(repo_roots) if repo_roots else []
     if not roots:
         roots = [RepoRoot(path=".")]
     for rr in roots:
         abs_path = root if rr.path in (".", "") else root / rr.path
         repo_id = "." if rr.path in (".", "") else rr.path
-        absorb(
-            _skills_in_dir(
-                abs_path / ".claude" / "skills",
-                source="claude_dir",
-                match_profiles=match_profiles,
-                allow_unprofiled=False,
-                repo_id=repo_id,
-            )
-        )
-    absorb(
-        _skills_in_dir(
-            root / ".bugfix" / "skills",
-            source="bugfix",
+        found, missed = _scan_skills_in_dir(
+            abs_path / ".claude" / "skills",
+            source="claude_dir",
             match_profiles=match_profiles,
-            allow_unprofiled=True,
-            repo_id=".",
+            repo_id=repo_id,
+            # auto：未写 profiles 的业务 skill 全 stage 可用，正文按需载入。
+            allow_unprofiled=mode != "strict",
+            on_demand_unprofiled=mode == "auto",
+            disable_reason=SKIP_REPO_DISABLED if mode == "off" else None,
         )
+        absorb(found)
+        skipped.extend(missed)
+    found, missed = _scan_skills_in_dir(
+        root / ".bugfix" / "skills",
+        source="bugfix",
+        match_profiles=match_profiles,
+        repo_id=".",
+        allow_unprofiled=True,
     )
+    absorb(found)
+    skipped.extend(missed)
     # 环境先吸、显式后吸：同名时显式覆盖环境（S9）。
     for env_dir in extra_skill_dirs_from_env():
-        absorb(
-            _skills_in_dir(
-                Path(env_dir),
-                source="env",
-                match_profiles=match_profiles,
-                allow_unprofiled=True,
-                repo_id=".",
-            )
+        found, missed = _scan_skills_in_dir(
+            Path(env_dir),
+            source="env",
+            match_profiles=match_profiles,
+            repo_id=".",
+            allow_unprofiled=True,
         )
+        absorb(found)
+        skipped.extend(missed)
     for extra in list(extra_dirs or []):
-        absorb(
-            _skills_in_dir(
-                Path(extra),
-                source="explicit",
-                match_profiles=match_profiles,
-                allow_unprofiled=True,
-                repo_id=".",
-            )
+        found, missed = _scan_skills_in_dir(
+            Path(extra),
+            source="explicit",
+            match_profiles=match_profiles,
+            repo_id=".",
+            allow_unprofiled=True,
         )
+        absorb(found)
+        skipped.extend(missed)
     overlay_names = {name for (_rid, name), skill in by_key.items() if skill.source != "package"}
     for key in list(by_key):
         repo_id, name = key
         if repo_id == "package" and name in overlay_names:
             del by_key[key]
-    return _priority_order(by_key.values())
+    injected = tuple(_priority_order(by_key.values()))
+    # 被同名高优先来源盖掉的仓内 skill 也要记账，不能凭空消失。
+    live = {str(skill.skill_md) for skill in injected}
+    return SkillDiscovery(
+        injected=injected,
+        skipped=tuple(
+            item
+            for item in _dedupe_skipped(skipped)
+            if str(item.skill_md) not in live
+        ),
+    )
+
+
+def _dedupe_skipped(items: Sequence[SkippedSkill]) -> list[SkippedSkill]:
+    out: list[SkippedSkill] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        key = (str(item.skill_md), item.reason)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def format_skill_report(discovery: SkillDiscovery, *, stage: str) -> str:
+    """一行 stderr 摘要：注入多少（正文/按需）、跳过多少（按原因）。"""
+    repo = [s for s in discovery.injected if s.source == "claude_dir"]
+    body = sum(1 for s in repo if s.bodyInjected)
+    on_demand = len(repo) - body
+    reasons: dict[str, int] = {}
+    for item in discovery.skipped:
+        reasons[item.reason] = reasons.get(item.reason, 0) + 1
+    skipped = (
+        " skipped=" + ",".join(f"{k}×{v}" for k, v in sorted(reasons.items()))
+        if reasons
+        else " skipped=0"
+    )
+    return (
+        f"[skills] {stage}: injected={len(discovery.injected)} "
+        f"(repo_body={body} repo_on_demand={on_demand}){skipped}"
+    )
 
 
 def injected_skills_addon(
@@ -259,7 +425,11 @@ def injected_skills_addon(
     agent: str,
     hard_limits: str,
 ) -> str:
-    """生成 system-prompt 附录：overlay 正文优先，包内置仅作退路。"""
+    """生成 system-prompt 附录：overlay 正文优先，包内置仅作退路。
+
+    overlay 分两类：``bodyInjected`` 的直接给正文；未注正文的（未声明 profiles 的
+    仓内业务 skill）只给名称/描述/路径，并要求模型判断相关时自己 ``Read``。
+    """
     if not skills:
         return ""
     overlay = [s for s in skills if s.source != "package"]
@@ -273,7 +443,16 @@ def injected_skills_addon(
             f"{hard_limits}"
         )
         for skill in overlay:
-            lines.extend(_skill_excerpt(skill, include_body=True))
+            lines.extend(_skill_excerpt(skill, include_body=skill.bodyInjected))
+        on_demand = [s for s in overlay if not s.bodyInjected]
+        if on_demand:
+            lines.append(
+                "\n### Repo skills listed without body (load on demand)\n"
+                "Each skill above marked `on-demand` ships its full procedure in the "
+                "SKILL.md at the given path. When the ticket touches what its "
+                "description covers, Read that SKILL.md before deciding, then follow it. "
+                "Do not skip it because only the description was listed."
+            )
     if package:
         lines.append(
             "\n## Package SOP (fallback only when overlay skills do not cover the situation)"
@@ -332,13 +511,18 @@ def _priority_order(skills: Iterable[InjectedSkill]) -> list[InjectedSkill]:
 
 
 def _skill_excerpt(skill: InjectedSkill, *, include_body: bool) -> list[str]:
-    lines = [f"\n### {skill.name} ({skill.source}) — {skill.skill_md}"]
+    mode = "" if include_body else " · on-demand" if skill.source != "package" else ""
+    lines = [f"\n### {skill.name} ({skill.source}{mode}) — {skill.skill_md}"]
     if skill.description:
         lines.append(skill.description.strip())
     if include_body and skill.body.strip():
         lines.append(skill.body.strip())
-    else:
+    elif skill.source == "package":
         lines.append("When this skill matches, follow its SKILL.md procedure.")
+    else:
+        lines.append(
+            "Body not inlined. Read the SKILL.md at the path above when this skill applies."
+        )
     return lines
 
 
@@ -364,51 +548,109 @@ def _package_skills(match_profiles: frozenset[str]) -> list[InjectedSkill]:
     return list(found.values())
 
 
-def _skills_in_dir(
+def _scan_skills_in_dir(
     directory: Path,
     *,
     source: SkillSource,
     match_profiles: frozenset[str],
-    allow_unprofiled: bool,
     repo_id: str = ".",
-) -> list[InjectedSkill]:
+    allow_unprofiled: bool = True,
+    on_demand_unprofiled: bool = False,
+    disable_reason: str | None = None,
+) -> tuple[list[InjectedSkill], list[SkippedSkill]]:
+    """扫一个 skill 目录；返回（注入的，跳过的）。
+
+    跳过的每一项都带原因：``profile_mismatch`` / ``strict_unprofiled`` /
+    ``repo_skills_disabled`` / ``unreadable``。未声明 profiles 且允许注入时，
+    ``on_demand_unprofiled`` 决定是注正文还是只列描述（按需 Read）。
+    """
     if not directory.is_dir():
-        return []
+        return [], []
     out: list[InjectedSkill] = []
+    skipped: list[SkippedSkill] = []
     try:
         children = list(directory.iterdir())
     except OSError:
-        return []
+        return [], []
     for child in sorted(children, key=lambda p: p.name.lower()):
         if child.is_file() and child.name == "SKILL.md":
             skill_md = child
-        elif child.is_dir() and (child / "SKILL.md").is_file():
+        elif child.is_dir() and (child / "SKILL.md").exists():
             skill_md = child / "SKILL.md"
         else:
             continue
         skill = _load_skill(skill_md, source=source, repo_id=repo_id)
         if skill is None:
+            skipped.append(
+                SkippedSkill(
+                    name=skill_md.parent.name if skill_md.name == "SKILL.md" else skill_md.stem,
+                    skill_md=skill_md,
+                    source=source,
+                    repoId=repo_id or ".",
+                    reason=SKIP_UNREADABLE,
+                )
+            )
             continue
-        if not _matches_agent(skill, match_profiles, allow_unprofiled=allow_unprofiled):
+        if disable_reason:
+            skipped.append(_skip(skill, disable_reason))
             continue
-        out.append(skill)
-    return out
+        verdict = _classify(
+            skill,
+            match_profiles,
+            allow_unprofiled=allow_unprofiled,
+            on_demand_unprofiled=on_demand_unprofiled,
+        )
+        if verdict is None:
+            out.append(skill)
+            continue
+        if verdict == "on_demand":
+            out.append(
+                InjectedSkill(
+                    name=skill.name,
+                    skill_md=skill.skill_md,
+                    source=skill.source,
+                    description=skill.description,
+                    body=skill.body,
+                    profiles=skill.profiles,
+                    repoId=skill.repoId,
+                    bodyInjected=False,
+                )
+            )
+            continue
+        skipped.append(_skip(skill, verdict))
+    return out, skipped
 
 
-def _matches_agent(
+def _skip(skill: InjectedSkill, reason: str) -> SkippedSkill:
+    return SkippedSkill(
+        name=skill.name,
+        skill_md=skill.skill_md,
+        source=skill.source,
+        repoId=skill.repoId,
+        reason=reason,
+        profiles=skill.profiles,
+    )
+
+
+def _classify(
     skill: InjectedSkill,
     match_profiles: frozenset[str],
     *,
     allow_unprofiled: bool,
-) -> bool:
+    on_demand_unprofiled: bool,
+) -> Optional[str]:
+    """返回 ``None``（注正文）/ ``"on_demand"``（只列描述）/ 跳过原因。"""
     profiles = set(skill.profiles)
     if profiles & match_profiles:
-        return True
-    if not profiles:
-        selected = {x.strip() for x in os.environ.get("BUGFIX_SKILL_ALLOWLIST", "").split(",") if x.strip()}
-        if allow_unprofiled or skill.name in selected or f"{skill.repoId}:{skill.name}" in selected:
-            return True
-    return False
+        return None
+    if profiles:
+        return SKIP_PROFILE_MISMATCH
+    selected = _allowlisted_names()
+    if skill.name in selected or f"{skill.repoId}:{skill.name}" in selected:
+        return None
+    if not allow_unprofiled:
+        return SKIP_STRICT_UNPROFILED
+    return "on_demand" if on_demand_unprofiled else None
 
 
 def _load_skill(
@@ -513,6 +755,19 @@ def skill_manifest_entry(skill: InjectedSkill | RepairSkill) -> dict:
         "path": str(skill.skill_md),
         "profiles": list(skill.profiles),
         "required": skill.source in {"explicit", "env", "bugfix"},
+        "bodyInjected": skill.bodyInjected,
+    }
+
+
+def skipped_manifest_entry(skill: SkippedSkill) -> dict:
+    """被跳过的 skill 摘要：名称 + 路径 + 原因，一个都不能省。"""
+    return {
+        "name": skill.name,
+        "source": skill.source,
+        "repoId": skill.repoId,
+        "path": str(skill.skill_md),
+        "profiles": list(skill.profiles),
+        "reason": skill.reason,
     }
 
 
@@ -520,17 +775,21 @@ def build_skill_manifest(
     *,
     injected: Sequence[InjectedSkill] = (),
     repair_skill: RepairSkill | None = None,
+    skipped: Sequence[SkippedSkill] = (),
     stage: str,
 ) -> dict:
-    """首跑/补查/续跑共用的生效清单。"""
+    """首跑/补查/续跑共用的生效清单（跳过项非空才写 ``skipped``）。"""
     entries = [skill_manifest_entry(skill) for skill in injected]
     if repair_skill is not None:
         entries.insert(0, skill_manifest_entry(repair_skill))
-    return {
+    manifest = {
         "stage": stage,
         "skills": entries,
         "names": [entry["name"] for entry in entries],
     }
+    if skipped:
+        manifest["skipped"] = [skipped_manifest_entry(skill) for skill in skipped]
+    return manifest
 
 
 def persist_skill_manifest(artifact_dir: str | Path | None, manifest: dict) -> Path | None:
