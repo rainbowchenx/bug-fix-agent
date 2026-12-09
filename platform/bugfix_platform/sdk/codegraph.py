@@ -460,11 +460,12 @@ def ensure_codegraph(
         stats = probe_index_stats(bin_path, path) if bin_path else {}
         root_stats[path_s] = stats
         files = stats.get("files")
-        if isinstance(files, int) and files <= 0:
-            # 壳目录上 init 出的空库：不算 ready，避免 MCP 默认挂上空索引。
+        # S8：空 dict / 未知统计 ≠ ready；必须有正文件数才挂 MCP。
+        if not isinstance(files, int) or files <= 0:
             pending = stats.get("pending")
+            label = "unknown" if not isinstance(files, int) else str(files)
             notes.append(
-                f"index-truncated({path}:files={files}"
+                f"index-truncated({path}:files={label}"
                 + (f",pending={pending}" if pending else "")
                 + ") — skipped for MCP"
             )

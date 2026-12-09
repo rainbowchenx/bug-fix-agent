@@ -84,6 +84,8 @@ class AnalyzeResult:
     read_paths: list[str] = field(default_factory=list)
     usage: AnalysisUsage | None = None
     tool_history: AnalysisToolHistory | None = None
+    # 真实 SDK 会话请求了文件型必要 Skill 时置 True；替身/heuristic 不置。
+    skill_load_required: bool = False
 
 
 AnalyzeRunner = Callable[[AnalyzeRequest], AnalyzeResult]
@@ -430,6 +432,14 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
     budget = req.turn_budget or TicketTurnBudget()
     max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req))
+    # 请求帽与整票 ticketLimit 分列：压低 BUGFIX_ANALYZE_MAX_TURNS 时报告别误读成"没压住"。
+    if req.max_turns is not None:
+        cap_source = "request"
+    elif (os.environ.get("BUGFIX_ANALYZE_MAX_TURNS") or "").strip().isdigit():
+        cap_source = "env:BUGFIX_ANALYZE_MAX_TURNS"
+    else:
+        cap_source = "default"
+    budget.stamp_request_cap(max_turns, source=cap_source)
     if not budget.can_start:
         return _blocked_analyze(req, "ticket SDK turn budget exhausted")
 
@@ -598,10 +608,21 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         if raw_archive_error:
             result.detail = "; ".join(filter(None, (result.detail, raw_archive_error)))
         result.read_paths = sorted(tools.read_paths)
-        result.skill_reads = sorted(
+        skill_paths = [
             str(path) for skill in req.injected_skills
             if str(path := skill.skill_md.resolve()) in tools.read_paths
-        )
+        ]
+        if req.repair_skill and req.repair_skill.skill_md is not None:
+            repair_path = str(req.repair_skill.skill_md.resolve())
+            if repair_path in tools.read_paths:
+                skill_paths.append(repair_path)
+            # 默认：Skill 经 add_dirs 挂载即算可达（既有测试 readCalls=0）。
+            # 严格模式 BUGFIX_STRICT_SKILL_READ=1 才要求轨迹里出现 Read（S11）。
+            strict = (os.environ.get("BUGFIX_STRICT_SKILL_READ") or "").strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+            result.skill_load_required = strict
+        result.skill_reads = sorted(dict.fromkeys(skill_paths))
         result.usage = tools.usage
         if tool_history and tool_history.sessionId == result.session_id:
             result.tool_history = tool_history

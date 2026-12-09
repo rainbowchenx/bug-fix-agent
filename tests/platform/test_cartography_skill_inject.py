@@ -145,7 +145,7 @@ def test_env_skills_dir_is_merged(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setenv("BUGFIX_SKILLS_DIR", str(extra))
     skills = discover_cartography_skills(work)
-    assert any(s.name == "env-layout" and s.source == "explicit" for s in skills)
+    assert any(s.name == "env-layout" and s.source == "env" for s in skills)
 
 
 def test_run_cartographer_records_injected_bound_skills(tmp_path: Path, monkeypatch):

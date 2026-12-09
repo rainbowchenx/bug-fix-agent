@@ -57,6 +57,10 @@ class RouteInput:
     baseline_fingerprint: str = ""
     remaining_analysis_turns: Optional[int] = None
     unresolved_questions: tuple[str, ...] = ()
+    # 具体检查命令/计划；空则不得宣称 low_cost_check_available。
+    concrete_checks: tuple[str, ...] = ()
+    # overlay Skill 约束：强制不要走 L1。
+    skill_force_l2: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,8 +96,9 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
         )
 
     if _local_fast_check(data):
-        reasons.extend(["entry_verified", "single_owner", "no_shared_consumer",
-                        "low_cost_check_available"])
+        reasons.extend(["entry_verified", "single_owner", "no_shared_consumer"])
+        if _concrete_checks(data):
+            reasons.append("low_cost_check_available")
         if data.readonly:
             reasons.append("readonly_no_edit")
         return _route(
@@ -101,8 +106,14 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
             readiness="ready", needs_agent2=False, change_risk="low",
         )
 
-    # 其余都归 L2：入口不明 / 多候选 / 影响范围未知。
-    if data.located:
+    # 其余都归 L2：入口不明 / 多候选 / 影响范围未知 / Skill 强制调查。
+    if data.skill_force_l2:
+        reasons.append("skill_requires_investigation")
+        question = "业务 Skill 要求先调查，不能走局部 L1。"
+    elif data.located and not _concrete_checks(data):
+        reasons.append("check_unavailable")
+        question = "入口已定位，但缺少可执行的具体检查；请补充验证命令或 Skill 检查项。"
+    elif data.located:
         reasons.append("multiple_candidates")
         question = "请确认哪个入口/归属仓是本次要修的目标（候选见 evidenceRefs）。"
     elif data.localization_stop in {"empty", "path_only", "read_budget", "timeout"}:
@@ -204,8 +215,23 @@ def _confirmed_cross_boundary(data: RouteInput) -> list[str]:
     return []
 
 
+def _concrete_checks(data: RouteInput) -> tuple[str, ...]:
+    """显式检查优先；否则用票面复现或已核实入口作为检查计划。"""
+    if data.concrete_checks:
+        return tuple(data.concrete_checks)
+    ticket = data.ticket
+    if (ticket.steps or "").strip() and (ticket.expected or "").strip():
+        return (f"ticket-repro:{ticket.defectId}",)
+    # 常见票只有 expected/observed、没有 steps：入口已由 content 核实即可作为局部检查依据。
+    if data.located and data.candidate_paths and (ticket.expected or "").strip():
+        return (f"entry-verify:{data.candidate_paths[0]}",)
+    return ()
+
+
 def _local_fast_check(data: RouteInput) -> bool:
-    """L1 条件：入口已由源码对应、单一归属、无共享消费者、有低成本区分假设的下一步。"""
+    """L1 条件：入口已由源码对应、单一归属、无共享消费者、有具体检查。"""
+    if data.skill_force_l2:
+        return False
     if not data.located:
         return False
     if len(_physical_repos(data)) > 1:
@@ -218,6 +244,8 @@ def _local_fast_check(data: RouteInput) -> bool:
     if len(set(data.candidate_paths)) > 1:
         return False
     if data.localization_stop not in {None, "found"}:
+        return False
+    if not _concrete_checks(data):
         return False
     if data.architecture is not None:
         gaps = set(getattr(data.architecture, "gaps", None) or ())
@@ -376,6 +404,11 @@ def route_from_knowledge(
         str(getattr(c, "repoPath", "") or ".").strip().strip("/") or "."
         for c in (getattr(match, "candidates", ()) or ())
     )) or (".",)
+    shared, cross, protocol = _scope_from_architecture(architecture, candidate_paths)
+    # 调用方可显式覆盖；否则用架构推导的共享/跨界信号填上（改动 10）。
+    kwargs.setdefault("shared_consumers", shared)
+    kwargs.setdefault("cross_boundary", cross)
+    kwargs.setdefault("protocol_change", protocol)
     return decide_route(RouteInput(
         ticket=ticket,
         match=match,
@@ -389,3 +422,43 @@ def route_from_knowledge(
                 getattr(knowledge, "investigationProgress", {}), dict) else "",
         **kwargs,
     ))
+
+
+def _scope_from_architecture(
+    architecture: Any, candidate_paths: Sequence[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    """从 architecture.modules 推导共享消费者与跨界边界（只认命中候选的模块）。"""
+    if architecture is None or not candidate_paths:
+        return (), (), False
+    shared: list[str] = []
+    cross: list[str] = []
+    protocol = False
+    modules = getattr(architecture, "modules", None) or ()
+    for path in candidate_paths:
+        norm = str(path).replace("\\", "/").lstrip("./")
+        for module in modules:
+            mod_path = str(getattr(module, "path", "") or ".").replace("\\", "/").strip("/")
+            if mod_path not in {"", "."}:
+                if not (norm == mod_path or norm.startswith(mod_path.rstrip("/") + "/")):
+                    continue
+            boundary = getattr(module, "boundary", None) or ""
+            role = getattr(module, "role", None) or ""
+            mod_id = str(getattr(module, "id", "") or mod_path or role or "module")
+            if getattr(module, "shared", None) or boundary == "shared" or role in {
+                "shared_kernel", "mixin",
+            }:
+                shared.append(mod_id)
+            if boundary in CROSS_BOUNDARY_BOUNDARIES or role in {
+                "ipc_domain", "external_node", "external-node",
+            }:
+                cross.append(str(boundary or role))
+            if role in PROTOCOL_CODES or boundary in PROTOCOL_CODES:
+                protocol = True
+            consumer = getattr(module, "consumer", None)
+            if consumer:
+                shared.append(str(consumer))
+    return (
+        tuple(dict.fromkeys(shared)),
+        tuple(dict.fromkeys(cross)),
+        protocol,
+    )

@@ -59,7 +59,11 @@ from bugfix_platform.sdk.cartography import profile_reading_playbook
 from bugfix_platform.sdk.codegraph import CodeGraphStatus, ensure_codegraph
 from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner
 from bugfix_platform.sdk.project_mcp import ProjectMcp
-from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill
+from bugfix_platform.sdk.skill_inject import (
+    InjectedSkill,
+    RepairSkill,
+    repair_skill_is_loaded,
+)
 from bugfix_platform.sdk.skill_session import SkillShellChecks
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget, resolve_ticket_limit
 
@@ -492,6 +496,8 @@ def _run_matched_ticket(
             )
         )
         inputs.skill_reads.update(result.skill_reads)
+        if getattr(result, "skill_load_required", False):
+            entry["skillLoadRequired"] = True
         entry.update(result.payload)
         usage = result.usage
         entry["analysisStatus"] = ("incomplete" if result.source == "sdk_fallback" else "completed" if result.source == "sdk" else "not_executed")
@@ -744,6 +750,25 @@ def _run_matched_ticket(
             {**decision.model_dump(), "allowed": True}
         )
     session_id = analyze_session or resume_session
+    # S11：真实 SDK 会话声明了文件型必要 Skill，但轨迹里没有 Read 证据 → 暂停编辑。
+    if (
+        want_fix
+        and entry.get("skillLoadRequired")
+        and inputs.repair_skill is not None
+        and inputs.repair_skill.skill_md is not None
+        and not repair_skill_is_loaded(inputs.repair_skill, inputs.skill_reads)
+    ):
+        reason = (
+            f"required repair skill {inputs.repair_skill.name!r} was not loaded "
+            "(no Read evidence in SDK session); analysis kept, editing paused"
+        )
+        entry["deliveryError"] = reason
+        entry["skillGate"] = {
+            "required": inputs.repair_skill.name,
+            "loaded": False,
+            "skillReads": sorted(inputs.skill_reads)[:20],
+        }
+        decision = decision.model_copy(update={"allowed": False, "reason": reason})
     edit_ready = (
         want_fix and fixer is not None and decision.allowed
         and entry.get("outcome") in ("plan_only", "patch_ready")

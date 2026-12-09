@@ -101,6 +101,10 @@ def plan_routes(
 
     from bugfix_platform.agents.analyst.adaptive_route import POLICY_VERSION, route_from_knowledge
     from bugfix_platform.agents.cartographer.localize import localize_ticket
+    from bugfix_platform.sdk.skill_inject import (
+        discover_analyze_skills,
+        parse_skill_route_constraints,
+    )
 
     resolved = routing_mode_from_env(mode)
     if resolved == "off":
@@ -112,6 +116,13 @@ def plan_routes(
         if not wanted or ticket.defectId in wanted
     ]
     rooted = getattr(shared, "repo_roots", ()) or ()
+    skill_constraints = parse_skill_route_constraints(
+        discover_analyze_skills(
+            getattr(shared, "work_dir", ""),
+            repo_roots=rooted,
+            extra_dirs=getattr(shared, "extra_skill_dirs", None),
+        )
+    )
     started = time.monotonic()
     routes: dict[str, str] = {}
     needs: dict[str, bool] = {}
@@ -125,7 +136,13 @@ def plan_routes(
             files_by_root=getattr(shared, "files_by_root", None),
             architecture=getattr(knowledge, "architecture", None),
         )
-        route = route_from_knowledge(ticket=ticket, knowledge=knowledge, localization=hit)
+        route = route_from_knowledge(
+            ticket=ticket,
+            knowledge=knowledge,
+            localization=hit,
+            skill_force_l2=bool(skill_constraints.get("skill_force_l2")),
+            concrete_checks=tuple(skill_constraints.get("concrete_checks") or ()),
+        )
         level = route.level
         routes[ticket.defectId] = level
         # shadow：结论照记，但仍然全部交给模型复核。

@@ -165,9 +165,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-key", default=None, help="覆盖凭据（默认用 settings.json 里的）")
     args = parser.parse_args(argv)
 
-    if _released(args.repo):
-        raise SystemExit(f"{args.repo} 已在冻结清单里放出，G0/G1 不得使用；换替代仓并登记缺口")
     work, mapped_profile = REPOS[args.repo]
+    if _released(args.repo) and args.work_dir is None:
+        raise SystemExit(
+            f"{args.repo} 已在冻结清单里放出；请用 --work-dir 指定同型替代仓，或换未放出仓"
+        )
+    if _released(args.repo) and args.work_dir is not None:
+        print(
+            f"[g1] {args.repo} 已放出，改用替代仓 {args.work_dir}",
+            file=sys.stderr,
+        )
     work = args.work_dir or work
     profile = args.profile or mapped_profile
     stamp = time.strftime("%Y%m%d-%H%M%S")

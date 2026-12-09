@@ -17,7 +17,13 @@ from bugfix_platform.sdk.codegraph import ensure_codegraph
 from bugfix_platform.sdk.fix import FixRunner, apply_fix_from_env, create_fix_runner
 from bugfix_platform.sdk.project_mcp import load_project_mcp
 from bugfix_platform.sdk.credentials import has_credentials
-from bugfix_platform.sdk.skill_inject import discover_analyze_skills, discover_fix_skills, load_repair_skill
+from bugfix_platform.sdk.skill_inject import (
+    build_skill_manifest,
+    discover_analyze_skills,
+    discover_fix_skills,
+    load_repair_skill,
+    persist_skill_manifest,
+)
 from bugfix_platform.agents.analyst.attempt import (
     TicketAttemptInputs, _attempt_from_entry, _exception_entry, _persist_ticket_entry,
     _ticket_with_revision, _write_markdown_report, run_ticket_attempt,
@@ -102,6 +108,14 @@ def run_analyst(
         extra_dirs=extra_skill_dirs,
     )
     bound_skills = list(dict.fromkeys(s.name for s in injected))[:40]
+    persist_skill_manifest(
+        artifact_dir,
+        build_skill_manifest(
+            injected=injected,
+            repair_skill=repair_skill,
+            stage="analyze",
+        ),
+    )
     runner = analyze_fn or create_analyze_runner(mode)
     fixer: Optional[FixRunner] = None
     fix_skills: tuple = ()

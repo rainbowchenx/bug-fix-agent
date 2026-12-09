@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = Path(r"E:\working_code_webfront\bug-fix-demo-project")
 REPOS = [
     ("hct", DEMO / "hct", "micro_frontend"),
-    ("led", DEMO / "led", "device_web"),
+    ("led", DEMO / "led", "electron_node"),
 ]
 
 
