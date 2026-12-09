@@ -160,6 +160,13 @@ manifest: 注入 23 | 仓内 16 | 正文注入 0 | 按需 16
 **验收**：`test_charge_records_five_different_measures`、`test_budget_describe_marks_reported_overrun`；
 同票 `offered=18 reported=31` → `totalCharged=19`、`overrunTurns=12`。
 
+## 8b. L1 证据质量修复指针
+
+可达性诊断确认 L1 不可达主因是 R2（`consumer` 误当共享）与 R1（入口占候选 /
+同签名噪声）。实现回执见
+[L1/L3 可达性诊断 §8](2026-12-09-adaptive-repair-l1-l3-reachability.md#8-修复回执r2--r1)。
+**仍不构成 G2 全量签收**：需真仓重测后再谈固定路由；L3 仍待真跨仓票。
+
 ## 9. L1 / L3 历史证据追溯（2026-12-09 补）
 
 ### 9.1 L1：只有两张「假 L1」，已被改动 10 堵住

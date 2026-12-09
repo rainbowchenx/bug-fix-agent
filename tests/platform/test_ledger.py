@@ -49,7 +49,9 @@ def test_offline_replay_rebuilds_level_and_reasons():
     assert routes["D1"]["level"] == "L1"
     assert routes["D1"]["levelBefore"] == "L2"
     assert "entry_verified" in routes["D1"]["reasons"]
-    assert routes["D1"]["policyVersion"] == "adaptive-route/1"
+    from bugfix_platform.agents.analyst.adaptive_route import POLICY_VERSION
+
+    assert routes["D1"]["policyVersion"] == POLICY_VERSION
 
 
 def test_replay_works_from_disk_without_any_model_call(tmp_path):

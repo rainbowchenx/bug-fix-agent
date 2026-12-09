@@ -293,12 +293,16 @@ def localize_ticket(
     if hits:
         scopes.append("neighbour")
 
-    ranked = _rank(hits, budget.max_candidates)
+    ranked, overflow = _rank_business_first(hits, budget.max_candidates, entries=entries)
     strong = [hit for hit in ranked if hit.snippet and not hit.weak]
     stop = "found" if strong else "weak_only" if ranked else "empty"
     if stop != "found" and read_budget_hit:
         stop = "read_budget"
-    rest = [hit.rel for hit in _rank(hits, budget.max_candidates * 2) if hit not in ranked]
+    # 被挤出的入口/低优先级命中进 alternatives，便于人工复核。
+    rest = list(dict.fromkeys(
+        [hit.rel for hit in overflow]
+        + [hit.rel for hit in _rank(hits, budget.max_candidates * 2) if hit not in ranked]
+    ))
     return LocalizationResult(
         candidates=ranked, scopes=list(scopes), alternatives=rest,
         elapsed=clock() - started, stop_reason=stop,
@@ -330,13 +334,51 @@ def _result(
 
 def _rank(hits: dict[str, LocalizationHit], limit: int) -> list[LocalizationHit]:
     """排序：有片段 > 入口 > 文件名 > 相邻；同档按路径稳定排序。"""
+    ranked, _overflow = _rank_business_first(hits, limit, entries=set())
+    return ranked
+
+
+def _is_entry_hit(hit: LocalizationHit, entries: set[str]) -> bool:
+    if hit.why in {"entry", "entry+content"}:
+        return True
+    path = hit.path.replace("\\", "/").lstrip("./")
+    rel = hit.rel.replace("\\", "/").lstrip("./")
+    return path in entries or rel in entries
+
+
+def _rank_business_first(
+    hits: dict[str, LocalizationHit],
+    limit: int,
+    *,
+    entries: set[str],
+) -> tuple[list[LocalizationHit], list[LocalizationHit]]:
+    """业务正文优先占满候选位；入口只作核实线索，有业务强证据时不占槽。
+
+    返回 ``(主候选, 被挤出的入口/其余)``。无业务强证据时仍可回退到入口命中，
+    避免把唯一线索整段丢掉。
+    """
     weight = {"entry+content": 0, "content": 1, "entry": 2, "filename": 3, "neighbour": 4}
-    # 弱证据（注释行）排在真证据后面，但不丢弃：可能仍是有用的线索。
-    ranked = sorted(
-        hits.values(),
-        key=lambda hit: (1 if hit.weak else 0, weight.get(hit.why, 9), hit.rel),
+
+    def sort_key(hit: LocalizationHit) -> tuple:
+        return (1 if hit.weak else 0, weight.get(hit.why, 9), hit.rel)
+
+    business = sorted(
+        (hit for hit in hits.values() if not _is_entry_hit(hit, entries)),
+        key=sort_key,
     )
-    return ranked[: max(0, limit)]
+    entry_hits = sorted(
+        (hit for hit in hits.values() if _is_entry_hit(hit, entries)),
+        key=sort_key,
+    )
+    strong_business = [hit for hit in business if hit.snippet and not hit.weak]
+    cap = max(0, limit)
+    if strong_business:
+        ranked = business[:cap]
+        overflow = entry_hits + business[cap:]
+    else:
+        ranked = (business + entry_hits)[:cap]
+        overflow = (business + entry_hits)[cap:]
+    return ranked, overflow
 
 
 def _iter_files(table: dict[str, list[str]]) -> Iterable[str]:
