@@ -174,8 +174,8 @@ def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(data := payload.get("rootCause"), dict):
         claims: dict[str, Claim] = {}
         for claim in validated_list(data.get("claims"), Claim):
-            if claim.status == "supported":
-                claim.status = "unverified"
+            # 不在这里无条件降级：supported 的真伪由 bind_claims 对着本次实际证据判，
+            # 悬空引用由隔离路径判。这里只丢掉指向候选的临时别名。
             claim.evidenceRefs = [ref for ref in claim.evidenceRefs if not ref.startswith("candidate:")]
             claims.setdefault(claim.claimId, claim)
         questions: dict[str, Question] = {}

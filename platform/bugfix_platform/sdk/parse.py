@@ -92,7 +92,7 @@ def extract_json_objects(raw: Any) -> list[ExtractedObject]:
                 if isinstance(item, dict):
                     found.append(ExtractedObject(item, f"fence[{fence_index}][{index}]"))
 
-    found.extend(_scan_text_objects(text, "scan"))
+    found.extend(_scan_text_objects(text, ""))
     # 去重：同一字节内容只留首次出现（保留出处）。
     deduped: list[ExtractedObject] = []
     seen: set[str] = set()
@@ -139,6 +139,11 @@ def recover_partial_object(text: str) -> ExtractedObject | None:
     return ExtractedObject(fields, "partial", partial=True, trailing_clue=clue or None)
 
 
+def _ref(prefix: str, tail: str) -> str:
+    """出处前缀为空时不留裸点：``objects[1]`` 而不是 ``.objects[1]``。"""
+    return f"{prefix}.{tail}" if prefix else tail
+
+
 def _scan_text_objects(text: str, prefix: str) -> list[ExtractedObject]:
     found: list[ExtractedObject] = []
     start = 0
@@ -156,7 +161,7 @@ def _scan_text_objects(text: str, prefix: str) -> list[ExtractedObject]:
             if partial is not None:
                 found.append(ExtractedObject(
                     partial.value,
-                    f"{prefix}.partial[{ordinal}]",
+                    _ref(prefix, f"partial[{ordinal}]"),
                     partial=True,
                     trailing_clue=partial.trailing_clue,
                 ))
@@ -167,7 +172,7 @@ def _scan_text_objects(text: str, prefix: str) -> list[ExtractedObject]:
             start = i + 1
             continue
         if isinstance(data, dict):
-            found.append(ExtractedObject(data, f"{prefix}.objects[{ordinal}]"))
+            found.append(ExtractedObject(data, _ref(prefix, f"objects[{ordinal}]")))
             ordinal += 1
         start = nxt
     return found
