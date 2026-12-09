@@ -1,6 +1,6 @@
 # 自适应缺陷修复实施计划与验收清单
 
-2026-12-08 修订 · 代码复核基线 `c815de0` · 第一阶段继续实施
+2026-12-09 修订 · 代码复核基线 `0d1fc93` · G0/G1 已通过 · 批次 3 开工
 
 [架构设计、路由规则与状态约定](../specs/2026-12-06-adaptive-repair-design.md) ｜ [现有工作流](../../architecture.md) ｜ [现有业务评测](../../field-eval/agent3/README.md)
 
@@ -10,9 +10,9 @@
 
 ## 当前执行进度
 
-**第一阶段尚未签收。批次 1 本地通过；批次 2 改动 4～7 本地通过，G1 已通过（见 G0/G1 执行记录）。G0 覆盖 micro_frontend 与 electron_node 两类，device_web 因 transport 放出暂缺。** 原 36 项编号和三阶段范围保留。A～F 表示原责任分组，下面的 6 个修订批次是后续提交顺序。每批可拆小提交，不新增 36 项以外的独立任务。P0/P1/P2 在原计划表示阶段，在审核报告表示严重程度。
+**第一阶段工程签收进行中。批次 1～2 本地全绿；G0（两类真仓冻结对照）与 G1（真实 SDK 小样）均已通过，见 [G0/G1 执行记录](../execution/2026-12-09-adaptive-repair-g0-g1.md)。预算与输出方式按现状固定，可进入压缩 L1 / 批次 3。device_web 因 transport 放出暂缺，登记待补，不阻塞 micro_frontend / electron_node 推进。** 原 36 项编号和三阶段范围保留。A～F 表示原责任分组，下面的 6 个修订批次是后续提交顺序。每批可拆小提交，不新增 36 项以外的独立任务。P0/P1/P2 在原计划表示阶段，在审核报告表示严重程度。
 
-依据[增量审核 R01–R16](../execution/2026-12-08-adaptive-repair-audit.md)、[专项审核 S1–S11](../execution/2026-12-08-handoff-recovery-skills-review.md)和[复现样例](../execution/2026-12-08-handoff-recovery-probes.md)。基线全量 1155 通过、6 跳过，专项 166 通过、1 项主动排除，均为修订前记录。历史通过数不能替代下列复验。此前 A～F 的原始勾选、归档基线和提交记录移至[历史执行清单](../execution/2026-12-08-adaptive-repair-plan-history.md)。
+依据[增量审核 R01–R16](../execution/2026-12-08-adaptive-repair-audit.md)、[专项审核 S1–S11](../execution/2026-12-08-handoff-recovery-skills-review.md)、[复现样例](../execution/2026-12-08-handoff-recovery-probes.md)和 [G0/G1](../execution/2026-12-09-adaptive-repair-g0-g1.md)。G1 前本地复验 `1176 passed, 4 skipped`；T01～T10 专项 `140 passed`。历史通过数不能替代后续复验。此前 A～F 的原始勾选、归档基线和提交记录移至[历史执行清单](../execution/2026-12-08-adaptive-repair-plan-history.md)。下一步排程见 [批次 3 开工安排](../execution/2026-12-09-adaptive-repair-batch3-kickoff.md)。
 
 **本轮保全只针对 SDK 轮次限制、末尾输出截断和格式或契约校验失败。** 正常业务续跑、补查、报告重建和交付对账保留。磁盘、内存、进程、网络、服务及模型额度耗尽等基础设施异常不新增任务，不作为本轮放行条件。无需先建设通用持久化或故障恢复系统。既有相关保护与回归保留。
 
@@ -43,18 +43,18 @@
 
 ### 批次 1 · 最小入口与交付保护
 
-- [x] **改动 1　统一候选及版本**（原 05、12，R01、R15）。本地通过，待 G0。共用 `to_match_candidate` / `handoff_fields_from_evidence`；契约接受 `localize`；`stamp_reader_version` 扫描嵌套 tickets/matches。
-- [x] **改动 2　隔离旁观动作**（原 06、29，R04）。本地通过，待 G0。shadow 不注入执行 routes、不写匹配 routeDecision；`needs_agent2=True` 禁止无条件跳过 L1。
-- [x] **改动 3　统一当前交付资格**（原 22、25，R02、R03）。本地通过，待 G0。反馈三态；拒绝按 attempt/patch 绑定；重建用报告级 `ticketEligibility`。
+- [x] **改动 1　统一候选及版本**（原 05、12，R01、R15）。本地通过，G0 已对照。共用 `to_match_candidate` / `handoff_fields_from_evidence`；契约接受 `localize`；`stamp_reader_version` 扫描嵌套 tickets/matches。
+- [x] **改动 2　隔离旁观动作**（原 06、29，R04）。本地通过，G0 off/shadow 等价已见证。shadow 不注入执行 routes、不写匹配 routeDecision；`needs_agent2=True` 禁止无条件跳过 L1。
+- [x] **改动 3　统一当前交付资格**（原 22、25，R02、R03）。本地通过，G0 已对照。反馈三态；拒绝按 attempt/patch 绑定；重建用报告级 `ticketEligibility`。
 
 **通过条件**。正式 workflow 配 SDK 末端替身，fixed 和 cluster 各跑含 L1、L2、L3 的批次。off/shadow 请求集合及业务动作相同，adaptive 仅跳应跳票。旧摘要兼容，不兼容读取器不能续写。临时 Git 仓中拒绝 A 后直接提交、续跑失败后提交、重建后提交均被拒，HEAD 和暂存区不变。新候选 B 独立判断。同步将下表 T01～T10 中尚不通过的用例记录为修复前证据。
 
 ### 批次 2 · 专项解决轮次与格式丢失
 
-- [x] **改动 4　提前返回发现并保证收尾额度**（原 09、10、12，S3）。本地通过，待 G1。`plan_main`/`plan_closing` 对齐设计表；analyze/cartography options 与提示已改；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change4.md)。
-- [x] **改动 5　先局部解析再严格交接**（原 05、12，S2、S5）。本地通过，待 G1。公共提取 + 多信封合并 + 尾部局部；Agent3 坏字段隔离；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change5.md)。
-- [x] **改动 6　汇总已有证据，最多一次只输出修整**（原 09、10、12、17，S2、S3、S5）。本地通过，待 G1。多段并集合并；本地补齐；closing 单次收尾；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change6.md)。
-- [x] **改动 7　让有效成果进入下一步**（原 05、10、19、29，S6）。本地通过，待 G1。降级保留程序账本；部分结果含 known/unknown/next；续跑 analysisRef 可取回；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change7.md)。
+- [x] **改动 4　提前返回发现并保证收尾额度**（原 09、10、12，S3）。本地通过，G1 已见证触顶与扣量。`plan_main`/`plan_closing` 对齐设计表；analyze/cartography options 与提示已改；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change4.md)。
+- [x] **改动 5　先局部解析再严格交接**（原 05、12，S2、S5）。本地通过，G1 真实格式修复已见证。公共提取 + 多信封合并 + 尾部局部；Agent3 坏字段隔离；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change5.md)。
+- [x] **改动 6　汇总已有证据，最多一次只输出修整**（原 09、10、12、17，S2、S3、S5）。本地通过，G1 单次 closing 已见证。多段并集合并；本地补齐；closing 单次收尾；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change6.md)。
+- [x] **改动 7　让有效成果进入下一步**（原 05、10、19、29，S6）。本地通过，G1 中间成果可交接已见证。降级保留程序账本；部分结果含 known/unknown/next；续跑 analysisRef 可取回；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch2-change7.md)。
 
 **专项测试矩阵**。在现有 test_cartography_sdk、test_investigation_batches、test_analyze_sdk、test_turn_budget_shared、test_fix_sdk、test_analysis_snapshots 及正式工作流测试中落地。用独立标记预先定义应保留集合，捕获最后一层 SDK 请求、实际工具、正式产物和下一轮输入。S2、S3、S5、S6 可直接改为回归，S4 仅复用已返回 JSON 样本，将终止条件改为轮次限制。S1、S7 的基础设施实验退出本轮。
 
@@ -109,9 +109,9 @@
 
 | 批次 | 当前状态 | 本地证据 | 真实仓节点与决定 |
 |---|---|---|---|
-| 1 | 本地通过，待 G0 | 改动 1～3 已合入；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch1.md) | G0 未跑（真仓对照暂留空） |
-| 2 | 本地通过，待 G1（改动 4～7） | [改动 4](../execution/2026-12-08-adaptive-repair-batch2-change4.md) · [改动 5](../execution/2026-12-08-adaptive-repair-batch2-change5.md) · [改动 6](../execution/2026-12-08-adaptive-repair-batch2-change6.md) · [改动 7](../execution/2026-12-08-adaptive-repair-batch2-change7.md) | G1 决定输出与是否分票 |
-| 3 | 待实施复验 | 待记录 | G2 决定分级和 Skill 适用范围 |
+| 1 | 可签收（G0 两类通过） | 改动 1～3 已合入；见 [执行记录](../execution/2026-12-08-adaptive-repair-batch1.md) | [G0](../execution/2026-12-09-adaptive-repair-g0-g1.md)：hct + led 冻结对照；off/shadow 等价；device_web 待补 |
+| 2 | 可签收（G1 通过） | [改动 4](../execution/2026-12-08-adaptive-repair-batch2-change4.md) · [改动 5](../execution/2026-12-08-adaptive-repair-batch2-change5.md) · [改动 6](../execution/2026-12-08-adaptive-repair-batch2-change6.md) · [改动 7](../execution/2026-12-08-adaptive-repair-batch2-change7.md) | [G1](../execution/2026-12-09-adaptive-repair-g0-g1.md)：真实触顶/格式修复/单次 closing；预算与输出方式固定；无需分票 |
+| 3 | 开工中 | [开工安排](../execution/2026-12-09-adaptive-repair-batch3-kickoff.md) | G2 决定分级和 Skill 适用范围（改动 10 后） |
 | 4 | 待实施复验 | 待记录 | G3 决定是否扩大实际改码 |
 | 5 | 待实施复验 | 待记录 | 进入 G4 混合批次联测 |
 | 6 | 待签收 | 待记录 | G4 工程签收，G5 业务判断 |
