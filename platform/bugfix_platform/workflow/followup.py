@@ -104,6 +104,12 @@ def run_followup_round(
                 "focusPaths": item.get("focusPaths", []),
                 "triggerRefs": item.get("triggerRefs", []),
                 "budget": item.get("budget", {}),
+                **{
+                    key: item[key] for key in (
+                        "parentAttemptId", "target", "targetVersion", "ruledOut",
+                        "constraints", "openQuestions",
+                    ) if item.get(key)
+                },
             }
             for item in requests
         ],

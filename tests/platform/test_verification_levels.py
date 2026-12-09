@@ -153,6 +153,51 @@ def test_levels_are_ordered():
     assert LEVELS == ("V0", "V1", "V2", "V3", "V4")
 
 
+def test_single_target_rejects_check_bound_to_another_target():
+    """F10 复现：唯一目标 T1，回执声明 targetId=T2，不能给 T1 评 V2。"""
+    run = {**_run("pytest tests/test_a.py", coverage="unit"), "targetId": "T2"}
+    grade = classify_runs([run], candidate_digest="cand-1", targets=["T1"])
+    target = grade.targets[0]
+    assert target.level == "V0"
+    assert any("another target" in gap for gap in target.gaps)
+
+
+def test_checks_for_other_ticket_or_repo_are_not_evidence():
+    other_ticket = {**_run("npx vitest run"), "defectId": "D2"}
+    other_repo = {**_run("npx vitest run"), "repoPath": "web"}
+    grade = classify_runs([other_ticket, other_repo], candidate_digest="cand-1", targets=["t1"],
+                          defect_id="D1", repo=".")
+    assert grade.targets[0].level == "V0"
+
+
+def test_old_failure_cannot_lower_new_candidate():
+    """F10：旧候选上的失败不能压低当前候选。"""
+    grade = classify_runs([
+        _run("npx vitest run src/a.spec.ts", result="failed", exit_code=1, digest="old-cand"),
+        _run("npx vitest run src/a.spec.ts"),
+    ], candidate_digest="cand-1", targets=["t1"])
+    target = grade.targets[0]
+    assert target.level == "V2" and target.failed is False
+    assert grade.allPassed is True
+
+
+def test_old_acceptance_or_old_target_check_cannot_raise_new_target():
+    """F10：目标改版后，旧版本上的确认和检查都不算。"""
+    manual = {"targetId": "t1", "candidateDigest": "cand-1", "confirmedBy": "x",
+              "confirmed": True, "targetVersion": "v-old"}
+    grade = classify_runs([], candidate_digest="cand-1", targets=["t1"], acceptance=manual,
+                          target_versions={"t1": "v-new"})
+    assert grade.targets[0].level == "V0"
+    same = classify_runs([], candidate_digest="cand-1", targets=["t1"],
+                         acceptance={**manual, "targetVersion": "v-new"}, target_versions={"t1": "v-new"})
+    assert same.targets[0].level == "V4"
+    old_check = {**_run("npx vitest run"), "targetVersion": "v-old"}
+    graded = classify_runs([old_check], candidate_digest="cand-1", targets=["t1"],
+                           target_versions={"t1": "v-new"})
+    assert graded.targets[0].level == "V0"
+    assert any("older target version" in gap for gap in graded.gaps)
+
+
 def test_attempt_report_carries_verification_coverage(tmp_path, monkeypatch):
     """端到端：报告里能看到等级、缺口和"是否可交付"，不等同于业务验收。"""
     import json

@@ -139,6 +139,55 @@ def mark_handoff(
     return knowledge.model_copy(update={"defectCodeMatches": matches})
 
 
+_FOLLOWUP_LISTS = ("questions", "scopes", "focusPaths", "triggerRefs", "ruledOut", "constraints", "openQuestions")
+
+
+def followup_requests_by_ticket(
+    probe_evidence: Mapping[str, Any] | None, ticket_ids: Iterable[str],
+) -> dict[str, dict[str, Any]]:
+    """把补查请求按票合并：同票、同父轮、同目标版本、同问题只算一条。"""
+    wanted = set(ticket_ids)
+    merged: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, str, str, str]] = set()
+    for raw in (probe_evidence or {}).get("requests") or ():
+        if not isinstance(raw, Mapping):
+            continue
+        defect_id = str(raw.get("defectId") or "")
+        if defect_id not in wanted:
+            continue
+        question = " ".join(str(raw.get("question") or "").split())
+        signature = (
+            defect_id, str(raw.get("parentAttemptId") or ""),
+            str(raw.get("targetVersion") or ""), question.lower(),
+        )
+        if signature in seen:
+            continue
+        seen.add(signature)
+        item = merged.setdefault(defect_id, {key: [] for key in _FOLLOWUP_LISTS})
+        if question:
+            item["questions"].append(question)
+        for key in _FOLLOWUP_LISTS[1:]:
+            for value in raw.get(key) or ():
+                text = str(value).strip()
+                if text and text not in item[key]:
+                    item[key].append(text)
+        target = str(raw.get("target") or "").strip()
+        if target:
+            # 后到的请求代表更新的目标版本。
+            item["target"] = target
+            item["targetVersion"] = str(raw.get("targetVersion") or "")
+        budget = raw.get("budget") if isinstance(raw.get("budget"), Mapping) else {}
+        for key in ("maxTurns", "maxReads"):
+            value = budget.get(key)
+            if isinstance(value, int) and value > 0:
+                current = item.setdefault("budget", {}).get(key)
+                item["budget"][key] = value if current is None else min(current, value)
+    return {
+        defect_id: {key: value for key, value in item.items() if value not in ([], {}, "")}
+        for defect_id, item in merged.items()
+    }
+
+
 def investigate_groups(
     req: CartographyRequest,
     runner: CartographyRunner,
@@ -241,6 +290,9 @@ def investigate_groups(
         )
         identity["depth"] = sorted({routes.get(i, "unknown") for i in selected})
     """源码版本已在 ``_identity`` 的 workspace 摘要里；这里补分级与策略版本。"""
+    followups = followup_requests_by_ticket(probe_evidence, selected)
+    if followups:
+        identity["followups"] = followups
     if clustered:
         identity["grouping"] = "cluster-v1"
         if req.project_mcp.full_access:
@@ -556,6 +608,7 @@ def investigate_groups(
                     call_id=call_id,
                     deadline=started + seconds,
                     input_digest=key,
+                    followup_requests={i: followups[i] for i in run_ids if i in followups},
                 )
                 active.pop(key, None)
                 if result.launched_ids is not None:

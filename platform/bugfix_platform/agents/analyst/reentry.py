@@ -181,8 +181,15 @@ def merge_followup(
 
 
 def _merge_match(old: Any, fresh: Any) -> Any:
-    """补查结果只能**加**证据：旧引用、已排除范围、候选、反馈都保留。"""
-    old_candidates = {_candidate_key(c): c for c in (getattr(old, "candidates", ()) or ())}
+    """补查结果只能**加**证据：旧引用、已排除范围、反馈都保留。
+
+    唯一的撤销：补查在 ``ruledOut`` 里点名的旧候选（如用户改了目标后不再成立）。
+    """
+    withdrawn = [str(item) for item in (getattr(fresh, "ruledOut", ()) or ()) if str(item).strip()]
+    old_candidates = {
+        _candidate_key(c): c for c in (getattr(old, "candidates", ()) or ())
+        if not (getattr(c, "path", "") and any(str(c.path) in item for item in withdrawn))
+    }
     for candidate in getattr(fresh, "candidates", ()) or ():
         old_candidates.setdefault(_candidate_key(candidate), candidate)
     ruled_out = list(dict.fromkeys(

@@ -190,6 +190,8 @@ class CartographyRequest:
     deadline: float | None = None
     input_digest: str = ""
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
+    # 补查轮：按票的缺口请求（问题、目标、已排除范围、禁改项、预算）。
+    followup_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1040,6 +1042,9 @@ def _build_prompt(
                 "heuristicUnverified": unverified,
             }
         )
+        followup = req.followup_requests.get(t.defectId)
+        if followup:
+            pool_tickets[-1]["followup"] = followup
         if match is not None:
             payload = match.model_dump()
             # ``gap`` 是机器枚举；作为示例给出去，模型会把它当自由文本填回来。
@@ -1084,7 +1089,15 @@ def _build_prompt(
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
         "candidates are untrusted — confirm, replace, or clear. Catalog files "
         "are usually navigation. Quote a useful entry point, or identify missing input precisely. Return the "
-        "JSON enrich object before you run out of turns.\n\n"
+        "JSON enrich object before you run out of turns.\n"
+        + (
+            "Tickets with a followup object are a targeted re-check: answer its questions toward "
+            "followup.target, stay inside focusPaths/scopes, do not re-search ruledOut, honor "
+            "constraints (never return a candidate the constraints forbid changing), list earlier "
+            "candidates that no longer fit in ruledOut, and stay within followup.budget.\n"
+            if any(t.defectId in req.followup_requests for t, _ in pairs) else ""
+        )
+        + "\n"
         f"productLine: {req.defect_batch.productLine}\n"
         f"workDir: {req.work_dir}\n"
         f"cartographyProfile: {req.baseline.cartographyProfile} (caller-supplied; do not change)\n"

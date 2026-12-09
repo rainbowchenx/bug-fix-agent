@@ -1740,7 +1740,7 @@ def _followup_request_for(
             str(item) for item in getattr(match, "openQuestions", ()) or () if str(item).strip()
         ]
     scopes = [str(item) for item in getattr(match, "searchedScopes", ()) or ()]
-    refs = [str(item) for item in (entry.get("localization") or {}).get("candidates") or []]
+    refs = [item for item in (entry.get("localization") or {}).get("candidates") or []]
     try:
         request = build_followup(
             defect_id=ticket.defectId,
@@ -1760,7 +1760,30 @@ def _followup_request_for(
         )
     except OscillationBlocked:
         return None
-    return request.as_dict() if request is not None else None
+    if request is None:
+        return None
+    from bugfix_platform.agents.analyst.continuation import target_digest
+
+    payload = request.as_dict()
+    target = (ticket.expected or "").strip()
+    if target:
+        payload["target"] = target
+        payload["targetVersion"] = target_digest(target)
+    ruled_out = [
+        str(item) for item in (entry.get("rootCause") or {}).get("ruledOut") or [] if str(item).strip()
+    ]
+    ruled_out += [str(item) for item in getattr(match, "ruledOut", ()) or () if str(item).strip()]
+    if ruled_out:
+        payload["ruledOut"] = list(dict.fromkeys(ruled_out))
+    constraints = [
+        line.removeprefix("User feedback: ").strip()
+        for line in (ticket.observed or "").splitlines() if line.startswith("User feedback: ")
+    ]
+    if any(constraints):
+        payload["constraints"] = [item for item in constraints if item]
+    if len(questions) > 1:
+        payload["openQuestions"] = questions[1:]
+    return payload
 
 
 def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
@@ -1771,16 +1794,28 @@ def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) ->
     # 目标在票面上：entry["ticket"]["acceptanceCriteria"]（不是 entry 顶层）。
     slice_payload = entry.get("ticket") if isinstance(entry.get("ticket"), dict) else {}
     criteria = slice_payload.get("acceptanceCriteria") or entry.get("acceptanceCriteria") or ()
+    from bugfix_platform.agents.analyst.continuation import target_digest
+
     targets = [
         str(item.get("criterionId") or item.get("targetId"))
         for item in criteria
         if isinstance(item, dict) and (item.get("criterionId") or item.get("targetId"))
     ]
+    # 目标版本 = 目标期望文本的摘要：用户改了目标，旧检查与旧确认就不再对得上。
+    versions = {
+        str(item.get("criterionId") or item.get("targetId")): target_digest(str(item.get("expected") or ""))
+        for item in criteria
+        if isinstance(item, dict) and (item.get("criterionId") or item.get("targetId")) and item.get("expected")
+    }
+    if not targets and slice_payload.get("expected"):
+        versions["ticket"] = target_digest(str(slice_payload["expected"]))
     digest = _patchset_digest(attempt.patchSet)
     acceptance = entry.get("manualAcceptance")
     grade = classify_runs(
         runs, candidate_digest=digest, targets=targets or ["ticket"],
         acceptance=acceptance if isinstance(acceptance, dict) else None,
+        defect_id=str(entry.get("defectId") or "") or None,
+        target_versions=versions,
     )
     entry["verificationCoverage"] = grade.as_dict()
     return entry

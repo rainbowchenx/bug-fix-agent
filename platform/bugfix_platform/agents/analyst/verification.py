@@ -19,7 +19,7 @@ V4           真机或业务验收人明确确认，并绑定目标/版本/候�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 LEVELS = ("V0", "V1", "V2", "V3", "V4")
 _LEVEL_RANK = {level: index for index, level in enumerate(LEVELS)}
@@ -93,6 +93,9 @@ def classify_runs(
     targets: Sequence[str] = (),
     acceptance: Optional[dict[str, Any]] = None,
     baseline_runs: Iterable[Any] = (),
+    defect_id: Optional[str] = None,
+    repo: Optional[str] = None,
+    target_versions: Optional[Mapping[str, str]] = None,
 ) -> VerificationGrade:
     """按目标算等级。
 
@@ -102,6 +105,8 @@ def classify_runs(
         targets: 本票的目标 ID（多目标时逐个算，任一未达标则整票不通过）。
         acceptance: 人工验收（``{"targetId","candidateDigest","environment","confirmedBy"}``）。
         baseline_runs: 修改前的检查回执，V3 的"前失败"证据来源。
+        defect_id / repo: 回执声明了别的票或别的仓时不算本票证据。
+        target_versions: ``targetId -> 当前目标版本``；旧版本上的检查与确认不计。
     """
     current = [_row(run) for run in runs]
     baseline = [_row(run) for run in baseline_runs]
@@ -111,6 +116,7 @@ def classify_runs(
         graded.append(_grade_one(
             target_id, current, baseline, multi=len(target_ids) > 1,
             candidate_digest=candidate_digest, acceptance=acceptance,
+            defect_id=defect_id, repo=repo, target_versions=target_versions,
         ))
     gaps: list[str] = []
     for grade in graded:
@@ -128,6 +134,7 @@ def _row(run: Any) -> dict[str, Any]:
     else:
         data = {name: getattr(run, name, None) for name in (
             "command", "cwd", "result", "coverage", "exitCode", "candidateDigest", "logRef",
+            "defectId", "repoPath",
         )}
     coverage = getattr(run, "targetCoverage", None) if not isinstance(run, dict) else run.get("targetCoverage")
     if coverage is not None:
@@ -160,6 +167,9 @@ def _grade_one(
     multi: bool = False,
     candidate_digest: Optional[str],
     acceptance: Optional[dict[str, Any]],
+    defect_id: Optional[str] = None,
+    repo: Optional[str] = None,
+    target_versions: Optional[Mapping[str, str]] = None,
 ) -> TargetGrade:
     evidence: list[str] = []
     gaps: list[str] = []
@@ -171,18 +181,40 @@ def _grade_one(
         command = " ".join(str(part) for part in (run.get("command") or ()))
         return f"check:{command}@{run.get('cwd') or '.'}#{run.get('candidateDigest') or 'unknown'}"
 
-    # 多目标时每条回执必须能说明覆盖了哪个目标；单目标允许未绑定。
+    current_version = (target_versions or {}).get(target_id) or ""
+    # 先核身份（票、仓、目标、目标版本），再分当前与历史，最后才看结果。
     usable: list[dict[str, Any]] = []
     for run in runs:
         bound = str(run.get("targetId") or "")
-        if multi and bound != target_id:
-            if not bound:
-                unbound += 1
+        if defect_id and run.get("defectId") and str(run["defectId"]) != defect_id:
+            gaps.append(f"{target_id}: check belongs to ticket {run['defectId']}")
+            continue
+        if repo is not None and run.get("repoPath") is not None and _repo(run["repoPath"]) != _repo(repo):
+            gaps.append(f"{target_id}: check ran in another repository ({run['repoPath']})")
+            continue
+        if bound and bound != target_id:
+            if not multi:
+                gaps.append(f"{target_id}: check is bound to another target ({bound})")
+            continue
+        if multi and not bound:
             # 多目标时必须能说明这条检查覆盖了哪个目标，否则不算这一目标的证据。
+            unbound += 1
+            continue
+        run_version = _target_version(run)
+        if current_version and run_version and run_version != current_version:
+            gaps.append(f"{target_id}: check covers an older target version")
             continue
         kind = _kind(run)
         if kind == "suggested":
             gaps.append(f"{target_id}: suggested command was never executed")
+            continue
+        if candidate_digest is None or run.get("candidateDigest") != candidate_digest:
+            # 历史回执：旧通过不能抬高、旧失败也不能压低当前候选。
+            if run.get("result") == "passed":
+                stale = True
+                gaps.append(f"{target_id}: passing check is from a stale candidate digest")
+            elif run.get("result") in {"failed", "blocked"}:
+                gaps.append(f"{target_id}: {run.get('result')} check is from another candidate; not counted")
             continue
         if run.get("result") == "blocked":
             blocked = True
@@ -194,10 +226,6 @@ def _grade_one(
             continue
         if run.get("result") != "passed":
             gaps.append(f"{target_id}: check not run ({kind})")
-            continue
-        if candidate_digest is None or run.get("candidateDigest") != candidate_digest:
-            stale = True
-            gaps.append(f"{target_id}: passing check is from a stale candidate digest")
             continue
         if run.get("exitCode") in (None,) or run.get("exitCode") not in (0,):
             # 契约也拦这个：passed 必须有执行记录且退出码为 0。
@@ -213,11 +241,12 @@ def _grade_one(
         level = "V1"
         evidence.extend(_ref(run) for run in usable if _kind(run) == "build")
 
-    if level in {"V1", "V2"} and _reproduced(target_id, usable, baseline, candidate_digest):
+    if level in {"V1", "V2"} and _reproduced(target_id, usable, baseline, candidate_digest, current_version):
         level = "V3"
         evidence.append(f"{target_id}: failed before, passed after in the same environment")
 
-    if _manual_accepts(target_id, acceptance, candidate_digest):
+    manual = _manual_accepts(target_id, acceptance, candidate_digest, current_version)
+    if manual:
         level = "V4"
         evidence.append(
             f"acceptance:{target_id}@{acceptance.get('candidateDigest')}"
@@ -232,7 +261,7 @@ def _grade_one(
         level = "V0" if level != "V4" else level
     if multi and unbound:
         gaps.append(f"{target_id}: {unbound} passing check(s) did not declare target coverage")
-    if not usable and not _manual_accepts(target_id, acceptance, candidate_digest):
+    if not usable and not manual:
         gaps.append(f"{target_id}: no valid passing check for the current candidate")
     return TargetGrade(
         targetId=target_id,
@@ -242,8 +271,12 @@ def _grade_one(
         failed=failed,
         stale=stale,
         blocked=blocked,
-        source="manual" if _manual_accepts(target_id, acceptance, candidate_digest) else "check",
+        source="manual" if manual else "check",
     )
+
+
+def _repo(value: Any) -> str:
+    return str(value or ".").replace("\\", "/").strip().strip("/") or "."
 
 
 def _key(run: dict[str, Any]) -> tuple[str, str]:
@@ -255,10 +288,12 @@ def _reproduced(
     usable: Sequence[dict[str, Any]],
     baseline: Sequence[dict[str, Any]],
     candidate_digest: Optional[str],
+    current_version: str = "",
 ) -> bool:
     """V3：同一命令、同一环境、同一目标版本，修改前失败、修改后通过。
 
-    只比命令名不够——不同目标/不同环境下的同名命令不能互相证明。
+    只比命令名不够——不同目标/不同环境下的同名命令不能互相证明；
+    已知当前目标版本时，旧目标版本上的失败也不算"前失败"。
     """
     if candidate_digest is None:
         return False
@@ -267,6 +302,7 @@ def _reproduced(
         for run in baseline
         if run.get("result") == "failed" and _kind(run) in {"targeted", "build"}
         and _target_compatible(run, target_id)
+        and not (current_version and _target_version(run) and _target_version(run) != current_version)
     }
     if not failing:
         return False
@@ -302,11 +338,15 @@ def _target_compatible(run: dict[str, Any], target_id: str) -> bool:
 
 
 def _manual_accepts(
-    target_id: str, acceptance: Optional[dict[str, Any]], candidate_digest: Optional[str]
+    target_id: str,
+    acceptance: Optional[dict[str, Any]],
+    candidate_digest: Optional[str],
+    current_version: str = "",
 ) -> bool:
     """V4：明确通过 + 确认人 + 目标 + 目标版本 + 当前候选摘要，缺一不算。
 
     只有确认人一件事远不够：没有目标、没有版本、没有候选，等于无法追溯。
+    已知当前目标版本时必须与之相同：旧目标上的确认不能提升新目标。
     """
     if not acceptance:
         return False
@@ -318,7 +358,10 @@ def _manual_accepts(
         return False
     if str(acceptance.get("targetId") or "") != target_id:
         return False
-    if not acceptance.get("targetVersion") and not acceptance.get("targetDigest"):
+    accepted_version = str(acceptance.get("targetVersion") or acceptance.get("targetDigest") or "")
+    if not accepted_version:
+        return False
+    if current_version and accepted_version != current_version:
         return False
     bound = acceptance.get("candidateDigest")
     if candidate_digest is None or bound != candidate_digest:
