@@ -484,6 +484,57 @@ def test_l2_without_gap_hands_off_and_with_gap_investigates(tmp_path, monkeypatc
     assert set(progress["delegatedToAgent3"]) == {"A", "C"}
 
 
+@pytest.mark.parametrize("grouping", ["fixed", "cluster"])
+def test_skill_must_investigate_ticket_reaches_sdk_group(tmp_path, monkeypatch, grouping):
+    """F7：Skill 硬性要求调查的已定位单路径票，在 fixed/cluster 下都真的进 SDK 组。"""
+    from bugfix_contracts import BatchTicket, CodeKnowledge, DefectBatch
+    from bugfix_contracts.code_knowledge import Architecture, ArchModule, MatchCandidate
+    from bugfix_platform.agents.analyst.adaptive_route import RouteInput, decide_route
+    from bugfix_platform.agents.cartographer import investigation as inv
+    from bugfix_platform.sdk.cartography import CartographyRequest, CartographyResult
+
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = tmp_path / "repo"
+    work.mkdir()
+    ticket = {"defectId": "A", "title": "tA", "pool": "strict", "expectQuality": "explicit",
+              "observed": "x", "expected": "y", "steps": "open"}
+    route = decide_route(RouteInput(
+        ticket=BatchTicket.model_validate(ticket), located=True, localization_stop="found",
+        candidate_paths=("src/a.ts",), candidate_repos=(".",),
+        architecture=Architecture(modules=[ArchModule(id="src", path="src")]),
+        skill_force_l2=True, skill_must_investigate=True,
+    ))
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "posture": "alpha",
+        "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 1, "strict": 1},
+        "clusters": [], "tickets": [ticket],
+    })
+    knowledge = CodeKnowledge.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "p", "workDir": str(work),
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "defectCodeMatches": [{"defectId": "A", "candidates": [], "confidence": "low"}],
+    })
+    calls: list[list[str]] = []
+
+    def runner(request):
+        calls.append([t.defectId for t in request.defect_batch.tickets])
+        return CartographyResult(True, request.baseline.model_copy(update={
+            "partial": False,
+            "defectCodeMatches": [
+                m.model_copy(update={"investigationStatus": "complete", "searchedScopes": ["src"]})
+                for m in request.baseline.defectCodeMatches
+            ],
+        }), "sdk")
+
+    inv.investigate_groups(
+        CartographyRequest(str(work), batch, knowledge), runner, grouping=grouping,
+        route_by_id={"A": route.level}, needs_agent2={"A": route.needs_agent2},
+        probe_evidence={"evidence": {"A": {"scopes": ["filename"], "located": True, "candidates": [
+            MatchCandidate(repoPath=".", path="src/a.ts", source="grep")]}}},
+    )
+    assert calls and calls[-1] == ["A"]
+
+
 def test_real_localize_candidates_survive_handoff_without_manual_source_rewrite(tmp_path, monkeypatch):
     """R01：真实定位候选（source=localize + 片段/行号）必须能进入正式交接。
 

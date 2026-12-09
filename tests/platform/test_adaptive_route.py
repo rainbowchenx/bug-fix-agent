@@ -34,8 +34,12 @@ def _ticket(**overrides) -> BatchTicket:
 
 
 def _located(path: str = "src/HCBVideo/TimelineHeader.vue", *, repos=(".",), stop="found"):
+    from bugfix_contracts.code_knowledge import Architecture, ArchModule
+
+    module = ArchModule(id="video", path=path.rsplit("/", 1)[0])
     return {"located": True, "localization_stop": stop,
-            "candidate_paths": (path,), "candidate_repos": tuple(repos)}
+            "candidate_paths": (path,), "candidate_repos": tuple(repos),
+            "architecture": Architecture(modules=[module])}
 
 
 def test_local_ticket_with_verified_entry_is_L1_and_needs_no_agent2():
@@ -80,10 +84,18 @@ def test_confirmed_protocol_change_forces_L3():
 def test_cross_repo_evidence_forces_L3_but_repo_count_alone_does_not():
     cross = decide_route(RouteInput(
         ticket=_ticket(), candidate_paths=("hct/a.vue", "transport/b.vue"),
-        candidate_repos=("hct", "transport"), located=True, localization_stop="found",
+        candidate_repos=("hct", "transport"), strong_repos=("hct", "transport"),
+        located=True, localization_stop="found",
     ))
     assert cross.level == "L3"
     assert "cross_repo_evidence" in cross.decision.reasonCodes
+    # 一侧强命中加异仓软候选：不升 L3，留 L2 补查。
+    noisy = decide_route(RouteInput(
+        ticket=_ticket(), candidate_paths=("hct/a.vue", "transport/b.vue"),
+        candidate_repos=("hct", "transport"), strong_repos=("hct",),
+        located=True, localization_stop="found",
+    ))
+    assert noisy.level == "L2" and noisy.needs_agent2 is True
     # 多仓存在但只有单一归属路径：不因"仓库数"升 L3。
     single = decide_route(RouteInput(ticket=_ticket(), **_located(repos=("hct",))))
     assert single.level == "L1"
@@ -211,3 +223,112 @@ def test_candidate_spread_across_repos_alone_is_L2():
     assert route.level == "L2", route.decision.reasonCodes
     assert "cross_repo_evidence" not in route.decision.reasonCodes
     assert route.needs_agent2 is True, "没证据就要补查"
+
+
+def test_skill_must_investigate_enters_actual_investigation():
+    """F7：Skill 硬性要求调查时，已定位的单路径票也必须进调查组。"""
+    route = decide_route(RouteInput(ticket=_ticket(), skill_force_l2=True, skill_must_investigate=True,
+                                    **_located()))
+    assert route.level == "L2"
+    assert "skill_requires_investigation" in route.decision.reasonCodes
+    assert route.needs_agent2 is True
+    # 只禁止 L1：最低等级抬到 L2，但证据充分时可以交接。
+    floor = decide_route(RouteInput(ticket=_ticket(), skill_force_l2=True, **_located()))
+    assert floor.level == "L2" and "skill_forbids_l1" in floor.decision.reasonCodes
+
+
+def test_l1_needs_explicit_check_known_owner_and_module_scope():
+    """F8：省略 steps、检查、架构和仓归属时不能得到 L1。"""
+    bare = decide_route(RouteInput(
+        ticket=_ticket(steps=None), located=True, localization_stop="found",
+        candidate_paths=("src/HCBVideo/TimelineHeader.vue",),
+    ))
+    assert bare.level == "L2"
+    assert "low_cost_check_available" not in bare.decision.reasonCodes
+    no_steps = decide_route(RouteInput(ticket=_ticket(steps=None), **_located()))
+    assert no_steps.level == "L2" and "check_unavailable" in no_steps.decision.reasonCodes
+    no_module = _located()
+    no_module["architecture"] = None
+    unscoped = decide_route(RouteInput(ticket=_ticket(), **no_module))
+    assert unscoped.level == "L2" and "shared_scope_unknown" in unscoped.decision.reasonCodes
+    shell = decide_route(RouteInput(ticket=_ticket(), owner_unknown=True, **_located()))
+    assert shell.level == "L2" and "owner_unknown" in shell.decision.reasonCodes
+
+
+def _hit(rel: str, repo: str = ".", *, snippet: str | None = "code", weak: bool = False):
+    from bugfix_platform.agents.cartographer.localize import LocalizationHit
+
+    path = rel if repo == "." else rel.removeprefix(repo + "/")
+    return LocalizationHit(repo=repo, path=path, why="t", snippet=snippet, weak=weak)
+
+
+def _loc(*hits):
+    from bugfix_platform.agents.cartographer.localize import LocalizationResult
+
+    return LocalizationResult(candidates=list(hits), stop_reason="found")
+
+
+def _knowledge(matches=()):
+    from bugfix_contracts.code_knowledge import Architecture, ArchModule
+
+    return type("K", (), {
+        "defectCodeMatches": tuple(matches), "investigationProgress": {},
+        "architecture": Architecture(modules=[ArchModule(id="src", path="src")]),
+    })()
+
+
+def test_shared_signature_is_computed_on_localization_sets():
+    """F8：三票同定位、不同软匹配，同签名防护按定位集合判。"""
+    from bugfix_platform.agents.analyst.adaptive_route import (
+        route_from_knowledge,
+        shared_signatures_from_localizations,
+    )
+
+    results = [_loc(_hit("src/common.vue")) for _ in range(3)]
+    signatures = shared_signatures_from_localizations(results)
+    assert ("src/common.vue",) in signatures
+    soft = [DefectCodeMatch(defectId=f"D{i}", confidence="low",
+                            candidates=[{"path": f"src/own{i}.vue", "source": "grep"}]) for i in range(3)]
+    route = route_from_knowledge(ticket=_ticket(), knowledge=_knowledge(soft), localization=results[0],
+                                 shared_signatures=signatures)
+    assert route.level == "L2" and "shared_candidate_signature" in route.decision.reasonCodes
+
+
+def test_paths_and_repos_come_from_the_same_candidates():
+    """F8：同名异仓、单侧强证据加异仓噪声、双侧强证据。"""
+    from bugfix_platform.agents.analyst.adaptive_route import route_from_knowledge
+
+    noisy = _loc(_hit("a/src/x.vue", "a"), _hit("b/src/x.vue", "b", snippet=None, weak=True))
+    route = route_from_knowledge(ticket=_ticket(), knowledge=_knowledge(), localization=noisy,
+                                 shared_signatures=set(), known_repos=("a", "b"))
+    assert route.level == "L2" and "cross_repo_evidence" not in route.decision.reasonCodes
+    both = _loc(_hit("a/src/x.vue", "a"), _hit("b/src/y.vue", "b"))
+    route = route_from_knowledge(ticket=_ticket(), knowledge=_knowledge(), localization=both,
+                                 shared_signatures=set(), known_repos=("a", "b"))
+    assert route.level == "L3" and "cross_repo_evidence" in route.decision.reasonCodes
+    shell = _loc(_hit("src/x.vue"))
+    route = route_from_knowledge(ticket=_ticket(), knowledge=_knowledge(), localization=shell,
+                                 shared_signatures=set(), known_repos=("a", "b"))
+    assert route.level == "L2" and "owner_unknown" in route.decision.reasonCodes
+
+
+def test_codegraph_cold_init_waits_until_investigation_is_needed(monkeypatch):
+    """F9：分级只消费已就绪索引；全部直交时不做冷初始化。"""
+    from types import SimpleNamespace
+
+    from bugfix_platform.sdk import codegraph
+    from bugfix_platform.sdk.codegraph import CodeGraphStatus
+    from bugfix_platform.workflow.graph import _ensure_codegraph_for_investigation
+    from bugfix_platform.agents.cartographer.shared import SharedBaseline
+
+    calls = []
+    monkeypatch.setattr(codegraph, "ensure_codegraph", lambda *a, **k: calls.append(k) or CodeGraphStatus(ready=True))
+    fields = {name: None for name in SharedBaseline.__dataclass_fields__}
+    fields.update(work_dir=".", repo_roots=[], cg_status=CodeGraphStatus(ready=False), timings={})
+    shared = SharedBaseline(**fields)
+    all_l1 = SimpleNamespace(mode="adaptive", needs_agent2={"D1": False})
+    assert _ensure_codegraph_for_investigation(shared, all_l1) is shared and calls == []
+    some_l2 = SimpleNamespace(mode="adaptive", needs_agent2={"D1": False, "D2": True})
+    updated = _ensure_codegraph_for_investigation(shared, some_l2)
+    assert updated.cg_status.ready and len(calls) == 1
+    assert "codegraphColdStart" in updated.timings

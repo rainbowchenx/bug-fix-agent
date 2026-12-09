@@ -84,6 +84,8 @@ class SharedBaseline:
     cg_status: CodeGraphStatus
     fingerprint: str
     timings: dict[str, float] = field(default_factory=dict)
+    # 显式 overlay 目录（CLI/HTTP）：分级、调查、分析都要用同一份来源。
+    extra_skill_dirs: tuple[str, ...] = ()
 
     @property
     def architecture(self) -> Architecture:
@@ -128,12 +130,15 @@ def build_shared_baseline(
     cartography_profile: Optional[str] = None,
     extra_skill_dirs: Optional[Sequence[str | Path]] = None,
     fingerprint: bool = True,
+    init_codegraph: bool = True,
 ) -> SharedBaseline:
     """遍历 + 建图，产出共享基线。**不发起任何模型调用。**
 
     Args:
         fingerprint: 计算工作区摘要（缓存比对的依据）。大仓上这一步要走一
             遍盘，仅在需要共享/复用时打开。
+        init_codegraph: ``False`` 时只认已就绪索引、不做冷初始化（分级前用，
+            L1 不等建图；需要调查时由调用方再 ``ensure_codegraph``）。
     """
     timings: dict[str, float] = {}
 
@@ -182,7 +187,7 @@ def build_shared_baseline(
 
     # 建图（CodeGraph）属于共享基线：逐票调查复用同一份状态。
     started = time.monotonic()
-    cg_status = ensure_codegraph(work_dir, repo_roots)
+    cg_status = ensure_codegraph(work_dir, repo_roots, init_missing=None if init_codegraph else False)
     _mark("codegraph", started)
 
     digest = ""
@@ -207,6 +212,7 @@ def build_shared_baseline(
         cg_status=cg_status,
         fingerprint=digest,
         timings=timings,
+        extra_skill_dirs=tuple(str(path) for path in (extra_skill_dirs or ())),
     )
 
 

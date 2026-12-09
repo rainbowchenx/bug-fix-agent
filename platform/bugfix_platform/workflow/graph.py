@@ -358,6 +358,7 @@ def _plan_and_route(
         defect_batch=batch,
         cartography_profile=call_kwargs.get("cartography_profile"),
         extra_skill_dirs=call_kwargs.get("extra_skill_dirs"),
+        init_codegraph=False,
     )
     selected = select_tickets(batch, call_kwargs.get("ticket_ids"))
     baseline = baseline_knowledge(shared, matches=match_selected(shared, selected))
@@ -365,6 +366,7 @@ def _plan_and_route(
         shared=shared, knowledge=baseline, defect_batch=batch, mode=mode,
         ticket_ids=call_kwargs.get("ticket_ids"),
     )
+    shared = _ensure_codegraph_for_investigation(shared, plan)
     routed = dict(call_kwargs)
     routed["shared_baseline"] = shared
     # 只有 adaptive 才把等级注入执行参数。shadow 只旁观：调查集合与 off 相同。
@@ -373,6 +375,24 @@ def _plan_and_route(
         routed["probe_evidence"] = plan.probe_evidence
         routed["needs_agent2"] = plan.needs_agent2
     return plan, routed
+
+
+def _ensure_codegraph_for_investigation(shared: Any, plan: Any) -> Any:
+    """分级只消费已就绪索引；确有票要进调查时才允许冷初始化。"""
+    import time
+    from dataclasses import replace
+
+    from bugfix_platform.sdk.codegraph import ensure_codegraph
+
+    if shared.cg_status.ready or shared.cg_status.disabled:
+        return shared
+    if plan.mode == "adaptive" and plan.needs_agent2 and not any(plan.needs_agent2.values()):
+        return shared
+    started = time.monotonic()
+    status = ensure_codegraph(shared.work_dir, shared.repo_roots)
+    timings = dict(shared.timings)
+    timings["codegraphColdStart"] = round(time.monotonic() - started, 3)
+    return replace(shared, cg_status=status, timings=timings)
 
 
 def _record_routing(knowledge: Any, plan: Any) -> Any:

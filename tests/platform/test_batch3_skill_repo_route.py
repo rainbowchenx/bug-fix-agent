@@ -181,7 +181,7 @@ def test_skill_force_l2_blocks_local_fast_path():
         skill_force_l2=True,
     ))
     assert route.level == "L2"
-    assert "skill_requires_investigation" in route.decision.reasonCodes
+    assert "skill_forbids_l1" in route.decision.reasonCodes
 
 
 def test_located_without_candidate_paths_is_not_l1():
@@ -230,3 +230,71 @@ def test_parse_skill_route_constraints_reads_required_check(tmp_path: Path, monk
     constraints = parse_skill_route_constraints(skills)
     assert constraints["skill_force_l2"] is True
     assert "npm test -w camera" in constraints["concrete_checks"]
+
+
+def test_skill_examples_and_negations_do_not_force_investigation(tmp_path: Path, monkeypatch):
+    """F6：示例、否定句和代码块里的关键词不算约束。"""
+    monkeypatch.delenv("BUGFIX_SKILLS_DIR", raising=False)
+    work = ensure_git_repo(tmp_path / "repo")
+    overlay = tmp_path / "overlay"
+    _write_skill(overlay / "biz", "biz", (
+        "This repo does not require investigation for copy fixes.\n"
+        "例如：must investigate 只是示例写法。\n"
+        "```\nforce_l2: true\nrequired_check: rm -rf /\n```\n"
+    ))
+    constraints = parse_skill_route_constraints(discover_analyze_skills(work, extra_dirs=[overlay]))
+    assert constraints["skill_force_l2"] is False
+    assert constraints["skill_must_investigate"] is False
+    assert constraints["concrete_checks"] == ()
+
+
+def test_skill_frontmatter_hard_constraints_and_repo_scope(tmp_path: Path, monkeypatch):
+    """F6：结构字段区分禁止 L1 / 必须调查；仓内规则只作用于本仓的票。"""
+    monkeypatch.delenv("BUGFIX_SKILLS_DIR", raising=False)
+    shell = tmp_path / "shell"
+    shell.mkdir()
+    for repo, flag in (("a", "must_investigate"), ("b", "forbid_l1")):
+        folder = ensure_git_repo(shell / repo) / ".claude" / "skills" / f"rule-{repo}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: rule-{repo}\ndescription: rule\n{flag}: true\nrequired_checks:\n  - npm test -w {repo}\n---\nbody\n",
+            encoding="utf-8",
+        )
+    roots = discover_repo_roots(shell)
+    skills = discover_analyze_skills(shell, repo_roots=roots)
+    only_a = parse_skill_route_constraints(skills, repos=["a"])
+    only_b = parse_skill_route_constraints(skills, repos=["b"])
+    assert only_a["skill_must_investigate"] is True and only_a["concrete_checks"] == ("npm test -w a",)
+    assert only_b["skill_must_investigate"] is False and only_b["skill_force_l2"] is True
+    assert only_b["concrete_checks"] == ("npm test -w b",)
+
+
+def test_explicit_skill_dir_reaches_first_routing(tmp_path: Path, monkeypatch):
+    """F6：仅从 CLI/HTTP 指定的业务规则也要进首次分级。"""
+    from bugfix_contracts import DefectBatch
+    from bugfix_platform.agents.cartographer.shared import build_shared_baseline
+    from bugfix_platform.workflow.routing import plan_routes
+
+    monkeypatch.delenv("BUGFIX_SKILLS_DIR", raising=False)
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    work = ensure_git_repo(tmp_path / "repo")
+    overlay = tmp_path / "overlay"
+    folder = overlay / "biz"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: biz\ndescription: rule\nmust_investigate: true\n---\nbody\n", encoding="utf-8",
+    )
+    batch = DefectBatch.model_validate({
+        "schemaVersion": "0.4.0", "productLine": "hc", "posture": "alpha",
+        "generatedAt": "2026-12-09T00:00:00Z", "funnel": {"total": 1, "strict": 1}, "clusters": [],
+        "tickets": [_ticket().model_dump(exclude_none=True)],
+    })
+    shared = build_shared_baseline(work_dir=work, defect_batch=batch, extra_skill_dirs=[overlay])
+    assert shared.extra_skill_dirs == (str(overlay),)
+    from bugfix_platform.agents.cartographer.run import baseline_knowledge
+
+    plan = plan_routes(shared=shared, knowledge=baseline_knowledge(shared, matches=[]),
+                       defect_batch=batch, mode="adaptive")
+    constraints = plan.probe_evidence["evidence"]["D1"]["skillConstraints"]
+    assert constraints["mustInvestigate"] is True and constraints["applied"] == ["biz"]
+    assert plan.needs_agent2["D1"] is True

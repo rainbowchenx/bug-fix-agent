@@ -27,7 +27,8 @@ def _batch() -> DefectBatch:
         "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 2, "strict": 2},
         "clusters": [], "tickets": [
             {"defectId": "D1", "title": "previewUrl 拼接错误", "pool": "strict",
-             "expectQuality": "explicit", "observed": "预览打不开", "expected": "能打开"},
+             "expectQuality": "explicit", "observed": "预览打不开", "expected": "能打开",
+             "steps": "打开预览页"},
             {"defectId": "D2", "title": "无关问题", "pool": "strict",
              "expectQuality": "explicit", "observed": "a", "expected": "b"},
         ],
@@ -89,15 +90,17 @@ def test_adaptive_hands_off_l1_without_model(tmp_path, monkeypatch):
     monkeypatch.delenv("BUGFIX_ROUTING_MODE", raising=False)
     work = _repo(tmp_path)
     batch = _batch()
+    from bugfix_contracts.code_knowledge import Architecture, ArchModule
+
     knowledge = _knowledge(work)
-    knowledge = knowledge.model_copy(update={"architecture": None})
+    knowledge = knowledge.model_copy(update={"architecture": Architecture(modules=[ArchModule(id="src", path="src")])})
     shared = build_shared_baseline(work_dir=work, defect_batch=batch, cartography_profile="device_web")
     plan = plan_routes(
         shared=shared, knowledge=knowledge, defect_batch=batch, mode="adaptive",
     )
     assert plan.mode == "adaptive"
     assert set(plan.routes) == {"D1", "D2"}
-    # D1 有代码级证据、单仓、无消费者 → L1 直交。
+    # D1 有代码级证据、单仓、模块已知无共享、票面有复现步骤 → L1 直交。
     assert plan.routes["D1"] == "L1"
     assert plan.needs_agent2["D1"] is False
     assert plan.probe_evidence["evidence"]["D1"]["located"] is True

@@ -99,7 +99,11 @@ def plan_routes(
     """
     import time
 
-    from bugfix_platform.agents.analyst.adaptive_route import POLICY_VERSION, route_from_knowledge
+    from bugfix_platform.agents.analyst.adaptive_route import (
+        POLICY_VERSION,
+        route_from_knowledge,
+        shared_signatures_from_localizations,
+    )
     from bugfix_platform.agents.cartographer.localize import localize_ticket
     from bugfix_platform.sdk.skill_inject import (
         discover_analyze_skills,
@@ -116,32 +120,44 @@ def plan_routes(
         if not wanted or ticket.defectId in wanted
     ]
     rooted = getattr(shared, "repo_roots", ()) or ()
-    skill_constraints = parse_skill_route_constraints(
-        discover_analyze_skills(
-            getattr(shared, "work_dir", ""),
-            repo_roots=rooted,
-            extra_dirs=getattr(shared, "extra_skill_dirs", None),
-        )
+    known_repos = tuple(str(getattr(root, "path", root) or ".") for root in rooted)
+    skills = discover_analyze_skills(
+        getattr(shared, "work_dir", ""),
+        repo_roots=rooted,
+        extra_dirs=getattr(shared, "extra_skill_dirs", None) or None,
     )
     started = time.monotonic()
     routes: dict[str, str] = {}
     needs: dict[str, bool] = {}
     evidence: dict[str, Any] = {}
     decisions: dict[str, Any] = {}
-    for ticket in tickets:
-        hit = localize_ticket(
+    hits = {
+        ticket.defectId: localize_ticket(
             ticket,
             work_dir=getattr(shared, "work_dir", ""),
             repo_roots=rooted,
             files_by_root=getattr(shared, "files_by_root", None),
             architecture=getattr(knowledge, "architecture", None),
         )
+        for ticket in tickets
+    }
+    # 同签名在实际用于判定的定位集合上一次算好，不按软匹配、也不逐票重扫全批。
+    signatures = shared_signatures_from_localizations(hits.values())
+    for ticket in tickets:
+        hit = hits[ticket.defectId]
+        ticket_repos = tuple(dict.fromkeys(
+            (candidate.repo.strip("/") or ".") for candidate in hit.candidates
+        ))
+        constraints = parse_skill_route_constraints(skills, repos=ticket_repos or None)
         route = route_from_knowledge(
             ticket=ticket,
             knowledge=knowledge,
             localization=hit,
-            skill_force_l2=bool(skill_constraints.get("skill_force_l2")),
-            concrete_checks=tuple(skill_constraints.get("concrete_checks") or ()),
+            shared_signatures=signatures,
+            known_repos=known_repos,
+            skill_force_l2=bool(constraints.get("skill_force_l2")),
+            skill_must_investigate=bool(constraints.get("skill_must_investigate")),
+            concrete_checks=tuple(constraints.get("concrete_checks") or ()),
         )
         level = route.level
         routes[ticket.defectId] = level
@@ -153,6 +169,13 @@ def plan_routes(
             "located": hit.located,
             "reads": hit.reads,
             "candidates": [candidate.as_candidate() for candidate in hit.candidates[:5]],
+            "alternatives": list(hit.alternatives),
+            "skillConstraints": {
+                "applied": list(constraints.get("applied") or ()),
+                "forbidL1": bool(constraints.get("skill_force_l2")),
+                "mustInvestigate": bool(constraints.get("skill_must_investigate")),
+                "checks": list(constraints.get("concrete_checks") or ()),
+            },
         }
         decisions[ticket.defectId] = route.decision
     elapsed = time.monotonic() - started

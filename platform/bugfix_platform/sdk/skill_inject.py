@@ -828,23 +828,114 @@ def repair_skill_is_loaded(
     return any(skill.name == item or skill.name in item for item in reads)
 
 
-def parse_skill_route_constraints(skills: Sequence[InjectedSkill]) -> dict:
-    """从 overlay Skill 正文抽出可影响分级的短约束（缺省空）。"""
-    force_l2 = False
+_FORBID_L1_RE = re.compile(r"(?i)(?:force[_-]?l2|forbid[_-]?l1|禁止\s*(?:走\s*)?L1)")
+_MUST_INVESTIGATE_RE = re.compile(r"(?i)(?:require[_-]?investigation|must[_-]?investigate|must\s+investigate|必须(?:先)?调查)")
+_NEGATION_RE = re.compile(
+    r"(?i)(?:\bnot\b|\bnever\b|\bno\b|don't|doesn't|\bexample\b|e\.g\.|例如|示例|比如|不要|无需|不需要|不必|不用|并非|不是)"
+)
+_CHECK_LINE_RE = re.compile(r"(?im)^\s*(?:[-*]\s*)?(?:required_check|check_command|检查命令)\s*[:=]\s*(.+)$")
+
+
+def skill_applies_to_repos(skill: InjectedSkill, repos: Sequence[str] | None) -> bool:
+    """工作区级 Skill（repoId ``.``）对所有票适用；仓内 Skill 只适用于该仓的票。"""
+    repo_id = (skill.repoId or ".").strip("/") or "."
+    if repo_id == ".":
+        return True
+    wanted = {(str(r).strip("/") or ".") for r in (repos or ())}
+    return repo_id in wanted
+
+
+def parse_skill_route_constraints(
+    skills: Sequence[InjectedSkill], *, repos: Sequence[str] | None = None,
+) -> dict:
+    """从 overlay Skill 抽出影响分级的硬约束（缺省空）。
+
+    结构字段优先：frontmatter ``forbid_l1`` / ``must_investigate`` /
+    ``required_checks``。正文只认指令行：围栏代码块、否定句与示例句一律忽略。
+    给了 ``repos`` 时只取适用于这些物理仓的 Skill。
+    """
+    forbid_l1 = False
+    must_investigate = False
     required_checks: list[str] = []
+    applied: list[str] = []
     for skill in skills:
         if skill.source == "package":
             continue
-        text = f"{skill.description}\n{skill.body}"
-        if re.search(r"(?i)(?:force[_-]?l2|require[_-]?investigation|禁止\s*L1|must\s+investigate)", text):
-            force_l2 = True
-        for match in re.finditer(
-            r"(?im)^(?:required_check|check_command|检查命令)\s*[:=]\s*(.+)$", text
-        ):
+        if repos is not None and not skill_applies_to_repos(skill, repos):
+            continue
+        hit = False
+        fm, _ = _split_frontmatter(_read_skill_text(skill))
+        if _frontmatter_bool(fm, "forbid_l1"):
+            forbid_l1 = hit = True
+        if _frontmatter_bool(fm, "must_investigate"):
+            must_investigate = hit = True
+        for check in _frontmatter_list(fm, "required_checks"):
+            required_checks.append(check)
+            hit = True
+        for line in _directive_lines(f"{skill.description}\n{skill.body}"):
+            if _MUST_INVESTIGATE_RE.search(line):
+                must_investigate = hit = True
+            elif _FORBID_L1_RE.search(line):
+                forbid_l1 = hit = True
+        for match in _CHECK_LINE_RE.finditer(_strip_fences(skill.body)):
             value = match.group(1).strip().strip("`\"'")
             if value:
                 required_checks.append(value)
+                hit = True
+        if hit:
+            applied.append(skill.name)
     return {
-        "skill_force_l2": force_l2,
+        "skill_force_l2": forbid_l1 or must_investigate,
+        "skill_must_investigate": must_investigate,
         "concrete_checks": tuple(dict.fromkeys(required_checks)),
+        "applied": tuple(dict.fromkeys(applied)),
     }
+
+
+def _read_skill_text(skill: InjectedSkill) -> str:
+    try:
+        return skill.skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _strip_fences(text: str) -> str:
+    return re.sub(r"(?s)```.*?```|~~~.*?~~~", "", text)
+
+
+def _directive_lines(text: str) -> list[str]:
+    lines = []
+    for line in _strip_fences(text).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(">"):
+            continue
+        if _NEGATION_RE.search(stripped):
+            continue
+        lines.append(stripped)
+    return lines
+
+
+def _frontmatter_bool(fm: str, key: str) -> bool:
+    value = _frontmatter_scalar(fm, key) or _frontmatter_scalar(fm, f"  {key}")
+    return value.strip().lower() in {"true", "yes", "1", "on"}
+
+
+def _frontmatter_list(fm: str, key: str) -> list[str]:
+    out: list[str] = []
+    lines = fm.splitlines()
+    for index, line in enumerate(lines):
+        m = re.match(rf"^(\s*){re.escape(key)}:\s*(.*)$", line)
+        if not m:
+            continue
+        rest = m.group(2).strip()
+        if rest:
+            raw = rest.strip("[]")
+            out.extend(p.strip().strip("\"'") for p in raw.split(",") if p.strip().strip("\"'"))
+            continue
+        indent = len(m.group(1))
+        for nxt in lines[index + 1:]:
+            item = re.match(r"^(\s+)-\s+(\S.*)$", nxt)
+            if not item or len(item.group(1)) <= indent:
+                break
+            out.append(item.group(2).strip().strip("\"'"))
+    return out

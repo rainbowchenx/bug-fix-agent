@@ -36,6 +36,9 @@ def _ticket(**overrides) -> BatchTicket:
 
 
 def _decision(ticket_id: str = "D1", **kwargs):
+    from bugfix_contracts.code_knowledge import Architecture, ArchModule
+
+    kwargs.setdefault("architecture", Architecture(modules=[ArchModule(id="src", path="src")]))
     return decide_route(RouteInput(
         ticket=_ticket(defectId=ticket_id), located=True, localization_stop="found",
         candidate_paths=("src/a.vue",), candidate_repos=(".",), **kwargs,

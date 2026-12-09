@@ -22,7 +22,7 @@ from bugfix_contracts import BatchTicket
 from bugfix_contracts.code_knowledge import Architecture, DefectCodeMatch
 from bugfix_contracts.routing import RouteDecision
 
-POLICY_VERSION = "adaptive-route/1.1"
+POLICY_VERSION = "adaptive-route/1.2"
 # 与 cartography 选票阈值对齐：跨票完全相同的候选集不能当唯一落点。
 SHARED_SIGNATURE_MIN_TICKETS = 3
 
@@ -44,6 +44,10 @@ class RouteInput:
     localization_stop: Optional[str] = None
     candidate_paths: tuple[str, ...] = ()
     candidate_repos: tuple[str, ...] = ()
+    # 有代码级（非弱）命中的物理仓；跨仓 L3 只认两侧都有强证据。
+    strong_repos: tuple[str, ...] = ()
+    # 候选落在工作区外壳、未知仓根：归属不明，不能当单一归属。
+    owner_unknown: bool = False
     # 已确认的跨界证据：必须来自真实引用，不能来自目录名。
     cross_boundary: tuple[str, ...] = ()
     shared_consumers: tuple[str, ...] = ()
@@ -61,8 +65,9 @@ class RouteInput:
     unresolved_questions: tuple[str, ...] = ()
     # 具体检查命令/计划；空则不得宣称 low_cost_check_available。
     concrete_checks: tuple[str, ...] = ()
-    # overlay Skill 约束：强制不要走 L1。
+    # overlay Skill 约束：forbid_l1 只抬最低等级；must_investigate 必须进实际调查组。
     skill_force_l2: bool = False
+    skill_must_investigate: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,12 +114,21 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
         )
 
     # 其余都归 L2：入口不明 / 多候选 / 影响范围未知 / Skill 强制调查。
-    if data.skill_force_l2:
+    if data.skill_must_investigate:
         reasons.append("skill_requires_investigation")
-        question = "业务 Skill 要求先调查，不能走局部 L1。"
+        question = "业务 Skill 要求先调查，不能直接交接。"
+    elif data.skill_force_l2:
+        reasons.append("skill_forbids_l1")
+        question = "业务 Skill 禁止局部 L1，按 L2 处理。"
+    elif data.located and not _owner_known(data):
+        reasons.append("owner_unknown")
+        question = "候选所在的物理仓无法确定；请确认归属仓。"
     elif data.located and not _concrete_checks(data):
         reasons.append("check_unavailable")
         question = "入口已定位，但缺少可执行的具体检查；请补充验证命令或 Skill 检查项。"
+    elif data.located and not _module_scope_known(data):
+        reasons.append("shared_scope_unknown")
+        question = "候选不在任何已知模块内，无法排除共享消费者；需要先确认影响范围。"
     elif data.located:
         reasons.append("multiple_candidates")
         question = "请确认哪个入口/归属仓是本次要修的目标（候选见 evidenceRefs）。"
@@ -131,7 +145,12 @@ def decide_route(data: RouteInput) -> AdaptiveRoute:
         reasons.append("shared_consumers_unknown_scope")
         question = "这个能力被哪些子应用或宿主复用？需要先确认影响范围。"
     # 有缺口才补查：影响范围未知、跨物理仓，或压根没定位到入口（还要再去搜）。
-    needs_agent2 = bool(data.shared_consumers) or len(_physical_repos(data)) > 1 or not data.located
+    needs_agent2 = (
+        data.skill_must_investigate
+        or bool(data.shared_consumers)
+        or len(_physical_repos(data)) > 1
+        or not data.located
+    )
     if needs_agent2:
         reasons.append("needs_agent2_followup")
     if data.architecture is not None and "profile-unknown" in (
@@ -204,11 +223,10 @@ def _confirmed_cross_boundary(data: RouteInput) -> list[str]:
     boundaries = {b for b in data.cross_boundary if b}
     if boundaries & CROSS_BOUNDARY_BOUNDARIES:
         reasons.append("cross_process_evidence")
-    # 候选散落在多个物理仓只是"可能跨仓"，不是已确认的跨界改动：
-    # 候选是匹配噪声，不能凭它把票升到 L3（否则一个仓两颗候选就全变 L3）。
-    if len(_physical_repos(data)) > 1 and (
-        data.located or data.shared_consumers or data.protocol_change or boundaries
-    ):
+    # 候选散落在多个物理仓只是"可能跨仓"：一侧强命中加异仓软候选不升 L3。
+    # 只有两侧都有代码级证据，或多仓同时伴随协议/跨界信号才算已确认跨仓。
+    strong = {("." if r in {"", "."} else r) for r in (str(x).strip().strip("/") for x in data.strong_repos)}
+    if len(strong) > 1 or (len(_physical_repos(data)) > 1 and (data.protocol_change or boundaries)):
         reasons.append("cross_repo_evidence")
     if data.protocol_change:
         reasons.append("protocol_change")
@@ -221,25 +239,48 @@ def _confirmed_cross_boundary(data: RouteInput) -> list[str]:
 
 
 def _concrete_checks(data: RouteInput) -> tuple[str, ...]:
-    """显式检查优先；否则用票面复现或已核实入口作为检查计划。"""
+    """显式检查优先；否则只认票面可执行的人工复现（有步骤且有预期）。
+
+    文件名不能说明验证动作、观察值和环境：不再用已定位入口自动拼检查。
+    """
     if data.concrete_checks:
         return tuple(data.concrete_checks)
     ticket = data.ticket
     if (ticket.steps or "").strip() and (ticket.expected or "").strip():
         return (f"ticket-repro:{ticket.defectId}",)
-    # 常见票只有 expected/observed、没有 steps：入口已由 content 核实即可作为局部检查依据。
-    if data.located and data.candidate_paths and (ticket.expected or "").strip():
-        return (f"entry-verify:{data.candidate_paths[0]}",)
     return ()
 
 
+def _owner_known(data: RouteInput) -> bool:
+    return bool(data.candidate_repos) and not data.owner_unknown
+
+
+def _module_scope_known(data: RouteInput) -> bool:
+    """每个候选都落在已知模块内，才谈得上"无共享消费者"。"""
+    modules = getattr(data.architecture, "modules", None) or () if data.architecture is not None else ()
+    if not modules or not data.candidate_paths:
+        return False
+    for path in data.candidate_paths:
+        norm = str(path).replace("\\", "/").lstrip("./")
+        if not any(_module_covers(module, norm) for module in modules):
+            return False
+    return True
+
+
+def _module_covers(module: Any, norm: str) -> bool:
+    mod_path = str(getattr(module, "path", "") or ".").replace("\\", "/").strip("/")
+    return mod_path in {"", "."} or norm == mod_path or norm.startswith(mod_path + "/")
+
+
 def _local_fast_check(data: RouteInput) -> bool:
-    """L1 条件：入口已由源码对应、单一归属、无共享消费者、有具体检查。"""
-    if data.skill_force_l2:
+    """L1 条件：入口已由源码对应、归属已知且单一、模块范围已知且无共享、有具体检查。"""
+    if data.skill_force_l2 or data.skill_must_investigate:
         return False
     if not data.located:
         return False
-    if len(_physical_repos(data)) > 1:
+    if not _owner_known(data) or len(_physical_repos(data)) > 1:
+        return False
+    if not _module_scope_known(data):
         return False
     if data.shared_consumers:
         return False
@@ -391,32 +432,43 @@ def route_from_knowledge(
     ticket: BatchTicket,
     knowledge: Any,
     localization: Any = None,
+    shared_signatures: Optional[set[tuple[str, ...]]] = None,
+    known_repos: Sequence[str] = (),
     **kwargs: Any,
 ) -> AdaptiveRoute:
-    """从已有产物组装输入：``code-knowledge`` + 轻量定位结果。"""
+    """从已有产物组装输入：``code-knowledge`` + 轻量定位结果。
+
+    路径、物理仓、强证据仓来自同一组逐票候选：有定位命中就全用定位命中，
+    否则全用软匹配，不再路径取一套、仓取另一套。
+    """
     match = next(
         (m for m in getattr(knowledge, "defectCodeMatches", ()) if m.defectId == ticket.defectId),
         None,
     )
     architecture = getattr(knowledge, "architecture", None)
-    candidate_paths: tuple[str, ...] = tuple(
-        getattr(hit, "rel", "") for hit in getattr(localization, "candidates", ()) if getattr(hit, "rel", "")
-    ) or tuple(
-        _match_candidate_rel(c) for c in (getattr(match, "candidates", ()) or ())
-        if _match_candidate_rel(c)
-    )
-    # 仓身份只认候选自带的 repoPath（物理仓）；没有候选时才退回单仓。
-    candidate_repos = tuple(dict.fromkeys(
-        str(getattr(c, "repoPath", "") or ".").strip().strip("/") or "."
-        for c in (getattr(match, "candidates", ()) or ())
-    )) or (".",)
+    hits = [hit for hit in getattr(localization, "candidates", ()) or () if getattr(hit, "rel", "")]
+    if hits:
+        candidate_paths: tuple[str, ...] = tuple(hit.rel for hit in hits)
+        candidate_repos = tuple(dict.fromkeys(_repo_id(getattr(hit, "repo", ".")) for hit in hits))
+        strong_repos = tuple(dict.fromkeys(
+            _repo_id(getattr(hit, "repo", ".")) for hit in hits
+            if getattr(hit, "snippet", None) and not getattr(hit, "weak", False)
+        ))
+    else:
+        soft = [c for c in (getattr(match, "candidates", ()) or ()) if _match_candidate_rel(c)]
+        candidate_paths = tuple(_match_candidate_rel(c) for c in soft)
+        candidate_repos = tuple(dict.fromkeys(_repo_id(getattr(c, "repoPath", ".")) for c in soft))
+        strong_repos = ()
+    known = {_repo_id(r) for r in known_repos}
+    owner_unknown = len(known) > 1 and any(repo not in known for repo in candidate_repos)
     located = bool(getattr(localization, "located", False)) if localization is not None else False
     localization_stop = (
         getattr(localization, "stop_reason", None) if localization is not None else None
     )
     # 跨票同签名候选：降为未定位，避免噪声当唯一落点（可达性诊断 R1）。
-    shared_sigs = _shared_candidate_signatures(getattr(knowledge, "defectCodeMatches", ()) or ())
-    if candidate_paths and _path_signature(candidate_paths) in shared_sigs:
+    if shared_signatures is None:
+        shared_signatures = _shared_candidate_signatures(getattr(knowledge, "defectCodeMatches", ()) or ())
+    if candidate_paths and _path_signature(candidate_paths) in shared_signatures:
         located = False
         localization_stop = "shared_signature"
     shared, cross, protocol = _scope_from_architecture(architecture, candidate_paths)
@@ -432,11 +484,29 @@ def route_from_knowledge(
         localization_stop=localization_stop,
         candidate_paths=candidate_paths,
         candidate_repos=candidate_repos,
+        strong_repos=strong_repos,
+        owner_unknown=owner_unknown,
         baseline_fingerprint=getattr(knowledge, "investigationProgress", {})
             .get("sharedBaseline", {}).get("fingerprint", "") if isinstance(
                 getattr(knowledge, "investigationProgress", {}), dict) else "",
         **kwargs,
     ))
+
+
+def _repo_id(value: Any) -> str:
+    return str(value or ".").replace("\\", "/").strip().strip("/") or "."
+
+
+def shared_signatures_from_localizations(results: Iterable[Any]) -> set[tuple[str, ...]]:
+    """在定位命中集合上统计同签名（与 ``route_from_knowledge`` 判定用的是同一组候选）。"""
+    counts: dict[tuple[str, ...], int] = {}
+    for result in results:
+        sig = _path_signature([
+            getattr(hit, "rel", "") for hit in getattr(result, "candidates", ()) or ()
+        ])
+        if sig:
+            counts[sig] = counts.get(sig, 0) + 1
+    return {sig for sig, n in counts.items() if n >= SHARED_SIGNATURE_MIN_TICKETS}
 
 
 def _match_candidate_rel(candidate: Any) -> str:
