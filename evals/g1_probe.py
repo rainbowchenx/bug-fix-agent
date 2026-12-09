@@ -35,6 +35,8 @@ DEMO = Path(r"E:\working_code_webfront\bug-fix-demo-project")
 REPOS: dict[str, tuple[Path, str]] = {
     "hct": (DEMO / "hct", "micro_frontend"),
     "led": (DEMO / "led", "electron_node"),
+    # device_web 原工作仓（transport）已放出；G2 用独立 worktree 副本，须显式 --work-dir
+    "device_web": (DEMO / "_g2-device-web", "device_web"),
 }
 
 
@@ -163,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cartography-max-turns", type=int, default=None)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--api-key", default=None, help="覆盖凭据（默认用 settings.json 里的）")
+    parser.add_argument("--codegraph", default="off", choices=["off", "on"],
+                        help="G2 要求 on（真实索引）；缺省 off 以免在业务仓留 .codegraph")
+    parser.add_argument("--env", action="append", default=[], metavar="K=V", help="额外环境变量")
     args = parser.parse_args(argv)
 
     work, mapped_profile = REPOS[args.repo]
@@ -184,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     env = {
         **os.environ,
         **_model_env(),
-        "BUGFIX_CODEGRAPH": os.environ.get("BUGFIX_CODEGRAPH", "0"),
+        "BUGFIX_CODEGRAPH": "1" if args.codegraph == "on" else "0",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONPATH": os.pathsep.join([str(ROOT / "platform"), str(ROOT / "contracts"), str(ROOT)]),
     }
@@ -192,10 +197,15 @@ def main(argv: list[str] | None = None) -> int:
         env["ANTHROPIC_API_KEY"] = args.api_key
     if args.analyze_max_turns is not None:
         env["BUGFIX_ANALYZE_MAX_TURNS"] = str(args.analyze_max_turns)
+    for item in args.env:
+        key, _, value = item.partition("=")
+        if key:
+            env[key] = value
     if args.cartography_max_turns is not None:
         env["BUGFIX_CARTOGRAPHY_MAX_TURNS"] = str(args.cartography_max_turns)
 
-    batch = ROOT / "_baseline_runs" / f"{args.repo}-defect-batch.json"
+    batch_name = {"device_web": "transport"}.get(args.repo, args.repo)
+    batch = ROOT / "_baseline_runs" / f"{batch_name}-defect-batch.json"
     command = [
         sys.executable, "-P", "-m", "bugfix_platform.cli", "run",
         "--work-dir", str(work),
@@ -215,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         "profileMatchesMapping": profile == mapped_profile,
         "defectId": args.defect_id,
         "routingMode": args.routing_mode,
+        "codegraph": args.codegraph,
         "modes": {"cartography": args.cartography_mode, "analyze": args.analyze_mode},
         "budgets": {
             "analyzeMaxTurns": args.analyze_max_turns,
