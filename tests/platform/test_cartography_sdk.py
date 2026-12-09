@@ -1025,3 +1025,82 @@ def test_hitting_turn_cap_still_emits_structured_output(tmp_path, monkeypatch):
     assert response.repair_parsed is not None
     assert ticket_id in investigated_ids_from_parsed(response.repair_parsed)
     assert response.repair_ids == [ticket_id]
+
+
+def test_closing_call_offers_no_tools_and_denies_any_attempt(tmp_path, monkeypatch):
+    """F5：收尾不能复用调查工具；模型尝试 Read/Grep/MCP 时一律拒绝。"""
+    import anyio
+    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
+
+    from bugfix_platform.sdk.cartography import CartographyRequest, _output_only_hooks, query_cartography
+
+    hooks = _output_only_hooks()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    batch = _batch()
+    ticket_id = batch.tickets[0].defectId
+    options_seen: list = []
+
+    async def query(*, prompt, options):
+        options_seen.append(options)
+        payload = None
+        if options.resume:
+            payload = {"defectCodeMatches": [{"defectId": ticket_id, "candidates": [{"path": "app/boot.py"}]}]}
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=1, session_id="s1", structured_output=payload, result="",
+        )
+
+    _install_fake_sdk(monkeypatch, ClaudeAgentOptions, query, ResultMessage)
+    query_cartography(CartographyRequest(
+        work_dir=str(tmp_path), defect_batch=batch, baseline=_knowledge_with_matches(tmp_path, []),
+    ))
+    closing = options_seen[-1]
+    assert closing.resume == "s1"
+    assert closing.allowed_tools == []
+    assert {"Read", "Grep", "Glob", "Bash"} <= set(closing.disallowed_tools)
+    assert not closing.mcp_servers
+    for tool in ("Read", "Grep", "mcp__codegraph__codegraph_explore"):
+        decision = anyio.run(closing.can_use_tool, tool, {"file_path": "x"}, None)
+        assert type(decision).__name__ == "PermissionResultDeny"
+    hook = hooks["PreToolUse"][0]
+    assert hook.matcher == ".*"
+    for tool in ("Read", "Grep", "mcp__codegraph__codegraph_explore"):
+        denied = anyio.run(hook.hooks[0], {"tool_name": tool}, "t1", None)
+        assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_contentless_ticket_triggers_closing_and_is_replaced(tmp_path, monkeypatch):
+    """F5：只回票号/空数组不算完成，按缺口发收尾，收尾结果替换空壳。"""
+    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
+
+    from bugfix_platform.sdk.cartography import tickets_needing_closing
+
+    assert tickets_needing_closing(
+        {"defectCodeMatches": [{"defectId": "D1", "candidates": [], "facts": []},
+                               {"defectId": "D2", "ruledOut": ["race"]}]},
+        ["D1", "D2", "D3"],
+    ) == ["D1", "D3"]
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    batch = _batch()
+    ticket_id = batch.tickets[0].defectId
+    prompts: list[str] = []
+
+    async def query(*, prompt, options):
+        prompts.append(prompt)
+        item = {"defectId": ticket_id, "candidates": [], "facts": []}
+        if options.resume:
+            item = {"defectId": ticket_id, "candidates": [{"path": "app/boot.py"}], "confidence": "low"}
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=1, session_id="s1", structured_output={"defectCodeMatches": [item]}, result="",
+        )
+
+    _install_fake_sdk(monkeypatch, ClaudeAgentOptions, query, ResultMessage)
+    from bugfix_platform.sdk.cartography import CartographyRequest, query_cartography
+
+    response = query_cartography(CartographyRequest(
+        work_dir=str(tmp_path), defect_batch=batch, baseline=_knowledge_with_matches(tmp_path, []),
+    ))
+    assert len(prompts) == 2 and response.repair_ids == [ticket_id]
+    assert response.repair_status == "returned"

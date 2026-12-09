@@ -187,6 +187,9 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
     if response.repair_parsed is not None:
         repair = normalize_group_matches(response.repair_parsed, requested_ids=set(response.repair_ids),
                                          raw_ref=response.repair_ref)
+        # 收尾只为缺票或空内容票发起；同票以收尾结果替换主调用的空壳。
+        repaired = {match.defectId for match in repair.accepted}
+        group.accepted = [match for match in group.accepted if match.defectId not in repaired]
         group.accepted.extend(repair.accepted)
         group.issues.extend(repair.issues)
         group.field_refs.update(repair.field_refs)

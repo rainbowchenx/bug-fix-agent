@@ -272,6 +272,39 @@ async def _can_use_cartography_tool(
     return PermissionResultAllow()
 
 
+CLOSING_DISALLOWED_TOOLS = ["Read", "Grep", "Glob", "Bash", "Skill", "Agent", "Task", "ToolSearch", "WebFetch", "WebSearch"]
+_CLOSING_DENY_REASON = "Closing turn: return the JSON envelope from evidence already collected; no tools."
+
+
+def _output_only_hooks() -> dict[str, list[Any]]:
+    try:
+        from claude_agent_sdk import HookMatcher
+    except ImportError:
+        return {}
+
+    async def deny_all(_hook_input: Any, _tool_use_id: str | None, _ctx: Any) -> dict[str, Any]:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": _CLOSING_DENY_REASON,
+            }
+        }
+
+    from bugfix_platform.sdk.claude_cli import hook_on_failure_supported
+
+    matcher_kwargs: dict[str, Any] = {"matcher": ".*", "hooks": [deny_all]}
+    if hook_on_failure_supported():
+        matcher_kwargs["on_failure"] = "block"
+    return {"PreToolUse": [HookMatcher(**matcher_kwargs)]}
+
+
+async def _deny_closing_tool(_tool_name: str, _input_data: dict[str, Any], _context: Any) -> Any:
+    from claude_agent_sdk.types import PermissionResultDeny
+
+    return PermissionResultDeny(message=_CLOSING_DENY_REASON)
+
+
 def is_weak_match(match: Any, entry_points: list[str] | None = None) -> bool:
     """Whether SDK should try to improve this ticket's candidates.
 
@@ -409,23 +442,40 @@ def query_cartography(
 
     project = req.project_mcp
 
-    def _make_options(*, resume: str | None = None, turns: Optional[int] = None) -> Any:
-        hooks = None if project.full_access else _cartography_hooks()
-        tools = cartography_allowed_tools()
-        if not hooks:
-            tools = [name for name in tools if name != "Bash"]
-        kwargs: dict[str, Any] = {
-            "cwd": req.work_dir,
-            "system_prompt": system_prompt,
-            "allowed_tools": [*tools, *project.allowed_tools()],
-            "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if project.full_access else list(DISALLOWED_TOOLS),
-            "permission_mode": "dontAsk",
-            "max_turns": turns if turns is not None else main_turns,
-            "model": model,
-            "can_use_tool": _can_use_cartography_tool,
-            "hooks": hooks,
-        }
-        kwargs.update(project.sdk_options(req.work_dir, cg))
+    def _make_options(
+        *, resume: str | None = None, turns: Optional[int] = None, output_only: bool = False,
+    ) -> Any:
+        if output_only:
+            # 收尾只把已有证据写成 JSON：不挂 MCP、不放行任何检索工具。
+            hooks = _output_only_hooks()
+            kwargs: dict[str, Any] = {
+                "cwd": req.work_dir,
+                "system_prompt": system_prompt,
+                "allowed_tools": [],
+                "disallowed_tools": [*DISALLOWED_TOOLS, *CLOSING_DISALLOWED_TOOLS],
+                "permission_mode": "dontAsk",
+                "max_turns": turns if turns is not None else main_turns,
+                "model": model,
+                "can_use_tool": _deny_closing_tool,
+                "hooks": hooks,
+            }
+        else:
+            hooks = None if project.full_access else _cartography_hooks()
+            tools = cartography_allowed_tools()
+            if not hooks:
+                tools = [name for name in tools if name != "Bash"]
+            kwargs = {
+                "cwd": req.work_dir,
+                "system_prompt": system_prompt,
+                "allowed_tools": [*tools, *project.allowed_tools()],
+                "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if project.full_access else list(DISALLOWED_TOOLS),
+                "permission_mode": "dontAsk",
+                "max_turns": turns if turns is not None else main_turns,
+                "model": model,
+                "can_use_tool": _can_use_cartography_tool,
+                "hooks": hooks,
+            }
+            kwargs.update(project.sdk_options(req.work_dir, cg))
         kwargs.update(trace.sdk_options(ClaudeAgentOptions))
         if resume:
             kwargs["resume"] = resume
@@ -615,8 +665,7 @@ def query_cartography(
             artifact_error = artifact_error or str(err)
 
     parsed, parsed_ref = _parse_session_json(structured, texts, "response.json")
-    returned = Counter(investigated_ids_from_parsed(parsed))
-    missing = [defect_id for defect_id in prompt_ids if returned[defect_id] != 1]
+    missing = tickets_needing_closing(parsed, prompt_ids)
     repair_parsed, repair_ref, repair_status = None, "repair-response.json", None
     # 兜底额度只看主调用让出了多少（见 ``salvage_turns_for``），不再拿
     # ``num_turns`` 去减 ``--max-turns``。
@@ -631,7 +680,7 @@ def query_cartography(
     can_repair = (needs_repair and session_id and salvage_turns > 0
                   and terminal != "max_budget_usd" and not cost_budget_stop
                   and (req.deadline is None or time.monotonic() < req.deadline))
-    repair_opts = _make_options(resume=session_id, turns=salvage_turns) if can_repair else None
+    repair_opts = _make_options(resume=session_id, turns=salvage_turns, output_only=True) if can_repair else None
     if repair_opts is not None and getattr(repair_opts, "resume", None) != session_id:
         repair_status = "unsupported_resume"
         repair_opts = None
@@ -879,6 +928,29 @@ def _investigation_complete(match: DefectCodeMatch) -> bool:
         if snippet and validity == "reference_verified":
             return True
     return False
+
+
+_MATCH_CONTENT_KEYS = ("candidates", "facts", "ruledOut", "openQuestions", "hypotheses", "searchedScopes", "nextChecks")
+
+
+def tickets_needing_closing(parsed: dict[str, Any] | None, prompt_ids: list[str]) -> list[str]:
+    """缺票、重复票，或只有票号/空数组没有任何调查内容的票，都需要收尾。"""
+    returned = Counter(investigated_ids_from_parsed(parsed))
+    items = {
+        item["defectId"]: item
+        for item in (parsed or {}).get("defectCodeMatches") or []
+        if isinstance(item, dict) and isinstance(item.get("defectId"), str)
+    } if isinstance((parsed or {}).get("defectCodeMatches"), list) else {}
+    out = []
+    for defect_id in prompt_ids:
+        item = items.get(defect_id)
+        has_content = item is not None and (
+            bool(item.get("gap"))
+            or any(isinstance(item.get(key), list) and item[key] for key in _MATCH_CONTENT_KEYS)
+        )
+        if returned[defect_id] != 1 or not has_content:
+            out.append(defect_id)
+    return out
 
 
 def investigated_ids_from_parsed(parsed: dict[str, Any] | None) -> list[str]:

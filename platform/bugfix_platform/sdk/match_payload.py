@@ -46,9 +46,10 @@ def find_business_envelopes(
 def merge_business_envelopes(
     envelopes: list[tuple[dict[str, Any], str]],
 ) -> tuple[dict[str, Any], str]:
-    """按票合并多段调查对象：先到先得，冲突票隔离留给领域校验。
+    """按票合并多段调查对象；同票后段字段逐项并入，不整段丢弃。
 
-    共享顶层字段取首个非空；``defectCodeMatches`` 按 defectId 去重保留首次完整项。
+    共享顶层字段取首个非空；同票列表字段按元素并集（元素级校验留给领域归一化），
+    类型错误的字段不挡住另一段的同名有效字段；处置冲突写成待定问题。
     """
     if not envelopes:
         return {}, "none"
@@ -78,10 +79,64 @@ def merge_business_envelopes(
             if defect_id not in matches_by_id:
                 matches_by_id[defect_id] = _strip_internal_keys(item)
                 match_order.append(defect_id)
-                # 同票后续段的字段级合并留给改动 6；此处先到先得保证 S5 不丢票。
+            else:
+                matches_by_id[defect_id] = merge_match_items(matches_by_id[defect_id], item)
 
     merged["defectCodeMatches"] = [matches_by_id[did] for did in match_order]
     return merged, "+".join(refs)
+
+
+_CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def merge_match_items(first: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
+    """同票两段合并：列表求并集，置信取低，处置冲突转待定问题，其余标量先到先得。"""
+    out = dict(first)
+    for key, value in _strip_internal_keys(later).items():
+        current = out.get(key)
+        if key == "defectId" or value is None:
+            continue
+        if isinstance(value, list):
+            out[key] = _union_list(current, value) if isinstance(current, list) else list(value)
+        elif key == "confidence":
+            if current not in _CONFIDENCE_RANK:
+                out[key] = value
+            elif value in _CONFIDENCE_RANK and _CONFIDENCE_RANK[value] < _CONFIDENCE_RANK[current]:
+                out[key] = value
+        elif key == "investigationDisposition":
+            if current is None:
+                out[key] = value
+            elif current != value:
+                out[key] = None
+                questions = out.get("openQuestions") if isinstance(out.get("openQuestions"), list) else []
+                out["openQuestions"] = _union_list(questions, [
+                    f"Conflicting investigationDisposition across response segments: {current} vs {value}",
+                ])
+        elif current is None:
+            out[key] = value
+    return out
+
+
+def _union_list(left: list[Any], right: list[Any]) -> list[Any]:
+    out = list(left)
+    seen = {_list_key(item) for item in out}
+    for item in right:
+        key = _list_key(item)
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def _list_key(item: Any) -> str:
+    if isinstance(item, dict):
+        if isinstance(item.get("path"), str):
+            return "path:" + "|".join(str(item.get(k) or "") for k in ("repoPath", "path", "symbol"))
+        if isinstance(item.get("claim"), str):
+            return "claim:" + item["claim"].strip()
+    if isinstance(item, str):
+        return "str:" + item.strip()
+    return json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
 
 
 def _strip_internal_keys(payload: dict[str, Any]) -> dict[str, Any]:
