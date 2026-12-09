@@ -71,6 +71,18 @@ def render_report(report: dict[str, Any]) -> str:
                 f"duplicate searches blocked={usage.get('duplicateSearchesBlocked', 0)} "
                 f"(Agent2 replay={usage.get('upstreamSearchesReused', 0)})"
             )
+        if budget := item.get("sdkTurnBudget"):
+            reported = budget.get("totalReported")
+            charged = budget.get("totalCharged", budget.get("used"))
+            overrun = budget.get("overrun")
+            overrun_turns = budget.get("overrunTurns")
+            lines.append(
+                f"  sdkTurnBudget: offered={budget.get('totalOffered')} "
+                f"reported={reported} charged={charged} "
+                f"remaining={budget.get('remaining')} "
+                f"overrun={overrun}"
+                + (f" overrunTurns={overrun_turns}" if overrun else "")
+            )
         if usage := item.get("repairUsage"):
             lines.append(
                 f"  repairUsage: turns={usage['turns']} ({usage['turnReports']}/{usage['sdkCalls']} SDK calls); "

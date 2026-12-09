@@ -70,18 +70,27 @@ def test_probe_uses_a_short_request_inside_the_ticket_budget():
     assert budget.probe_offer() == 0
 
 
-def test_charge_records_four_different_measures():
+def test_charge_records_five_different_measures():
     budget = TicketTurnBudget(configured_limit=14, source="cli")
     budget.restore(5)  # 已扣 5：剩 9，offer 最多 8
     offered = budget.offer(9, stage="analysis")
     budget.charge(offered, 31, stage="analysis")  # 原始 reported 远大于 offer
-    call = budget.describe()["calls"][-1]
+    described = budget.describe()
+    call = described["calls"][-1]
     assert call["requested"] == 9          # 请求上限
     assert call["offered"] == 8            # 实际发出（含预留）
     assert call["reported"] == 31          # 原始 SDK turns
     assert call["charged"] == 9            # 实际扣量 = offer + 1
-    assert budget.describe()["ticketLimit"] == 14
-    assert budget.describe()["used"] == 14
+    assert call["overrun"] is True
+    assert call["overrunTurns"] == 31 - (8 + 1)
+    assert described["ticketLimit"] == 14
+    assert described["used"] == 14
+    assert described["totalCharged"] == 14
+    assert described["totalReported"] == 31
+    assert described["overrun"] is True
+    assert described["overrunTurns"] == 22
+    # 成本对照用 totalReported，不能把 charged 当实际消耗。
+    assert described["totalReported"] > described["totalCharged"]
 
 
 def test_absurd_reported_is_truncated_not_trusted():
@@ -90,6 +99,11 @@ def test_absurd_reported_is_truncated_not_trusted():
     budget.charge(offered, 999)
     assert budget.used == offered + 1
     assert budget.used <= 24
+    described = budget.describe()
+    assert described["overrun"] is True
+    assert described["overrunTurns"] == 999 - (offered + 1)
+    assert described["totalReported"] == 999
+    assert described["totalCharged"] == offered + 1
 
 
 def test_interrupted_transport_charges_the_worst_case():
@@ -97,7 +111,25 @@ def test_interrupted_transport_charges_the_worst_case():
     offered = budget.offer(8)
     budget.charge(offered, None)  # 传输中断：reported 未知
     assert budget.used == offered + 1
-    assert budget.describe()["calls"][-1]["reported"] is None
+    call = budget.describe()["calls"][-1]
+    assert call["reported"] is None
+    assert call["overrun"] is False
+    assert call["overrunTurns"] == 0
+    described = budget.describe()
+    assert described["reportedUnknownCalls"] == 1
+    assert described["totalReported"] == 0
+    assert described["overrun"] is False
+
+
+def test_within_soft_cap_is_not_overrun():
+    budget = TicketTurnBudget(configured_limit=24)
+    offered = budget.offer(10)
+    budget.charge(offered, offered + 1)  # 仅 CLI 终止轮溢出，不算 overrun
+    described = budget.describe()
+    assert described["overrun"] is False
+    assert described["overrunTurns"] == 0
+    assert described["totalReported"] == offered + 1
+    assert described["totalCharged"] == offered + 1
 
 
 def test_restore_resumes_the_same_logical_attempt_once():

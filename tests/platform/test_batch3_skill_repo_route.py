@@ -53,6 +53,25 @@ def test_budget_describe_separates_ticket_limit_and_total_offered():
     assert described["requestCapSource"] == "env:BUGFIX_ANALYZE_MAX_TURNS"
     assert described["totalOffered"] == 6
     assert described["calls"][-1]["offered"] == 6
+    assert described["totalReported"] == offered + 1
+    assert described["totalCharged"] == offered + 1
+    assert described["overrun"] is False
+
+
+def test_budget_describe_marks_reported_overrun():
+    """G2 P1：reported 超出 soft cap 时分列展示并打 overrun，扣量仍截断。"""
+    budget = TicketTurnBudget(configured_limit=24, source="cli")
+    offered = budget.offer(18, stage="analysis")
+    budget.charge(offered, 31, stage="analysis")
+    described = budget.describe()
+    assert described["totalOffered"] == 18
+    assert described["totalReported"] == 31
+    assert described["totalCharged"] == 19
+    assert described["used"] == 19
+    assert described["overrun"] is True
+    assert described["overrunTurns"] == 12
+    assert described["calls"][-1]["overrun"] is True
+    assert described["calls"][-1]["overrunTurns"] == 12
 
 
 def test_explicit_skill_dir_beats_env_same_name(tmp_path: Path, monkeypatch):

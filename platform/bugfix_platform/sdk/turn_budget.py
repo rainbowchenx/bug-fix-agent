@@ -1,11 +1,13 @@
 """One turn budget shared by every SDK call for a ticket attempt.
 
-四个口径分开记，别混：
+五个口径分开记，别混：
 
 * **请求上限**（caller 想要多少轮，``requested``）
 * **整票上限**（一次逻辑尝试的总预算，``configured_limit`` + ``source``）
 * **原始 SDK turns**（``reported``，``num_turns`` 是 API 往返数，含 schema 校验重试）
 * **实际扣量**（``charged``，只认 ``offer`` 说明的溢出，别的一律截断）
+* **超额**（``overrun`` / ``overrunTurns``：``reported`` 超出 ``offered + CLI_OVERCOUNT``
+  的部分）。成本对照用 ``totalReported``，**不要**把 ``used``/``totalCharged`` 当实际消耗。
 
 局部核查（L1）另有更短的单独上限 ``PROBE_MAX_TURNS``，但仍受整票余额约束。
 
@@ -145,15 +147,30 @@ class TicketTurnBudget:
         ``ticketLimit`` / ``limitSource`` 是整票上限口径（cli/env/default），
         **不是**某次 SDK 调用的发放量。压低 ``BUGFIX_ANALYZE_MAX_TURNS`` 时看
         ``requestCap`` 与 ``totalOffered``，别把 ticketLimit 当成实际发放。
+
+        ``used`` / ``totalCharged`` 是调度扣量；成本对照用 ``totalReported``。
+        ``overrun`` 为真时说明 SDK ``num_turns`` 超过发放帽，账本刻意低估了消耗。
         """
         total_offered = sum(int(call.get("offered") or 0) for call in self.history)
+        total_reported = sum(
+            int(call["reported"])
+            for call in self.history
+            if type(call.get("reported")) is int
+        )
+        reported_unknown = sum(1 for call in self.history if call.get("reported") is None)
+        overrun_turns = sum(int(call.get("overrunTurns") or 0) for call in self.history)
         out = {
             "ticketLimit": self.configured_limit or MAX_TICKET_TURNS,
             "limitSource": self.source,
             "totalOffered": total_offered,
+            "totalReported": total_reported,
+            "totalCharged": self.used,
             "used": self.used,
             "remaining": max(0, self.remaining),
             "resumed": self.resumed,
+            "overrun": overrun_turns > 0,
+            "overrunTurns": overrun_turns,
+            "reportedUnknownCalls": reported_unknown,
             "calls": list(self.history),
         }
         if self.request_cap is not None:
@@ -167,16 +184,19 @@ class TicketTurnBudget:
         self.request_cap_source = source
 
     def charge(self, offered: int, reported: object, *, stage: str | None = None) -> None:
+        soft_cap = offered + CLI_OVERCOUNT
         if type(reported) is int and reported >= 0:
             # ``num_turns`` 数的是 API 往返次数，和 ``--max-turns`` 不是同一把尺子：
             # 实测 ``--max-turns 18`` 的单轮返回 ``num_turns=31`` 且 ``subtype=success``
             # —— ``--json-schema`` 的校验重试也算在里面。按 reported 直接扣会把留给
             # salvage 的余额一次打光，补救轮还没发就撞 ``can_start == False``。
             # 只接受 ``offer()`` 已说明的「CLI 多算一个终止轮」这点溢出，其余截断。
-            turns = min(reported, offered + CLI_OVERCOUNT)
+            turns = min(reported, soft_cap)
+            overrun_turns = max(0, reported - soft_cap)
         else:
             # An interrupted transport may have used any of the turns it was offered.
-            turns = offered + CLI_OVERCOUNT
+            turns = soft_cap
+            overrun_turns = 0
         charged = min(self.remaining, turns)
         self.used += charged
         requested, pending_offered, pending_stage = self._pending or (offered, offered, "analysis")
@@ -186,6 +206,8 @@ class TicketTurnBudget:
             "offered": pending_offered,
             "reported": reported if type(reported) is int else None,
             "charged": charged,
+            "overrun": overrun_turns > 0,
+            "overrunTurns": overrun_turns,
             "remaining": max(0, self.remaining),
         })
         self._pending = None

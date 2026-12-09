@@ -134,9 +134,14 @@ def _metrics(out: Path) -> dict[str, Any]:
             tickets.append({
                 "defectId": ticket.get("defectId"),
                 "outcome": ticket.get("outcome"),
+                # usage.turns = SDK num_turns 累加（实际消耗）；charged = 调度扣量。
                 "turns": usage.get("turns"),
-                "offered": budget.get("ticketLimit"),
-                "charged": budget.get("used"),
+                "ticketLimit": budget.get("ticketLimit"),
+                "totalOffered": budget.get("totalOffered"),
+                "reported": budget.get("totalReported", usage.get("turns")),
+                "charged": budget.get("totalCharged", budget.get("used")),
+                "overrun": budget.get("overrun"),
+                "overrunTurns": budget.get("overrunTurns"),
                 "calls": len(budget.get("calls") or []),
                 "reason": (budget.get("calls") or [{}])[-1].get("reason")
                 if budget.get("calls") else None,

@@ -142,3 +142,20 @@ manifest: 注入 23 | 仓内 16 | 正文注入 0 | 按需 16
 **已知取舍**：仓内业务 skill 现在也参与 `parse_skill_route_constraints`——正文里出现
 `must investigate` / `禁止 L1` 之类措辞会让该仓所有票强制 L2。方向是保守的（宁可多调查），
 且 `routeDecision.reasonCodes` 里能看到 `skill_requires_investigation`，不是暗箱。
+
+## 8. P1 修复回执（预算 overrun 分列）
+
+**问题**：`max_turns` 不是硬上限。G2 样例 `offered=18`、`reported=31`、`charged=19`；账本
+只按 soft cap 扣量，成本对照若看 `used`/`charged` 会低估实际 SDK 消耗。
+
+**修法**（不改扣量策略，只把口径说清楚）：
+
+| 项 | 行为 |
+|---|---|
+| 单次调用 | `charge()` 写入 `overrun` / `overrunTurns`（`reported − (offered + CLI_OVERCOUNT)`，未知 reported 不标 overrun） |
+| `describe()` | 增加 `totalReported` / `totalCharged` / `overrun` / `overrunTurns` / `reportedUnknownCalls`；保留 `used` 兼容 |
+| Markdown 报告 | `sdkTurnBudget: offered=… reported=… charged=… overrun=…` |
+| `evals/g1_probe.py` | 指标改用 `totalReported` 与 `totalCharged` 分列，不再把 `ticketLimit` 误标成 offered |
+
+**验收**：`test_charge_records_five_different_measures`、`test_budget_describe_marks_reported_overrun`；
+同票 `offered=18 reported=31` → `totalCharged=19`、`overrunTurns=12`。
