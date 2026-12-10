@@ -2,7 +2,7 @@
 
 > 日期：2026-10-14  
 > 目的：为本地 BugFix Agent（Dify 编排、Claude Agent SDK 二次包装）站在现有开源/工业实现肩膀上做设计采纳  
-> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../superpowers/specs/2026-10-14-local-bugfix-agent-design.md)
+> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md)
 
 ---
 

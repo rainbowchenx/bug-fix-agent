@@ -1,5 +1,7 @@
 # G0 / G1 执行记录
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 日期：2026-12-09
 分支：`review/adaptive-repair`（基于 `473f340`）
 探针脚本：`evals/g1_probe.py`（本次新增）

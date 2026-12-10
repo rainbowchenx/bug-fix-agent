@@ -2,7 +2,7 @@
 
 模板日期：2026-11-17。状态：待填写，非实际成绩。70% 是待业务确认的可修票试运行提议，无已确认 SLA 不自动宣告业务通过。pending/未知单独统计，不默认为成功。
 
-关联：[评测方法](../2026-11-15-real-project-evaluation.md) · [逐票表](ticket-review.md) · [汇总CSV](ticket-review-summary.csv) · [方案](../../../superpowers/specs/2026-11-15-agent3-repair-feedback-design.md) · [计划](../../../superpowers/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)。复制后调整引用。
+关联：[评测方法](../2026-11-15-real-project-evaluation.md) · [逐票表](ticket-review.md) · [汇总CSV](ticket-review-summary.csv) · [方案](../../../superpowers/specs/2026-12-06-adaptive-repair-design.md) · [计划](../../../superpowers/plans/2026-12-06-adaptive-repair-plan.md)。复制后调整引用。
 
 ## 1. 范围与配置
 
@@ -135,6 +135,6 @@
 
 ## 2026-11-16 优化复评补充
 
-关联：[三Agent优化方案](../../../superpowers/specs/2026-11-16-three-agent-evidence-quality-design.md) / [实施计划](../../../superpowers/plans/2026-11-16-three-agent-evidence-quality-implementation-plan.md)。
+关联：[三Agent优化方案](../../../superpowers/specs/2026-12-06-adaptive-repair-design.md) / [实施计划](../../../superpowers/plans/2026-12-06-adaptive-repair-plan.md)。
 
 填写：模型声明及已验证能力、输入图像是否实际读取、applyFix、reportDigest、stale/unbound评分数量、原文遗漏、目标遵守、因果过度断言、合理阻断、Agent2覆盖/重复读码成本。分别列原256K文本基线、原代码换约1M多模态、同配置优化代码的结果；工程测试通过不填写为业务验收通过。

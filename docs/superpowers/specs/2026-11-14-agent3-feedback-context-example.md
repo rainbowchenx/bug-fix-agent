@@ -1,8 +1,10 @@
+> 专题历史参考。当前实现见[运行架构](../../architecture.md)，进度见[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 # Agent-3 每票上下文与用户反馈：完整讨论示例
 
 记录日期：2026-11-14。状态：讨论示例，不是正式方案。以下缺陷、日志与处理结果均为虚构，用于解释行为边界，不代表实仓验证成绩，不冻结字段、接口、存储或SDK用法。
 
-主记录：[Agent-3方向讨论](2026-11-13-agent3-direction-discussion.md)。
+主记录：[Agent-3方向讨论](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-11-13-agent3-direction-discussion.md)。
 
 ## 1. 缺陷与项目背景
 

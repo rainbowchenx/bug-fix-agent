@@ -1,5 +1,7 @@
 # G2 执行记录（真仓分级核查）
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 日期：2026-12-09
 分支：`review/adaptive-repair@63c8b06`（拉取批次 3 后）
 探针：`evals/g1_probe.py --codegraph on`

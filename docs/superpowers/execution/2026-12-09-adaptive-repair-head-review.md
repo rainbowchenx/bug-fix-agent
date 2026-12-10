@@ -1,5 +1,7 @@
 # 自适应修复代码审核 · 2026-12-09
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 审核对象为 review/adaptive-repair 的 `2eceb17`，含策略 `adaptive-route/1.1`。对照[设计](../specs/2026-12-06-adaptive-repair-design.md)、[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)、[R01–R16](2026-12-08-adaptive-repair-audit.md)及[交接专项](2026-12-08-handoff-recovery-skills-review.md)。检查当前正式调用链，也回看上一个本地版本 `473f340` 之后的变动。下文路径以 platform/bugfix_platform 为根。只审查轮次、截断、格式、正常交接和业务续跑，不要求基础设施容灾。
 
 **本次验证**。在项目根目录使用已有 Windows 虚拟环境执行 `python -m pytest -q`，1209 通过、6 跳过、0 失败，用时 217.14 秒。跳过项未计为通过。另行执行下述函数反例和归档提取回放，未加入现有测试计数。未构建发布包，未重跑真实 SDK。

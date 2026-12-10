@@ -4,7 +4,7 @@
 
 2026-12-08 · review/adaptive-repair · c815de0
 
-关联[增量审核 R01–R16](2026-12-08-adaptive-repair-audit.md)、[旧版无损交接设计](../specs/2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md)、[当前架构设计](../specs/2026-12-06-adaptive-repair-design.md)和[第一阶段计划](../plans/2026-12-06-adaptive-repair-plan.md)。本文是对同一版本的专项复核。以下建议尚未实现，和上次发现有重叠，不叠加计算缺陷数。
+关联[增量审核 R01–R16](2026-12-08-adaptive-repair-audit.md)、[旧版无损交接设计](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md)、[当前架构设计](../specs/2026-12-06-adaptive-repair-design.md)和[第一阶段计划](../plans/2026-12-06-adaptive-repair-plan.md)。本文是对同一版本的专项复核。以下建议尚未实现，和上次发现有重叠，不叠加计算缺陷数。
 
 ## 一、放行判断
 

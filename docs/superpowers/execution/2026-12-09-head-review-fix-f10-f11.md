@@ -1,5 +1,7 @@
 # HEAD 审核修复：F10～F11（验证身份与定向补查）
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 依据：`2026-12-09-adaptive-repair-head-review.md`。接在 F6～F9 之后。默认 `off` 不变。F10 与 F11 都改了 `attempt.py`，合成一次提交。
 
 ## 改了什么

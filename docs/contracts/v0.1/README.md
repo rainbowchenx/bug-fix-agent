@@ -1,10 +1,6 @@
-> 当前生产契约：0.4.0（2026-11-16）。目录保留原文档路径；旧 Agent 产物版本明确拒绝，请重新生成。
+# 跨 Agent 数据契约
 
-# 跨 Agent 数据契约 v0.1（审阅稿）
-
-> 日期：2026-11-03 · **供评估**：字段可改，改完需同步 Pydantic（`contracts/bugfix_contracts/`）  
-> 实现语言：**Python**（不再使用 JS 三 Agent 路径）  
-> 依据：三 Agent 探讨收口 + [正式架构](../../superpowers/specs/2026-11-03-three-agent-architecture.md)
+目录名保留历史路径。当前字段、读取版本和兼容规则以 [Pydantic 模型](../../../contracts/bugfix_contracts/) 为准。另见[当前架构](../../architecture.md)和[实施计划](../../superpowers/plans/2026-12-06-adaptive-repair-plan.md)。
 
 ## 耦合规则
 
@@ -38,12 +34,8 @@ Agent-1 ──defect-batch──► Agent-2 ──code-knowledge──► Agent-
 | Agent-1 | `agent1/bugfix_agent1` | contracts + ingest |
 | cartographer (Agent-2) | `platform/bugfix_platform/agents/cartographer` | contracts + fs + `sdk/skill_inject` |
 | analyst (Agent-3) | `platform/bugfix_platform/agents/analyst` | contracts + `sdk/skill_inject` |
-| workflow | `platform/bugfix_platform/workflow` | 只调各包公开 `run_*` + `validate_*` |
+| workflow | `platform/bugfix_platform/workflow` | 组织校验、分级、调查、分析与报告发布 |
 
-## 审阅时请关注
+## 交接验收
 
-1. `code-knowledge.defectCodeMatches` 是否够 Agent-3 软起点  
-2. `TicketOutcome` 枚举与 blockers / proposedFix 互斥是否合理  
-3. `partial` / `integrateMode` / `verifyStatus` 默认语义  
-4. 是否缺字段（多子仓 `repoPath`、DR/DS、confidence 粒度过粗等）  
-5. `boundSkills[]`（code-knowledge / analysis-report）是否足以看出本次 overlay 覆盖了哪些仓特异性规则
+票号、目标版本、源码引用与候选摘要需能在下一阶段核对。历史样例只用于理解字段。尤其注意检查回执经过模型序列化和恢复后仍须保留目标、版本与环境，当前缺口见[复验记录](../../superpowers/execution/2026-12-10-adaptive-repair-recheck.md)。

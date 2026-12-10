@@ -2,7 +2,7 @@
 
 > 日期：2026-10-14  
 > 目的：从 **getsentry/sentry** 公开仓中 Seer/Autofix 相关实现，提炼与本地 BugFix Agent **高契合** 的编排与质量机制，支撑设计落地  
-> 对照设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../superpowers/specs/2026-10-14-local-bugfix-agent-design.md)  
+> 对照设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md)
 > 总调研：[`2026-10-14-sota-bugfix-agent-survey.md`](./2026-10-14-sota-bugfix-agent-survey.md)  
 > 源码快照：`docs/research/_seer_raw/`（本报告撰写时从 `getsentry/sentry` raw 拉取）
 

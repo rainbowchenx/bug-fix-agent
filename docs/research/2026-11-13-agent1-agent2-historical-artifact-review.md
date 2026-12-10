@@ -2,7 +2,7 @@
 
 日期：2026-11-13。性质：方向讨论的事实依据，不是实施方案。用户明确：以修复效果为准，不做旧接口或契约兼容，可提出调整 Agent-1/2 职责。
 
-讨论主记录：[Agent-3 方向讨论](../superpowers/specs/2026-11-13-agent3-direction-discussion.md)。
+讨论主记录：[Agent-3 方向讨论](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-11-13-agent3-direction-discussion.md)。
 
 ## 1. 来源与判断边界
 

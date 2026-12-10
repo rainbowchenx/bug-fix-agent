@@ -1,9 +1,11 @@
 # 批次 3 执行记录（改动 8～10 + P1）
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 日期：2026-12-09（Asia/Shanghai）
 分支：`cursor/batch3-changes-8-10-c6db`
 基线：`review/adaptive-repair@0d1fc93` + kickoff 文档
-前置：[G0/G1](2026-12-09-adaptive-repair-g0-g1.md) · [开工安排](2026-12-09-adaptive-repair-batch3-kickoff.md)
+前置：[G0/G1](2026-12-09-adaptive-repair-g0-g1.md) · [当前进度](../plans/2026-12-06-adaptive-repair-plan.md)
 
 ## 本地结果
 

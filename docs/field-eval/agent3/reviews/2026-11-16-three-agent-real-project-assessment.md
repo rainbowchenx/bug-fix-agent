@@ -29,8 +29,8 @@
 - [机器可读统计与压缩包SHA256](2026-11-16-artifact-statistics.json)
 - [24票独立复评CSV](2026-11-16-ticket-reassessment.csv)
 - [评测方法](../2026-11-15-real-project-evaluation.md)
-- [修订方案](../../../superpowers/specs/2026-11-15-agent3-repair-feedback-design.md)
-- [实施计划](../../../superpowers/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)
+- [修订方案](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-11-15-agent3-repair-feedback-design.md)
+- [实施计划](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)
 
 证据按以下层次解释：
 
@@ -223,4 +223,4 @@ transport 09398的alarmWorker机制究竟是否答非所问，仍需确认实际
 
 ## 11. 后续优化文件
 
-已据用户补充形成[三Agent优化方案](../../../superpowers/specs/2026-11-16-three-agent-evidence-quality-design.md)和[具体实施计划](../../../superpowers/plans/2026-11-16-three-agent-evidence-quality-implementation-plan.md)。仅产出文档，尚未实施。
+已据用户补充形成[三Agent优化方案](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-11-16-three-agent-evidence-quality-design.md)和[具体实施计划](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/plans/2026-11-16-three-agent-evidence-quality-implementation-plan.md)。仅产出文档，尚未实施。

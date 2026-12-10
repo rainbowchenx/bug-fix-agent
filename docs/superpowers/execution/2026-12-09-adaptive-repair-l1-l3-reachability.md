@@ -1,5 +1,7 @@
 # L1 / L3 可达性诊断（2026-12-09）
 
+> 本文保留当次版本的结论。当前修复状态见[逐项复验](2026-12-10-adaptive-repair-recheck.md)和[实施计划](../plans/2026-12-06-adaptive-repair-plan.md)。
+
 接口：`evals/l1_reachability.py`（只读、零模型调用、建图走生产同一个 `map_architecture`）
 
 ```bash

@@ -1,37 +1,45 @@
 # 当前项目架构
 
-后续改造见[三类项目的自适应缺陷调查与修复架构](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[36 项实施计划与验收清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。第一阶段部分实现，最新工程状态、真实仓验证节点和放行条件以实施计划为准。
+[架构图与使用流程](../README.md#架构) · [目标设计](superpowers/specs/2026-12-06-adaptive-repair-design.md) · [实施计划](superpowers/plans/2026-12-06-adaptive-repair-plan.md) · [修复复验](superpowers/execution/2026-12-10-adaptive-repair-recheck.md)
 
-Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这份产物，通过 Agent2 调查代码并通过 Agent3 交付报告。Pydantic 契约位于 `contracts/bugfix_contracts/`。
+本文说明 `d0eb1ba` 的实际调用关系。Agent 1 与 Platform 分开部署，通过 [contracts](../contracts/bugfix_contracts/) 共享模型。平台内部可直接传递已校验对象，产物目录供交付、追溯和续跑使用。下文平台路径相对 [platform/bugfix_platform](../platform/bugfix_platform/)。
 
 ## 正式链路
 
-- **首跑**由 CLI 或 HTTP 调用 `workflow/run.py` 的 `run_three_agent_workflow`。LangGraph 部署复用 `workflow/graph.py` 的同一张图。图校验输入和 Agent 产物，并调用统一报告发布。
-- **调查交接**由 `agents/cartographer/run.py` 调度。分组和续跑进度在 `investigation.py`。SDK 在会话和预算允许时对漏票或重复 ID 做一次最多两轮的补查，`handoff.py` 保留已接受结果并校验补查内容。
-- **证据复用**贯穿 Agent3 首跑和续跑。Agent2 SDK 对入选票调查相关执行路径，已验证引用以稳定 ID 交接。Agent3 以当前源码校验引用并绑定结论，复用已提供的源码范围和同参搜索结果，优先用 CodeGraph 补查。
-- **反馈和续跑**由 `workflow/resume.py` 接收。它持有产物锁，导入反馈或确定续接方式和父轮。首跑和续跑都通过 `agents/analyst/run.py` 调用 `attempt.py` 的逐票尝试。逐票流程决定编辑资格、验证和当轮状态。
+| 入口 | 执行范围 | 关键区别 |
+|---|---|---|
+| bugfix-agent | 图外组票 | preflight 核列，prepare-batch 产出批次，apply-review 可回写复核并重算簇 |
+| bugfix-platform run、HTTP、Python | workflow/run.py 调用 workflow/graph.py | 输入已有批次。图依次校验批次、知识与报告。HTTP options.routingMode 对应命令行 --routing-mode |
+| LangGraph 直接部署 | workflow/graph.py | 只执行主图，图外包装器的可选补查不会自动运行 |
+| feedback、resume | workflow/resume.py | 导入修订，核父轮和会话，复用已存知识并调用 Agent 3。预览、执行、授权编辑分开 |
+| commit | workflow/commit.py | 按当前快照、候选与暂存内容核对后本地提交。用户负责复核、应用和暂存 |
+
+## 每阶段产生什么，下一阶段如何使用
+
+1. **缺陷输入**。Agent 1 输出 defect-batch.json，保留票号、来源、预期、现象、分池和聚类。平台先选票。聚类用于组织同类缺陷，不直接决定修改范围。
+2. **共享准备**。agents/cartographer/shared.py 发现物理仓、文件、模块、入口和 Skill。[工程画像](cartography/README.md)由调用者选择。非 Git 外层可以有多个真实根。同名路径必须携带仓身份。
+3. **逐票分级**。workflow/routing.py 复用文件表定位，在定位集合上统计重复签名，应用适用规则。agents/analyst/adaptive_route.py 给出等级、理由和是否调查。off 不分流，shadow 记录建议，adaptive 才向调查器传入执行决定。等级、实际进组、编辑资格和验证等级分别记录。
+4. **调查交接**。agents/cartographer/investigation.py 负责选组、进度和复用，sdk/cartography.py 处理真实调查与受限收尾，handoff.py 校验并交接。code-knowledge.json 提供候选、引用、已排除范围和未决问题。读到源码只能支持对应事实，根因仍需核实。
+5. **逐票分析与候选**。agents/analyst/run.py 进入 attempt.py。核验上游引用、当前目标、规则与权限，生成方案、追问或候选。改码在隔离工作区收集补丁、检查和复核信息。正式循环尚待把候选级检查失败完整接入下一次编辑。报告中的验证等级要结合目标版本和回执复核。
+6. **发布**。analysis-report.json 与 Markdown 经统一发布路径输出。当前图仍有整批调查等待。先发布独立 L1、跨入口一致补查与最终状态对账是待办。
+
+## 三种继续处理方式
+
+| 触发 | 保留内容 | 下一步 |
+|---|---|---|
+| SDK 触顶、末尾截断、格式失败 | 已返回的业务片段、工具记录、来源和预算 | 本地提取、隔离、归并。确有缺口且可启动时最多一次受限收尾。不得仅凭不完整结论放行 |
+| 需要新的源码证据 | 当前票的问题、聚焦范围、已排除项、约束和版本 | Python 包装器显式 followup_rounds=1 时可重新请求 Agent 2 并刷新相关票。默认 0。收尾与新增调查分别计量 |
+| 用户纠偏或回答 | 修订、父 attempt、旧证据、候选和反馈表 | resume 选择续接或新会话。核对旧候选资格、当前禁改范围及新目标，重新决定是否授权编辑 |
 
 ## 状态和恢复
 
-- LangGraph checkpoint 保存批次编排位置，Claude SDK session 提供可选的对话续接。
-- Agent2 在 `agent2/progress.json` 保存按唯一票统计的阶段和中断记录。每组的 `parse-result.json` 保存字段诊断和原始引用，首轮和补查响应分别归档。调查协议变化后，旧完成缓存失效。
-- 已提交的逐票 attempt、分析快照及 latest 指针保存业务进展。汇总损坏后由 `agents/analyst/report_store.py` 从已提交快照恢复。
-- 报告 JSON 和 Markdown 通过共享发布路径写出。首跑与续跑在同一产物根内使用同一排他锁协调逐票提交和汇总发布。
-- 用户自己应用和验收补丁。报告默认不编辑，续跑使用显式授权开启编辑。
-- 本地 `commit` 核对当前逐票快照、报告、补丁摘要和 Git 暂存内容。缺少补丁摘要的旧候选需要重新生成。
-
-工程回归在 `tests/`，共用夹具在 `tests/fixtures/`。依赖方向由 `tests/test_package_boundaries.py` 检查。离线评分见 [evals](../evals/README.md)，构建入口为 `python packaging/build.py`。
+- LangGraph checkpoint 表示编排位置。SDK session 仅辅助续接。业务状态以已提交的逐票 attempt、分析快照和 latest 指针为依据。
+- agent2/progress.json 按唯一票记录阶段。组内 parse-result.json 保存字段诊断与原始引用。保留日志只便于排查，验收还要核对下游可取回内容。
+- 首跑和续跑在产物根使用锁协调写入。汇总缺失时 agents/analyst/report_store.py 可从已提交快照恢复。重新打开后核对票、修订、摘要、费用与引用。
+- 排查效率时区分 SDK 实际上报、平台预算扣量和执行耗时。排查 Skill 时区分发现、适用、读取和实际影响。排查 CodeGraph 时核对实际根、projectPath、返回引用和降级原因。
 
 ## 验收状态
 
-当前可用于人工复核的只读试点。早期代码全量离线回归为 568 项通过、5 项跳过。跳过项依赖本地脱敏 CSV 和 peitao 仓。正式工作流的受控 SDK 冒烟和 Platform 打包校验均已通过。正式自动修复和提交仍待验收。
+建议只读试点。1.2 已将冷建图移出分级前的必要路径，Agent 3 仍会在活动目录检查索引。当前同位置增量保全、正式回执版本与跨仓评级、禁改路径执行仍有缺口。旧 G0/G1 只覆盖部分场景，旧 G2 的三类真实样本主要覆盖 L2。真实改码、混合批次发布和业务收益分别在 G3、G4、G5 验收。
 
-工程验收还需完成 SDK 端统一 JSON Schema 和独立离线重放入口。补查前后的 SDK 账单分别保存，累计或增量口径未确认时，合计为未知。 [Agent2 调查保全与 Agent3 反馈收敛实施计划](superpowers/plans/2026-11-17-agent2-lossless-handoff-agent3-convergence-plan.md#交付检查表)
-
-实仓和部署环境待验事项：
-
-- 在 peitao、transport、hcp 用部署配置验证实际 SDK 工具路由的只读限制、同会话补查、逐票交接质量，以及回合和费用口径。
-- 在部署环境中断调查组后重启，核对产物仍可访问、完成组可复用、中断组可续跑，以及阶段计数和原始引用可追溯。
-- 用 8–12 张真实反馈票验证 Agent3 的答案消费、重复提问和补丁推进，再用至少 20 张独立标注的可修票验证补丁应用和业务回归。 [业务验收标准](superpowers/specs/2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md#b-模型与真实业务验收不得由a代替)
-
-历史样本、业务评估和交付包见[实测归档](field-eval/archive.md)。
+[契约说明](contracts/v0.1/README.md) · [离线评估](../evals/README.md) · [实测归档](field-eval/archive.md) · [清理前的历史文档](https://github.com/rainbowchenx/bug-fix-agent/tree/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers)

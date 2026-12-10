@@ -2,7 +2,7 @@
 
 > 日期：2026-10-15  
 > 目的：拆解腾讯 WorkBuddy / CodeBuddy 体系中与缺陷修复相关的专家、子代理与协作路径，评估哪些机制可迁移到本仓本地 BugFix Agent  
-> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../superpowers/specs/2026-10-14-local-bugfix-agent-design.md)  
+> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](https://github.com/rainbowchenx/bug-fix-agent/blob/d0eb1baaeadbbe2eb06a865c464e0fa40d9a05e7/docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md)
 > 上游调研：[`2026-10-14-sota-bugfix-agent-survey.md`](./2026-10-14-sota-bugfix-agent-survey.md)、[`2026-10-14-sentry-seer-autofix-deep-dive.md`](./2026-10-14-sentry-seer-autofix-deep-dive.md)
 
 ---
@@ -594,7 +594,7 @@ WorkBuddy 的「Bug 修复专家」**不是**一个神秘垂直模型，而是�
 
 ### 本仓
 
-- 设计规格：`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`  
+- 历史设计见本文开头的固定版本链接。
 - SOTA harness 调研：`docs/research/2026-10-14-sota-bugfix-agent-survey.md`  
 - Seer 深潜：`docs/research/2026-10-14-sentry-seer-autofix-deep-dive.md`  
 - 内置 Skill：`skills/systematic-debugging/SKILL.md`、`skills/minimal-diff/SKILL.md`、`skills/verify-green-gate/SKILL.md`
