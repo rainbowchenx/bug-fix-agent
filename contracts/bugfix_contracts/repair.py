@@ -263,6 +263,9 @@ class VerificationRun(BaseModel):
     result: CheckResult = "not_run"
     coverage: str = ""
     candidateDigest: Optional[str] = None
+    # 归属：评级先核对票与仓；缺失表示"未声明"，不等于"一致"。
+    defectId: Optional[str] = None
+    repoPath: Optional[str] = None
 
     @model_validator(mode="after")
     def _passed_has_execution(self) -> VerificationRun:

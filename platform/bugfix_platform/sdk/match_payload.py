@@ -29,6 +29,17 @@ def find_business_envelope(
     return merged, ref
 
 
+def merged_matches_by_id(items: Any) -> dict[str, dict[str, Any]]:
+    """同一信封内的重复票本地归并（保留原始顺序与下标由调用方记账）。"""
+    out: dict[str, dict[str, Any]] = {}
+    for item in items if isinstance(items, list) else []:
+        defect_id = item.get("defectId") if isinstance(item, dict) else None
+        if not isinstance(defect_id, str) or not defect_id:
+            continue
+        out[defect_id] = merge_match_items(out[defect_id], item) if defect_id in out else _strip_internal_keys(item)
+    return out
+
+
 def find_business_envelopes(
     *,
     structured: Any,
@@ -96,12 +107,14 @@ def merge_match_items(first: dict[str, Any], later: dict[str, Any]) -> dict[str,
         current = out.get(key)
         if key == "defectId" or value is None:
             continue
-        if isinstance(value, list):
+        if key != "confidence" and isinstance(value, list):
             out[key] = _union_list(current, value) if isinstance(current, list) else list(value)
         elif key == "confidence":
-            if current not in _CONFIDENCE_RANK:
-                out[key] = value
-            elif value in _CONFIDENCE_RANK and _CONFIDENCE_RANK[value] < _CONFIDENCE_RANK[current]:
+            # 非法类型（列表、对象）只作废这一个字段，不中断整票归并。
+            new_rank, old_rank = _confidence_rank(value), _confidence_rank(current)
+            if new_rank is None:
+                continue
+            if old_rank is None or new_rank < old_rank:
                 out[key] = value
         elif key == "investigationDisposition":
             if current is None:
@@ -117,15 +130,49 @@ def merge_match_items(first: dict[str, Any], later: dict[str, Any]) -> dict[str,
     return out
 
 
+def _confidence_rank(value: Any) -> int | None:
+    return _CONFIDENCE_RANK.get(value) if isinstance(value, str) else None
+
+
 def _union_list(left: list[Any], right: list[Any]) -> list[Any]:
+    """按键并集；同键对象互补缺失字段，同键但字段冲突（如同文件不同范围）两条都留。"""
     out = list(left)
-    seen = {_list_key(item) for item in out}
     for item in right:
         key = _list_key(item)
-        if key not in seen:
-            seen.add(key)
+        for index, existing in enumerate(out):
+            if _list_key(existing) != key:
+                continue
+            if not (isinstance(existing, dict) and isinstance(item, dict)):
+                break
+            combined = fill_compatible(existing, item)
+            if combined is not None:
+                out[index] = combined
+                break
+        else:
             out.append(item)
     return out
+
+
+def fill_compatible(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any] | None:
+    """同键记录互补缺失字段；代码位置（行号、片段）矛盾时返回 None，两条都留。
+
+    说明类文本不一致时保留先到的，不拆成两条。
+    """
+    out = dict(left)
+    for key, value in right.items():
+        current = out.get(key)
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if current is None or current == "" or current == [] or current == {}:
+            out[key] = value
+        elif isinstance(current, list) and isinstance(value, list):
+            out[key] = _union_list(current, value)
+        elif key in _LOCATION_KEYS and current != value:
+            return None
+    return out
+
+
+_LOCATION_KEYS = frozenset({"startLine", "endLine", "line", "snippet", "excerpt", "contentDigest"})
 
 
 def _list_key(item: Any) -> str:

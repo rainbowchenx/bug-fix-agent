@@ -852,44 +852,59 @@ def parse_skill_route_constraints(
 
     结构字段优先：frontmatter ``forbid_l1`` / ``must_investigate`` /
     ``required_checks``。正文只认指令行：围栏代码块、否定句与示例句一律忽略。
-    给了 ``repos`` 时只取适用于这些物理仓的 Skill。
+    给了 ``repos`` 时只取适用于这些物理仓的 Skill。``repos`` 为空（归属未定）时，
+    仓内 Skill 不算适用、其检查不借用，但写进 ``pending_owner`` 待确认；其中有
+    硬约束的，归属未定前不许直交（``skill_force_l2``）。
     """
     forbid_l1 = False
     must_investigate = False
+    pending_hard = False
     required_checks: list[str] = []
     applied: list[str] = []
+    pending: list[str] = []
+    owner_unknown = repos is not None and not any(str(r).strip() for r in repos)
     for skill in skills:
         if skill.source == "package":
             continue
+        rules = _skill_rules(skill)
         if repos is not None and not skill_applies_to_repos(skill, repos):
+            if owner_unknown and (rules["forbid_l1"] or rules["must_investigate"] or rules["checks"]):
+                pending.append(skill.name)
+                pending_hard = pending_hard or rules["forbid_l1"] or rules["must_investigate"]
             continue
-        hit = False
-        fm, _ = _split_frontmatter(_read_skill_text(skill))
-        if _frontmatter_bool(fm, "forbid_l1"):
-            forbid_l1 = hit = True
-        if _frontmatter_bool(fm, "must_investigate"):
-            must_investigate = hit = True
-        for check in _frontmatter_list(fm, "required_checks"):
-            required_checks.append(check)
-            hit = True
-        for line in _directive_lines(f"{skill.description}\n{skill.body}"):
-            if _MUST_INVESTIGATE_RE.search(line):
-                must_investigate = hit = True
-            elif _FORBID_L1_RE.search(line):
-                forbid_l1 = hit = True
-        for match in _CHECK_LINE_RE.finditer(_strip_fences(skill.body)):
-            value = match.group(1).strip().strip("`\"'")
-            if value:
-                required_checks.append(value)
-                hit = True
-        if hit:
+        forbid_l1 = forbid_l1 or rules["forbid_l1"]
+        must_investigate = must_investigate or rules["must_investigate"]
+        required_checks.extend(rules["checks"])
+        if rules["forbid_l1"] or rules["must_investigate"] or rules["checks"]:
             applied.append(skill.name)
     return {
-        "skill_force_l2": forbid_l1 or must_investigate,
+        "skill_force_l2": forbid_l1 or must_investigate or pending_hard,
         "skill_must_investigate": must_investigate,
         "concrete_checks": tuple(dict.fromkeys(required_checks)),
         "applied": tuple(dict.fromkeys(applied)),
+        "pending_owner": tuple(dict.fromkeys(pending)),
     }
+
+
+def _skill_rules(skill: InjectedSkill) -> dict:
+    forbid_l1 = must_investigate = False
+    checks: list[str] = []
+    fm, _ = _split_frontmatter(_read_skill_text(skill))
+    if _frontmatter_bool(fm, "forbid_l1"):
+        forbid_l1 = True
+    if _frontmatter_bool(fm, "must_investigate"):
+        must_investigate = True
+    checks.extend(_frontmatter_list(fm, "required_checks"))
+    for line in _directive_lines(f"{skill.description}\n{skill.body}"):
+        if _MUST_INVESTIGATE_RE.search(line):
+            must_investigate = True
+        elif _FORBID_L1_RE.search(line):
+            forbid_l1 = True
+    for match in _CHECK_LINE_RE.finditer(_strip_fences(skill.body)):
+        value = match.group(1).strip().strip("`\"'")
+        if value:
+            checks.append(value)
+    return {"forbid_l1": forbid_l1, "must_investigate": must_investigate, "checks": checks}
 
 
 def _read_skill_text(skill: InjectedSkill) -> str:

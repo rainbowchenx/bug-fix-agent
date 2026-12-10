@@ -267,6 +267,11 @@ def test_skill_frontmatter_hard_constraints_and_repo_scope(tmp_path: Path, monke
     assert only_a["skill_must_investigate"] is True and only_a["concrete_checks"] == ("npm test -w a",)
     assert only_b["skill_must_investigate"] is False and only_b["skill_force_l2"] is True
     assert only_b["concrete_checks"] == ("npm test -w b",)
+    # 归属未定：仓内规则不借用检查，记为待确认；有硬约束时不许直交。
+    unknown = parse_skill_route_constraints(skills, repos=())
+    assert unknown["concrete_checks"] == () and unknown["applied"] == ()
+    assert set(unknown["pending_owner"]) == {"rule-a", "rule-b"}
+    assert unknown["skill_force_l2"] is True and unknown["skill_must_investigate"] is False
 
 
 def test_explicit_skill_dir_reaches_first_routing(tmp_path: Path, monkeypatch):

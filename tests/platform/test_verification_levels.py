@@ -25,6 +25,46 @@ def _run(command, *, result="passed", coverage="", exit_code=0, digest="cand-1",
     }
 
 
+_COVERED = dict(result="passed", command=["pytest"], exitCode=0, coverage="unit", candidateDigest="x",
+                targetCoverage=dict(criterionId="T1", targetDigest="old", environment="lab"))
+
+
+def test_formal_run_and_dict_grade_the_same():
+    from bugfix_contracts.repair import VerificationRun
+
+    grades = [
+        classify_runs([row], targets=["T1"], candidate_digest="x", target_versions={"T1": "new"}).as_dict()
+        for row in (_COVERED, VerificationRun.model_validate(_COVERED))
+    ]
+    assert grades[0] == grades[1]
+    assert grades[1]["minLevel"] == "V0" and grades[1]["deliverable"] is False
+
+
+def test_run_identity_survives_contract_roundtrip():
+    from bugfix_contracts.repair import VerificationRun
+
+    run = VerificationRun.model_validate({**_COVERED, "defectId": "D1", "repoPath": "r1"})
+    again = VerificationRun.model_validate_json(run.model_dump_json())
+    assert (again.defectId, again.repoPath) == ("D1", "r1")
+    assert again.targetCoverage.environment == "lab"
+
+
+def test_foreign_or_unowned_baseline_cannot_prove_v3():
+    current = dict(_COVERED, defectId="D1", repoPath="r1")
+    foreign = dict(current, defectId="D2", repoPath="r2", result="failed", exitCode=1)
+    grade = classify_runs([current], baseline_runs=[foreign], targets=["T1"],
+                          candidate_digest="x", defect_id="D1", repo="r1")
+    assert grade.targets[0].level == "V2"
+    unowned = {k: v for k, v in foreign.items() if k not in ("defectId", "repoPath")}
+    grade = classify_runs([current], baseline_runs=[unowned], targets=["T1"],
+                          candidate_digest="x", defect_id="D1", repo="r1")
+    assert grade.targets[0].level == "V2"
+    own = dict(foreign, defectId="D1", repoPath="r1")
+    grade = classify_runs([current], baseline_runs=[own], targets=["T1"],
+                          candidate_digest="x", defect_id="D1", repo="r1")
+    assert grade.targets[0].level == "V3"
+
+
 def test_build_pass_is_only_v1():
     grade = classify_runs([_run("npm run build")], candidate_digest="cand-1", targets=["t1"])
     assert grade.targets[0].level == "V1"
@@ -81,14 +121,20 @@ def test_model_only_conclusion_is_not_a_check():
 
 
 def test_v3_requires_same_scene_failure_before_success():
-    baseline = [_run("npx vitest run src/a.spec.ts", result="failed", exit_code=1, digest="base")]
-    passed = [_run("npx vitest run src/a.spec.ts")]
+    baseline = [{**_run("npx vitest run src/a.spec.ts", result="failed", exit_code=1, digest="base"),
+                 "environment": "lab"}]
+    passed = [{**_run("npx vitest run src/a.spec.ts"), "environment": "lab"}]
     grade = classify_runs(passed, candidate_digest="cand-1", targets=["t1"], baseline_runs=baseline)
     assert grade.targets[0].level == "V3"
     # 不同命令/环境不算同场景。
-    other = classify_runs([_run("npx vitest run src/b.spec.ts")], candidate_digest="cand-1",
-                          targets=["t1"], baseline_runs=baseline)
+    other = classify_runs([{**_run("npx vitest run src/b.spec.ts"), "environment": "lab"}],
+                          candidate_digest="cand-1", targets=["t1"], baseline_runs=baseline)
     assert other.targets[0].level == "V2"
+    # 两侧都没声明环境：不能当成同一环境。
+    unknown = classify_runs([_run("npx vitest run src/a.spec.ts")], candidate_digest="cand-1",
+                            targets=["t1"], baseline_runs=[_run("npx vitest run src/a.spec.ts",
+                                                                 result="failed", exit_code=1, digest="base")])
+    assert unknown.targets[0].level == "V2"
 
 
 def test_v4_needs_traceable_acceptance_bound_to_candidate():

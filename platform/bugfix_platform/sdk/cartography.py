@@ -936,13 +936,13 @@ _MATCH_CONTENT_KEYS = ("candidates", "facts", "ruledOut", "openQuestions", "hypo
 
 
 def tickets_needing_closing(parsed: dict[str, Any] | None, prompt_ids: list[str]) -> list[str]:
-    """缺票、重复票，或只有票号/空数组没有任何调查内容的票，都需要收尾。"""
-    returned = Counter(investigated_ids_from_parsed(parsed))
-    items = {
-        item["defectId"]: item
-        for item in (parsed or {}).get("defectCodeMatches") or []
-        if isinstance(item, dict) and isinstance(item.get("defectId"), str)
-    } if isinstance((parsed or {}).get("defectCodeMatches"), list) else {}
+    """缺票，或只有票号/空数组没有任何调查内容的票，需要收尾。
+
+    同信封重复票先本地归并：归并后有内容就不再追加模型调用。
+    """
+    from bugfix_platform.sdk.match_payload import merged_matches_by_id
+
+    items = merged_matches_by_id((parsed or {}).get("defectCodeMatches"))
     out = []
     for defect_id in prompt_ids:
         item = items.get(defect_id)
@@ -950,7 +950,7 @@ def tickets_needing_closing(parsed: dict[str, Any] | None, prompt_ids: list[str]
             bool(item.get("gap"))
             or any(isinstance(item.get(key), list) and item[key] for key in _MATCH_CONTENT_KEYS)
         )
-        if returned[defect_id] != 1 or not has_content:
+        if not has_content:
             out.append(defect_id)
     return out
 

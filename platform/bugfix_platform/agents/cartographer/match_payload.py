@@ -19,7 +19,7 @@ from bugfix_contracts.code_knowledge import (
 from bugfix_contracts.common import Confidence
 
 from bugfix_platform.sdk.match_payload import (
-    git_head, normalize_observed_path, reference_evidence_id, verify_code_reference,
+    git_head, merged_matches_by_id, normalize_observed_path, reference_evidence_id, verify_code_reference,
 )
 
 _ALLOWED_SOURCE = {"codegraph", "grep", "heuristic", "claude_md", "model_reported"}
@@ -73,9 +73,11 @@ def normalize_group_matches(
             continue
         seen.setdefault(defect_id, []).append(index)
     duplicates = {did for did, idxs in seen.items() if len(idxs) > 1}
+    # 同信封重复票本地归并到首个位置；后续位置记账，可按下标回查原文。
+    merged_items = merged_matches_by_id(items) if duplicates else {}
     for did in sorted(duplicates):
-        for index in seen[did]:
-            _issue(out.issues, f"{raw_ref}.defectCodeMatches[{index}].defectId", "duplicate_ticket")
+        for index in seen[did][1:]:
+            _issue(out.issues, f"{raw_ref}.defectCodeMatches[{index}].defectId", "duplicate_ticket_merged", "record")
     for did in sorted(requested_ids - seen.keys()):
         out.issues.append(ParseIssue(fieldPath=f"defectCodeMatches[{did}]", reason="missing_ticket",
                                      action="record", rawRef=raw_ref))
@@ -83,8 +85,12 @@ def normalize_group_matches(
         if not isinstance(item, dict) or not isinstance(item.get("defectId"), str):
             continue
         did = item["defectId"]
-        if did not in requested_ids or did in duplicates:
+        if did not in requested_ids:
             continue
+        if did in duplicates:
+            if index != seen[did][0]:
+                continue
+            item = merged_items[did]
         try:
             row_ref = f"{raw_ref}.defectCodeMatches[{index}]"
             result = normalize_sdk_match(item, requested_ids=requested_ids, raw_ref=row_ref)

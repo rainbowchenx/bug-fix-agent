@@ -67,8 +67,12 @@ class SkillShellChecks:
         self, cwd: str | Path, logs: Path | None, *,
         fingerprint: Callable[[], str | None] | None = None,
         invalidate: Callable[[], None] | None = None,
+        defect_id: str | None = None,
+        repo_path: str | None = None,
     ) -> None:
         self.cwd = str(cwd)
+        self.defect_id = defect_id
+        self.repo_path = repo_path
         self.logs = logs
         self.fingerprint = fingerprint
         self.invalidate = invalidate
@@ -126,6 +130,7 @@ class SkillShellChecks:
             VerificationRun(
                 command=[command], cwd=self.cwd, backend="claude_bash", logRef=str(log) if log else None,
                 timeoutSeconds=None, exitCode=exit_code, result=result, coverage=coverage,
+                defectId=self.defect_id, repoPath=self.repo_path,
             ),
             before if before == ended else None,
         )

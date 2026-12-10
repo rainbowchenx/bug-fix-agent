@@ -102,8 +102,12 @@ def test_identity_isolation_keeps_unique_legal_ticket():
     }
     group = normalize_group_matches(parsed, requested_ids={"A", "B", "D"})
     ids = [m.defectId for m in group.accepted]
-    assert ids == ["A"]
-    assert any(i.reason == "duplicate_ticket" for i in group.issues)
+    # 同信封重复票本地归并，两段候选都在；后段位置记账。
+    assert ids == ["A", "B"]
+    assert [c.path for c in group.accepted[1].candidates] == ["src/b1.ts", "src/b2.ts"]
+    assert [i.fieldPath for i in group.issues if i.reason == "duplicate_ticket_merged"] == [
+        "envelope.defectCodeMatches[2].defectId",
+    ]
     assert any(i.reason == "outside_group" for i in group.issues)
     assert any(i.reason == "missing_defect_id" for i in group.issues)
     assert group.accepted[0].facts[0].claim == "ok"

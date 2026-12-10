@@ -487,28 +487,30 @@ def test_sdk_success_repairs_only_missing_or_ambiguous_tickets(tmp_path, monkeyp
     with trace_output("detailed"):
         result = investigate_groups(request(work, 3), run_claude_cartography, artifact_dir=artifacts)
     live = capsys.readouterr()
-    assert "investigation follow-up [1, 2]" in live.err
+    assert "investigation follow-up [1]" in live.err
     assert "Checking the missing tickets" in live.err
     trace_path, = (artifacts / "logs").glob("agent2-*.jsonl")
     events = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     follow_up = [event for event in events if event["phase"] == "investigation follow-up"]
-    assert follow_up[0]["tickets"] == ["1", "2"]
+    assert follow_up[0]["tickets"] == ["1"]
     assert follow_up[-1]["text"].endswith(json.dumps(repaired))
     matches = {match.defectId: match for match in result.knowledge.defectCodeMatches}
     assert len(calls) == 2
     assert calls[1][1:] == ("offline", 2)
-    assert calls[1][0].endswith('["1", "2"]')
-    assert [matches[i].facts[0].claim for i in "012"] == ["keep original", "missing now found", "identity now clear"]
+    assert calls[1][0].endswith('["1"]')
+    assert [matches[i].facts[0].claim for i in "012"] == ["keep original", "missing now found", "first ambiguous"]
+    assert [fact.claim for fact in matches["2"].facts] == ["first ambiguous", "second ambiguous"]
     assert matches["0"].searchedScopes == ["src/"]
-    assert not result.knowledge.partial
+    # 本地归并出的无引用事实如实记 partial，不为"补全"再调模型。
+    assert matches["2"].investigationStatus == "partial"
     assert result.knowledge.investigationProgress["counts"] == {
         "planned": 3, "launched": 3, "accepted": 3, "pending": 0, "running": 0,
-        "interrupted": 0, "complete": 3, "partial": 0, "failed": 0,
+        "interrupted": 0, "complete": 2, "partial": 1, "failed": 0,
     }
 
     parse_path, = artifacts.rglob("parse-result.json")
     parse = json.loads(parse_path.read_text(encoding="utf-8"))
-    assert parse["repair"]["requestedIds"] == ["1", "2"]
+    assert parse["repair"]["requestedIds"] == ["1"]
     assert parse["fieldRefs"]["0"]["facts"] == "response.json#structured_output.defectCodeMatches[0].facts"
     assert parse["fieldRefs"]["1"]["facts"] == (
         "repair-response.json#parse_candidates[0].objects[1].defectCodeMatches[1].facts"
@@ -517,8 +519,7 @@ def test_sdk_success_repairs_only_missing_or_ambiguous_tickets(tmp_path, monkeyp
     assert issues["response.json#structured_output.defectCodeMatches[0].facts[0]"] == "bad_fact_element"
     assert issues["response.json#structured_output.defectCodeMatches[0].candidates[0].source"] == "illegal_source"
     assert issues["response.json#structured_output.defectCodeMatches[0].candidates[1]"] == "missing"
-    assert issues["response.json#structured_output.defectCodeMatches[1].defectId"] == "duplicate_ticket"
-    assert issues["response.json#structured_output.defectCodeMatches[2].defectId"] == "duplicate_ticket"
+    assert issues["response.json#structured_output.defectCodeMatches[2].defectId"] == "duplicate_ticket_merged"
     assert issues["response.json#structured_output.unexpected"] == "unknown_field"
     for raw_ref in parse["responses"].values():
         source_path = parse_path.parent / raw_ref["path"]

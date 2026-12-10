@@ -313,7 +313,7 @@ def _skill_checks(
     *, fingerprint: Callable[[], str | None] | None = None,
 ) -> SkillShellChecks:
     logs = Path(out_dir) / "defects" / defect_id / "attempts" / attempt_id / "checks" if out_dir else None
-    return SkillShellChecks(cwd, logs, fingerprint=fingerprint)
+    return SkillShellChecks(cwd, logs, fingerprint=fingerprint, defect_id=defect_id)
 
 
 def _run_matched_ticket(
@@ -1811,10 +1811,16 @@ def _attach_verification_grade(entry: dict[str, Any], attempt: AttemptRecord) ->
         versions["ticket"] = target_digest(str(slice_payload["expected"]))
     digest = _patchset_digest(attempt.patchSet)
     acceptance = entry.get("manualAcceptance")
+    repos = {
+        str(item.get("repoPath") or ".")
+        for item in (entry.get("localization") or {}).get("candidates") or []
+        if isinstance(item, dict) and item.get("path")
+    }
     grade = classify_runs(
         runs, candidate_digest=digest, targets=targets or ["ticket"],
         acceptance=acceptance if isinstance(acceptance, dict) else None,
-        defect_id=str(entry.get("defectId") or "") or None,
+        defect_id=str(entry.get("defectId") or attempt.defectId or "") or None,
+        repo=next(iter(repos)) if len(repos) == 1 else None,
         target_versions=versions,
     )
     entry["verificationCoverage"] = grade.as_dict()

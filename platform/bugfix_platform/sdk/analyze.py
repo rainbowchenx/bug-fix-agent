@@ -18,6 +18,7 @@ from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
 )
 from bugfix_platform.sdk.analyze_tools import AnalysisTools
+from bugfix_platform.sdk.match_payload import fill_compatible
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
@@ -233,7 +234,7 @@ def merge_analysis_fragments(
     open_questions: list[str] = []
     summary = ""
     candidates: list[dict[str, Any]] = []
-    candidate_index: dict[tuple[str, str, str], int] = {}
+    candidate_index: dict[tuple[str, str, str], list[int]] = {}
     loc_notes: Optional[str] = None
     fix: dict[str, Any] = {}
     verify_steps: list[str] = []
@@ -266,10 +267,19 @@ def merge_analysis_fragments(
                     _norm_path(candidate["path"]),
                     str(candidate.get("symbol") or ""),
                 )
-                if key not in candidate_index:
+                slot = None
+                for existing in candidate_index.get(key, []):
+                    combined = fill_compatible(candidates[existing - 1], candidate)
+                    if combined is not None:
+                        candidates[existing - 1] = combined
+                        slot = existing
+                        break
+                if slot is None:
+                    # 同文件不同范围：两条都留，引用各自指向自己的片段。
                     candidates.append(candidate)
-                    candidate_index[key] = len(candidates)
-                index_map[valid_position] = candidate_index[key]
+                    slot = len(candidates)
+                    candidate_index.setdefault(key, []).append(slot)
+                index_map[valid_position] = slot
             if isinstance(loc.get("notes"), str) and loc["notes"].strip() and not loc_notes:
                 loc_notes = loc["notes"]
 

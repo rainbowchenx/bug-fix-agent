@@ -73,6 +73,82 @@ def test_f1_conflicting_disposition_becomes_pending_question():
     assert any("Conflicting investigationDisposition" in q for q in item["openQuestions"])
 
 
+# ---- 复验 F1：同键补证、同信封重复、非法置信 ----------------------------------------
+
+_PA = {"defectId": "D1", "candidates": [{"path": "a.ts"}], "openQuestions": ["A"]}
+_PB = {"defectId": "D1", "candidates": [{"path": "a.ts", "snippet": "B", "startLine": 17}], "openQuestions": ["B"]}
+
+
+def _parse(*groups):
+    return find_business_envelope(
+        structured=None, texts=[json.dumps({"defectCodeMatches": list(g)}) for g in groups],
+    )[0]
+
+
+@pytest.mark.parametrize("groups", [([_PA], [_PB]), ([_PB], [_PA]), ([_PA, _PB],), ([_PB, _PA],)])
+def test_recheck_same_key_candidate_keeps_later_snippet(groups):
+    from bugfix_platform.agents.cartographer.match_payload import normalize_group_matches
+    from bugfix_platform.sdk.match_payload import merged_matches_by_id
+
+    parsed = _parse(*groups)
+    [item] = merged_matches_by_id(parsed["defectCodeMatches"]).values()
+    assert item["candidates"] == [{"path": "a.ts", "snippet": "B", "startLine": 17}]
+    assert sorted(item["openQuestions"]) == ["A", "B"]
+    group = normalize_group_matches(parsed, requested_ids={"D1"})
+    [match] = group.accepted
+    assert sorted(match.openQuestions) == ["A", "B"]
+
+
+def test_recheck_same_file_different_ranges_both_kept():
+    other = {"defectId": "D1", "candidates": [{"path": "a.ts", "snippet": "C", "startLine": 40}]}
+    [item] = _parse([_PA, _PB], [other])["defectCodeMatches"]
+    assert [(c["path"], c.get("startLine")) for c in item["candidates"]] == [("a.ts", 17), ("a.ts", 40)]
+
+
+def test_recheck_same_key_fact_merges_refs():
+    one = {"defectId": "D1", "facts": [{"claim": "x renders", "evidenceRefs": ["e1"]}]}
+    two = {"defectId": "D1", "facts": [{"claim": "x renders", "evidenceRefs": ["e2"]}]}
+    [item] = _parse([one], [two])["defectCodeMatches"]
+    assert item["facts"] == [{"claim": "x renders", "evidenceRefs": ["e1", "e2"]}]
+
+
+def test_recheck_duplicate_ticket_in_one_envelope_needs_no_closing():
+    from bugfix_platform.sdk.cartography import tickets_needing_closing
+
+    parsed = _parse([_PA, _PB])
+    assert len(parsed["defectCodeMatches"]) == 2  # 原文保留，下标可回查
+    assert tickets_needing_closing(parsed, ["D1"]) == []
+    assert tickets_needing_closing({"defectCodeMatches": [{"defectId": "D1"}, {"defectId": "D1"}]}, ["D1"]) == ["D1"]
+
+
+@pytest.mark.parametrize("bad", [[], {}, 3])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_recheck_illegal_confidence_does_not_break_merge(bad, bad_first):
+    left, right = dict(_PA, confidence=bad), dict(_PB, confidence="high")
+    groups = ([left], [right]) if bad_first else ([right], [left])
+    [item] = _parse(*groups)["defectCodeMatches"]
+    assert item["confidence"] == "high"
+    assert item["candidates"][0]["snippet"] == "B"
+
+
+def test_recheck_truncated_tail_segment_still_merges():
+    full = json.dumps({"defectCodeMatches": [_PA]})
+    tail = json.dumps({"defectCodeMatches": [_PB]})[:-2]
+    envelope, _ = find_business_envelope(structured=None, texts=[full, tail])
+    [item] = envelope["defectCodeMatches"]
+    assert sorted(item["openQuestions"]) == ["A", "B"]
+
+
+def test_recheck_analysis_candidate_same_key_fills_fields():
+    merged = merge_analysis_fragments([
+        {"localization": {"candidates": [{"path": "a.ts"}]}},
+        {"localization": {"candidates": [{"path": "a.ts", "snippet": "B", "startLine": 17}]}},
+        {"localization": {"candidates": [{"path": "a.ts", "snippet": "C", "startLine": 40}]}},
+    ])
+    cands = merged["localization"]["candidates"]
+    assert [(c["path"], c.get("snippet")) for c in cands] == [("a.ts", "B"), ("a.ts", "C")]
+
+
 # ---- F2：一条消息里的多个对象必须全部参与 ------------------------------------------
 
 _A = {"outcome": "plan_only", "rootCause": {

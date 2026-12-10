@@ -148,7 +148,7 @@ def plan_routes(
         ticket_repos = tuple(dict.fromkeys(
             (candidate.repo.strip("/") or ".") for candidate in hit.candidates
         ))
-        constraints = parse_skill_route_constraints(skills, repos=ticket_repos or None)
+        constraints = parse_skill_route_constraints(skills, repos=ticket_repos)
         route = route_from_knowledge(
             ticket=ticket,
             knowledge=knowledge,
@@ -175,6 +175,7 @@ def plan_routes(
                 "forbidL1": bool(constraints.get("skill_force_l2")),
                 "mustInvestigate": bool(constraints.get("skill_must_investigate")),
                 "checks": list(constraints.get("concrete_checks") or ()),
+                "pendingOwner": list(constraints.get("pending_owner") or ()),
             },
         }
         decisions[ticket.defectId] = route.decision

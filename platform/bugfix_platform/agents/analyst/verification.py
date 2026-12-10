@@ -129,19 +129,27 @@ def classify_runs(
 
 
 def _row(run: Any) -> dict[str, Any]:
-    if isinstance(run, dict):
+    """字典与正式对象走同一条归一化：对象先完整序列化，嵌套摘要和环境不丢。"""
+    if isinstance(run, Mapping):
         data = dict(run)
+    elif hasattr(run, "model_dump"):
+        data = run.model_dump(mode="json")
     else:
         data = {name: getattr(run, name, None) for name in (
             "command", "cwd", "result", "coverage", "exitCode", "candidateDigest", "logRef",
-            "defectId", "repoPath",
+            "defectId", "repoPath", "targetCoverage", "targetId", "environment",
         )}
-    coverage = getattr(run, "targetCoverage", None) if not isinstance(run, dict) else run.get("targetCoverage")
-    if coverage is not None:
-        data.setdefault("targetId", getattr(coverage, "criterionId", None)
-                        or (coverage.get("criterionId") if isinstance(coverage, dict) else None))
-    if not data.get("targetId") and isinstance(run, dict):
-        data["targetId"] = run.get("targetId")
+    coverage = data.get("targetCoverage")
+    if coverage is not None and not isinstance(coverage, Mapping):
+        coverage = coverage.model_dump(mode="json") if hasattr(coverage, "model_dump") else {
+            name: getattr(coverage, name, None) for name in ("criterionId", "targetDigest", "environment")
+        }
+        data["targetCoverage"] = coverage
+    if isinstance(coverage, Mapping):
+        if not data.get("targetId"):
+            data["targetId"] = coverage.get("criterionId")
+        if not data.get("environment") and coverage.get("environment"):
+            data["environment"] = coverage["environment"]
     return data
 
 
@@ -241,7 +249,9 @@ def _grade_one(
         level = "V1"
         evidence.extend(_ref(run) for run in usable if _kind(run) == "build")
 
-    if level in {"V1", "V2"} and _reproduced(target_id, usable, baseline, candidate_digest, current_version):
+    if level in {"V1", "V2"} and _reproduced(
+        target_id, usable, baseline, candidate_digest, current_version, defect_id=defect_id, repo=repo,
+    ):
         level = "V3"
         evidence.append(f"{target_id}: failed before, passed after in the same environment")
 
@@ -289,18 +299,33 @@ def _reproduced(
     baseline: Sequence[dict[str, Any]],
     candidate_digest: Optional[str],
     current_version: str = "",
+    *,
+    defect_id: Optional[str] = None,
+    repo: Optional[str] = None,
 ) -> bool:
     """V3：同一命令、同一环境、同一目标版本，修改前失败、修改后通过。
 
     只比命令名不够——不同目标/不同环境下的同名命令不能互相证明；
-    已知当前目标版本时，旧目标版本上的失败也不算"前失败"。
+    已知当前目标版本时，旧目标版本上的失败也不算"前失败"。前后两侧都要
+    声明环境；已知票、仓时两侧都要声明且一致——身份缺失不能当成一致。
     """
     if candidate_digest is None:
         return False
+
+    def owned(run: dict[str, Any]) -> bool:
+        if not _env(run):
+            return False
+        if defect_id and str(run.get("defectId") or "") != defect_id:
+            return False
+        if repo is not None and (run.get("repoPath") is None or _repo(run["repoPath"]) != _repo(repo)):
+            return False
+        return True
+
     failing = {
         (_key(run), _env(run), _target_version(run), str(run.get("targetId") or ""))
         for run in baseline
         if run.get("result") == "failed" and _kind(run) in {"targeted", "build"}
+        and owned(run)
         and _target_compatible(run, target_id)
         and not (current_version and _target_version(run) and _target_version(run) != current_version)
     }
@@ -309,7 +334,7 @@ def _reproduced(
     for run in usable:
         if run.get("candidateDigest") != candidate_digest:
             continue
-        if not _target_compatible(run, target_id):
+        if not owned(run) or not _target_compatible(run, target_id):
             continue
         key = (_key(run), _env(run), _target_version(run), str(run.get("targetId") or ""))
         if key in failing:
