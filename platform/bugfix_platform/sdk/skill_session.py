@@ -10,6 +10,7 @@ from typing import Any, Callable
 from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.sdk.codegraph import CodeGraphStatus
 from bugfix_platform.sdk.project_mcp import ProjectMcp, installed_plugins
+from bugfix_platform.sdk.shell import SHELL_TOOL_PATTERN, SHELL_TOOLS
 from bugfix_platform.sdk.skill_inject import RepairSkill
 
 _ENV_ERROR = re.compile(
@@ -25,7 +26,7 @@ def skill_options(
     shell: bool, codegraph: CodeGraphStatus | None = None,
     checks: SkillShellChecks | None = None, project_source: str | None = None,
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
-    tools = (() if skill is None else ("Skill", "Bash") if shell else ("Skill",))
+    tools = (() if skill is None else ("Skill", *SHELL_TOOLS) if shell else ("Skill",))
     options = project.sdk_options(cwd, codegraph)
     if skill is None:
         return options, tools
@@ -79,9 +80,9 @@ class SkillShellChecks:
         from claude_agent_sdk import HookMatcher
 
         return {
-            "PreToolUse": [HookMatcher(matcher="Bash", hooks=[self.before])],
-            "PostToolUse": [HookMatcher(matcher="Bash", hooks=[self.after])],
-            "PostToolUseFailure": [HookMatcher(matcher="Bash", hooks=[self.after])],
+            "PreToolUse": [HookMatcher(matcher=SHELL_TOOL_PATTERN, hooks=[self.before])],
+            "PostToolUse": [HookMatcher(matcher=SHELL_TOOL_PATTERN, hooks=[self.after])],
+            "PostToolUseFailure": [HookMatcher(matcher=SHELL_TOOL_PATTERN, hooks=[self.after])],
         }
 
     async def before(self, event: Any, tool_id: str | None, _context: Any) -> dict[str, Any]:

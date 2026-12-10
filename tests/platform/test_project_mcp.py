@@ -65,7 +65,10 @@ def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path,
     approve = options["can_use_tool"]
     assert anyio.run(approve, "mcp__a-native-plugin__new-tool", {}, None).behavior == "allow"
     assert anyio.run(approve, "Skill", {}, None).behavior == "allow"
-    assert anyio.run(approve, "Bash", {}, None).behavior == "deny"
+    # shell 工具放行（命令级黑名单由 Agent-3 的 PreToolUse hook 把关）
+    assert anyio.run(approve, "Bash", {}, None).behavior == "allow"
+    assert anyio.run(approve, "PowerShell", {}, None).behavior == "allow"
+    assert anyio.run(approve, "Edit", {}, None).behavior == "deny"
     unmounted = project.sdk_options(str(tmp_path / "no-submodule"))
     assert unmounted["add_dirs"] == []
     assert set(unmounted["mcp_servers"]) == {"docs"}

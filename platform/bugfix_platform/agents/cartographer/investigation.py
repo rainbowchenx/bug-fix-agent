@@ -474,6 +474,10 @@ def investigate_groups(
                     defect_batch=req.defect_batch.model_copy(update={"tickets": [tickets[i] for i in run_ids]}),
                     baseline=knowledge.model_copy(update={"defectCodeMatches": [merged[i] for i in run_ids]}),
                     investigation_only=clustered or n > 0,
+                    # 聚簇模式下地图可能回退（无产出），此时不能让调查会话「复用地图」。
+                    map_available=not clustered or bool(
+                        repository_map and repository_map.get("status") in {"complete", "partial"}
+                    ),
                     artifact_dir=artifacts,
                     group_id=group_id,
                     call_id=call_id,

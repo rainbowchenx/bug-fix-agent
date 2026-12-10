@@ -527,7 +527,9 @@ def test_sdk_success_repairs_only_missing_or_ambiguous_tickets(tmp_path, monkeyp
         assert digest == raw_ref["digest"]
         assert payload["cost"] == 0.01
     progress = json.loads((artifacts / "agent2" / "progress.json").read_text(encoding="utf-8"))
-    assert progress["billing"]["aggregate"] == "unknown"
+    # 补救会话的账单是累计的，直接作为该会话的总花费；不再是 unknown。
+    # 地图、调查两个会话各 1 轮 + 补救 1 轮。
+    assert progress["billing"] == {"aggregate": "sum", "cost": 0.01, "turns": 4}
 
 
 @pytest.mark.parametrize("limit", ["turns", "deadline", "cost", "no_session", "one_retry"])
@@ -542,7 +544,7 @@ def test_missing_tickets_never_trigger_unbounded_followup(tmp_path, monkeypatch,
     calls = []
 
     async def query(*, prompt, options):
-        calls.append(options.resume)
+        calls.append((options.resume, options.max_turns))
         yield ResultMessage(
             subtype="error_max_budget_usd" if limit == "cost" else "success",
             is_error=limit == "cost", duration_ms=3, duration_api_ms=3,
@@ -560,7 +562,11 @@ def test_missing_tickets_never_trigger_unbounded_followup(tmp_path, monkeypatch,
     req = replace(request(work, 2), max_turns=4, artifact_dir=tmp_path / "out",
                   deadline=time.monotonic() - 1 if limit == "deadline" else None)
     result = run_claude_cartography(req)
-    assert calls == ([None, "offline"] if limit == "one_retry" else [None])
+    # 撞顶（turns）与缺票（one_retry）都只追加一次补救；费用/超时/无 session 不追加。
+    assert [resume for resume, _ in calls] == ([None, "offline"] if limit in {"one_retry", "turns"} else [None])
+    if limit == "turns":
+        # 补救不是无界的：首轮只拿到 max_turns - 2，补救恰好 2 轮，合计仍是预算 4。
+        assert calls[0][1] == 2 and calls[1][1] == 2
     assert result.knowledge.partial
     assert result.knowledge.defectCodeMatches[0].facts[0].claim == "retain the only observation"
     assert result.knowledge.defectCodeMatches[1].investigationStatus == "failed"
@@ -607,3 +613,82 @@ def test_locked_progress_file_does_not_repeat_saved_investigation(tmp_path, monk
     assert not restored.knowledge.partial
     assert progress.is_file()
     assert not progress.with_name("progress.recovery.json").exists()
+
+
+def test_map_session_keeps_a_follow_up_after_hitting_max_turns(tmp_path, monkeypatch):
+    """地图预算与票数无关（默认 12）；首轮撞顶后追加 2 轮只输出 JSON 的会话。
+
+    2026-12-08 实测：地图按 0 张票只拿到 6 轮，撞顶后 ``max_turns - turns`` 为 0，
+    补救发不出去，整份地图无产出，后续 6 个调查组只能各自重新摸索入口。
+    """
+    import claude_agent_sdk
+    from claude_agent_sdk.types import ResultMessage
+    from dataclasses import replace
+
+    from tests.platform.test_investigation_batches import request
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    calls = []
+    salvaged = {"architecture": {"summary": "salvaged map", "entryPoints": ["src/index.js"], "modules": []}}
+
+    async def query(*, prompt, options):
+        calls.append((options.resume, options.max_turns))
+        if options.resume:
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                                num_turns=2, session_id="map", result=json.dumps(salvaged), total_cost_usd=0.1)
+        else:
+            yield ResultMessage(subtype="error_max_turns", duration_ms=1, duration_api_ms=1, is_error=True,
+                                num_turns=11, session_id="map", result=None, total_cost_usd=0.4)
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    base = request(work, 1)
+    req = replace(
+        base,
+        defect_batch=base.defect_batch.model_copy(update={"tickets": [], "clusters": []}),
+        map_only=True, group_id="repository-map",
+    )
+    result = run_claude_cartography(req)
+
+    assert calls == [(None, 10), ("map", 2)]
+    assert result.ok and result.source == "sdk", result.detail
+    assert result.knowledge.architecture.summary.startswith("salvaged map")
+    assert not result.knowledge.partial
+    assert result.stop_reason == "completed"
+
+
+def test_investigation_hitting_max_turns_still_gets_follow_up(tmp_path, monkeypatch):
+    """单票组 13 轮：首轮 11 轮撞顶（num_turns 已达上限）后，仍追加 2 轮补救。"""
+    import claude_agent_sdk
+    from claude_agent_sdk.types import ResultMessage
+    from dataclasses import replace
+
+    from tests.platform.test_investigation_batches import request
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    (work / "a.py").write_text("def example(): pass\n", encoding="utf-8")
+    calls = []
+    repaired = {"defectCodeMatches": [{
+        "defectId": "0", "confidence": "medium", "searchedScopes": ["src"],
+        "candidates": [{"repoPath": ".", "path": "a.py", "symbol": "example", "why": "failure site", "source": "model_reported"}],
+    }]}
+
+    async def query(*, prompt, options):
+        calls.append((options.resume, options.max_turns))
+        if options.resume:
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                                num_turns=2, session_id="inv", result=json.dumps(repaired), total_cost_usd=0.1)
+        else:
+            yield ResultMessage(subtype="error_max_turns", duration_ms=1, duration_api_ms=1, is_error=True,
+                                num_turns=12, session_id="inv", result=None, total_cost_usd=0.3)
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    result = run_claude_cartography(replace(request(work, 1), group_id="g1"))
+    assert calls == [(None, 11), ("inv", 2)]
+    assert result.ok and result.source == "sdk", result.detail
+    assert [c.path for c in result.knowledge.defectCodeMatches[0].candidates] == ["a.py"]

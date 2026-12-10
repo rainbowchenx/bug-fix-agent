@@ -39,6 +39,7 @@ from bugfix_platform.sdk.cartography import (
 )
 from bugfix_platform.sdk.codegraph import ensure_codegraph
 from bugfix_platform.sdk.skill_inject import InjectedSkill, discover_cartography_skills
+from bugfix_platform.run_artifacts import ensure_runs_root
 
 
 def run_cartographer(
@@ -188,7 +189,7 @@ def run_cartographer(
     )
     persist_root = Path(artifact_dir) if artifact_dir else None
     if persist_root is None and cartography_fn is None and cartography_mode_from_env(cartography_mode) == "sdk":
-        persist_root = Path(work_dir) / ".bugfix-runs" / "agent2"
+        persist_root = ensure_runs_root(work_dir) / "agent2"
         try:
             persist_root.mkdir(parents=True, exist_ok=True)
         except OSError as err:

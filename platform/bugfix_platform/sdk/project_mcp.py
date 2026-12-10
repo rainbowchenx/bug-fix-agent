@@ -101,8 +101,13 @@ def optional_startup_failure(error: Exception) -> bool:
 async def _approve_integration_tool(tool_name: str, _tool_input: Any, _context: Any) -> Any:
     from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 
+    from bugfix_platform.sdk.shell import is_shell_tool
+
     # Plugin and user MCP names are discovered by the native CLI at startup.
+    # shell 工具（Bash/PowerShell）也要放行：命令级黑名单由 Agent-3 的 PreToolUse hook 把关。
     if tool_name.startswith("mcp__") or tool_name in {"Skill", "Agent", "ToolSearch"}:
+        return PermissionResultAllow()
+    if is_shell_tool(tool_name):
         return PermissionResultAllow()
     return PermissionResultDeny(message="Use the tools available for this Agent phase")
 

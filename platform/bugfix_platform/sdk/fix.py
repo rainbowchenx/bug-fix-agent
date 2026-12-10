@@ -17,13 +17,14 @@ from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import message_text, parse_json_payload, unsupported_schema
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
+from bugfix_platform.sdk.shell import SHELL_TOOLS, shell_enabled, shell_gate_hooks
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
-DISALLOWED_TOOLS = ["Bash", "NotebookEdit"]
+DISALLOWED_TOOLS = ["NotebookEdit", *SHELL_TOOLS]
 # 报告补救轮只允许回填 JSON（tools 为空），两轮足够，且不占用逐票分析预算。
 REPAIR_REPORT_TURNS = 2
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -206,15 +207,20 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             raise RuntimeError(terminal_error)
 
     def repair_options(project: ProjectMcp) -> Any:
+        # 修复阶段必须有 shell：repair skill 的脚本（如 add-i18n-key.mjs）和 lint/test 都靠它。
+        shell = shell_enabled("repair")
         integrations, extra_tools = skill_options(
             project, req.worktree_path, req.repair_skill,
-            shell=req.repair_skill is not None, checks=req.shell_checks, project_source=req.source_dir,
+            shell=shell, checks=req.shell_checks, project_source=req.source_dir,
         )
+        allowed = [*FIX_TOOLS, *project.allowed_tools(), *extra_tools]
+        if shell:
+            allowed.extend(tool for tool in SHELL_TOOLS if tool not in allowed)
         options_kwargs = {
             "cwd": req.worktree_path,
             "system_prompt": system_prompt,
-            "allowed_tools": [*FIX_TOOLS, *project.allowed_tools(), *extra_tools],
-            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in extra_tools],
+            "allowed_tools": allowed,
+            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in allowed],
             "permission_mode": "dontAsk",
             "model": model,
             **integrations,
@@ -223,6 +229,9 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         # CLI 原生 --json-schema：生成阶段就把状态词表锁死，比事后解析再补救省一轮。
         if native_schema:
             options_kwargs["output_format"] = {"type": "json_schema", "schema": _REVIEW_SCHEMA}
+        if shell:
+            for event, matchers in shell_gate_hooks("repair").items():
+                options_kwargs.setdefault("hooks", {}).setdefault(event, []).extend(matchers)
         if offered is not None:
             options_kwargs["max_turns"] = offered
         if analysis_session:

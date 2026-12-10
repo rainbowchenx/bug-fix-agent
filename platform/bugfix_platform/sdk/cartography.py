@@ -17,6 +17,9 @@ from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.sdk.shell import (
+    SHELL_TOOL_PATTERN, SHELL_TOOLS, is_shell_tool, shell_command, shell_command_allowed,
+)
 from bugfix_platform.sdk.skill_inject import InjectedSkill, cartography_skills_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
@@ -34,6 +37,11 @@ DEFAULT_CARTOGRAPHY_MAX_TURNS = 24
 # led 实测（40 票 / 16 进 prompt）：2 轮/票 = 38 轮，摸不完 16 张；7 轮/票 = 118 轮。
 DEFAULT_CARTOGRAPHY_BASE_TURNS = 6
 DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET = 7
+# 地图不按票数缩放：0 张票时公式只给 6 轮，实测连入口都没摸完就撞顶、整份地图无产出。
+DEFAULT_MAP_MAX_TURNS = 12
+# 预留给「停止探索、立即返回 JSON」补救轮的轮数。不预留的话，撞上限后
+# ``max_turns - turns`` 恒为 0，补救永远发不出去，地图/调查会话就白跑。
+CARTOGRAPHY_SALVAGE_TURNS = 2
 # 候选集完全相同的票达到这个数，说明打分并列、路径 token 没区分度（假 medium）。
 SHARED_SIGNATURE_MIN_TICKETS = 3
 _SALVAGE_PROMPT = (
@@ -48,20 +56,6 @@ CARTOGRAPHY_TOOLS = ["Read", "Glob", "Grep", *CODEGRAPH_MCP_TOOLS]
 DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"]
 
 # Destructive / egress patterns for Bash (defense in depth; prompt also forbids mutation).
-_BASH_DENY_RE = re.compile(
-    r"""(?ix)
-    (?:^|[;&|`]\s*|\$\()
-    (?:
-        rm\b|sudo\b|chmod\b|chown\b|mkfs\b|dd\b|truncate\b|
-        git\s+(?:push|commit|rebase|reset|clean|tag|add|stash|checkout|switch|merge|cherry-pick|pull)|
-        (?:npm|pnpm|yarn|bun)\s+(?:publish|install|add|uninstall|update)|
-        pip(?:3)?\s+install|
-        (?:curl|wget|nc|ncat|ssh|scp|rsync|ftp)\b|
-        docker\b|kubectl\b|
-        python(?:3)?\s+-m\s+pip\s+install
-    )
-    """
-)
 
 
 def _env_positive_int(name: str, default: int) -> int:
@@ -116,19 +110,23 @@ def resolve_cartography_max_turns(
     return DEFAULT_CARTOGRAPHY_MAX_TURNS
 
 
+def map_max_turns(explicit: Optional[int] = None) -> Optional[int]:
+    """地图会话的轮数预算，与票数无关。
+
+    显式 > 环境变量 > 默认，上限 :data:`DEFAULT_MAP_MAX_TURNS`；``<=0`` 仍表示不限。
+    """
+    resolved = resolve_cartography_max_turns(explicit)
+    if resolved is None:
+        return None
+    return min(resolved, DEFAULT_MAP_MAX_TURNS)
+
+
 def bash_command_allowed(command: str) -> tuple[bool, str]:
-    """Whether a Bash tool command is allowed for Agent-2 cartography."""
-    text = (command or "").strip()
-    if not text:
-        return False, "empty bash command"
-    if _BASH_DENY_RE.search(text):
-        return (
-            False,
-            "bash blocked: mutating, network, package-install, or VCS-write commands are not allowed in Agent-2",
-        )
-    if re.search(r"(>>|tee\b|python(?:3)?\s+-c\b|(?<![0-9])>\s*\S+)", text):
-        return False, "bash blocked: redirects, tee, or python -c can write files"
-    return True, ""
+    """Whether a shell command is allowed for Agent-2 cartography.
+
+    工具名在 Windows 上是 ``PowerShell``；命令闸门由 :mod:`bugfix_platform.sdk.shell` 统一。
+    """
+    return shell_command_allowed(command, phase="analysis")
 
 
 @dataclass
@@ -142,6 +140,8 @@ class CartographyRequest:
     injected_skills: tuple[InjectedSkill, ...] = ()
     codegraph: Optional[CodeGraphStatus] = None
     investigation_only: bool = False
+    # False → 地图会话没有产出，baseline 只是 profile 模板；调查会话要自己补最低限度的架构上下文。
+    map_available: bool = True
     map_only: bool = False
     artifact_dir: Optional[str | Path] = None
     group_id: Optional[str] = None
@@ -183,7 +183,7 @@ def cartography_allowed_tools() -> list[str]:
 
 
 def _cartography_hooks() -> dict[str, list[Any]]:
-    """PreToolUse 在 SDK 真正执行前拦截写 Bash；whole-tool allow 不能当唯一闸。"""
+    """PreToolUse 在 SDK 真正执行前拦截写 shell；whole-tool allow 不能当唯一闸。"""
     try:
         from claude_agent_sdk import HookMatcher
     except ImportError:
@@ -193,9 +193,8 @@ def _cartography_hooks() -> dict[str, list[Any]]:
         payload = hook_input if isinstance(hook_input, dict) else {}
         tool = str(payload.get("tool_name") or "")
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else payload
-        if tool == "Bash" or "command" in (tool_input or {}):
-            cmd = str((tool_input or {}).get("command") or "")
-            ok, reason = bash_command_allowed(cmd)
+        if is_shell_tool(tool):
+            ok, reason = bash_command_allowed(shell_command(tool_input or {}))
             if not ok:
                 return {
                     "hookSpecificOutput": {
@@ -210,7 +209,7 @@ def _cartography_hooks() -> dict[str, list[Any]]:
     # 传了会让 initialize 直接失败。按版本决定要不要带上这层保护。
     from bugfix_platform.sdk.claude_cli import hook_on_failure_supported
 
-    matcher_kwargs: dict[str, Any] = {"matcher": "Bash", "hooks": [pre_tool_use]}
+    matcher_kwargs: dict[str, Any] = {"matcher": SHELL_TOOL_PATTERN, "hooks": [pre_tool_use]}
     if hook_on_failure_supported():
         matcher_kwargs["on_failure"] = "block"
     return {"PreToolUse": [HookMatcher(**matcher_kwargs)]}
@@ -223,9 +222,8 @@ async def _can_use_cartography_tool(
 ) -> Any:
     from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 
-    if tool_name == "Bash":
-        cmd = str(input_data.get("command") or input_data.get("cmd") or "")
-        ok, reason = bash_command_allowed(cmd)
+    if is_shell_tool(tool_name):
+        ok, reason = bash_command_allowed(shell_command(input_data or {}))
         if not ok:
             return PermissionResultDeny(message=reason)
     return PermissionResultAllow()
@@ -358,7 +356,11 @@ def query_cartography(
         req.max_turns, ticket_count=len(prompt_pairs)
     )
     if req.map_only:
-        max_turns = min(max_turns or 8, 8)
+        max_turns = map_max_turns(req.max_turns)
+    # 首轮少给 CARTOGRAPHY_SALVAGE_TURNS：撞上限后还要能追加一轮只输出 JSON 的会话。
+    first_pass_turns = max_turns
+    if max_turns is not None and max_turns > CARTOGRAPHY_SALVAGE_TURNS:
+        first_pass_turns = max_turns - CARTOGRAPHY_SALVAGE_TURNS
 
     cg = req.codegraph
     searches = SearchObservations(req.work_dir, cg.mcp_default_root() if cg else None)
@@ -374,9 +376,9 @@ def query_cartography(
             "cwd": req.work_dir,
             "system_prompt": system_prompt,
             "allowed_tools": [*tools, *project.allowed_tools()],
-            "disallowed_tools": [*DISALLOWED_TOOLS, "Bash"] if project.full_access else list(DISALLOWED_TOOLS),
+            "disallowed_tools": [*DISALLOWED_TOOLS, *SHELL_TOOLS] if project.full_access else list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
-            "max_turns": turns if turns is not None else max_turns,
+            "max_turns": turns if turns is not None else first_pass_turns,
             "model": model,
             "can_use_tool": _can_use_cartography_tool,
             "hooks": hooks,
@@ -574,11 +576,16 @@ def query_cartography(
     returned = Counter(investigated_ids_from_parsed(parsed))
     missing = [defect_id for defect_id in prompt_ids if returned[defect_id] != 1]
     repair_parsed, repair_ref, repair_status = None, "repair-response.json", None
-    remaining_turns = 2 if max_turns is None else max(0, max_turns - turns) if turns is not None else 0
-    salvage_turns = min(2, remaining_turns)
+    # 补救轮不再看 ``max_turns - turns``：撞上限时它恒为 0。首轮已经预留出这几轮。
+    salvage_turns = CARTOGRAPHY_SALVAGE_TURNS
     needs_repair = bool(missing) or parsed is None
     if needs_repair:
-        repair_status = "no_session" if not session_id else "budget_exhausted"
+        repair_status = (
+            "no_session" if not session_id
+            else "budget_exhausted" if terminal == "max_budget_usd" or cost_budget_stop
+            else "deadline" if req.deadline is not None and time.monotonic() >= req.deadline
+            else "ready"
+        )
     can_repair = (needs_repair and session_id and salvage_turns > 0
                   and terminal != "max_budget_usd" and not cost_budget_stop
                   and (req.deadline is None or time.monotonic() < req.deadline))
@@ -637,8 +644,12 @@ def query_cartography(
             repair_status = "sdk_error"
             if recorder is not None:
                 write_artifact(lambda: recorder.append_event({"kind": "salvage_error", "text": str(salvage_err)}))
-        # Resumed cost may be cumulative, and a failed continuation may lack a terminal bill.
-        cost = None
+        # Resumed sessions bill cumulatively: the follow-up's total_cost_usd already includes the
+        # first pass (2026-12-08 run: 2.50 -> 2.95, 3.94 -> 4.41), so it replaces the first bill.
+        # A follow-up that died before billing leaves the first pass's cost as the known spend.
+        repair_cost = repair_usage.get("cost")
+        if repair_cost is not None:
+            cost = repair_cost
         if recorder is not None:
             try:
                 if record_repair is not None:
@@ -932,6 +943,9 @@ def _build_prompt(
                 payload["confidence"] = "low"
             pool_matches.append(payload)
     budget = resolve_cartography_max_turns(req.max_turns, ticket_count=len(pairs))
+    if budget is not None and budget > CARTOGRAPHY_SALVAGE_TURNS:
+        # 首轮实际可用的轮数；其余预留给只输出 JSON 的补救会话。
+        budget -= CARTOGRAPHY_SALVAGE_TURNS
     baseline = {
         "cartographyProfile": req.baseline.cartographyProfile,
         "secondaryHints": req.baseline.secondaryHints,
@@ -961,9 +975,19 @@ def _build_prompt(
             f"readingPlaybook: {playbook}\n{cg_line}\n"
             f"baseline: {json.dumps(baseline, ensure_ascii=False)}\n"
         )
+    if req.investigation_only:
+        opening = (
+            "Reuse the supplied repository map; do not rebuild architecture. Investigate EVERY listed "
+            if req.map_available else
+            # 地图会话没有产出时再要求「复用地图」，模型只能在预算内重新摸索入口。
+            "The repository map session produced no output; the baseline below is only the "
+            "profile template. Establish the minimum architecture context you need (entry points, "
+            "module layout) with CodeGraph as part of investigating EVERY listed "
+        )
+    else:
+        opening = "Build the repository map once from the playbook, then investigate EVERY listed "
     return (
-        ("Reuse the supplied repository map; do not rebuild architecture. Investigate EVERY listed "
-         if req.investigation_only else "Build the repository map once from the playbook, then investigate EVERY listed ")
+        opening
         +
         "match-pool ticket (max 3 paths each; 0 is valid, do not pad). "
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
@@ -978,7 +1002,7 @@ def _build_prompt(
         f"turnBudget: {budget} "
         f"(base={_env_positive_int('BUGFIX_CARTOGRAPHY_BASE_TURNS', DEFAULT_CARTOGRAPHY_BASE_TURNS)}"
         f" + perTicket={_env_positive_int('BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET', DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET)}"
-        f" × promptTickets={len(pairs)})\n"
+        f" × promptTickets={len(pairs)}; {CARTOGRAPHY_SALVAGE_TURNS} turns reserved for a final output-only pass)\n"
         f"injectedSkills: {json.dumps([s.name for s in req.injected_skills], ensure_ascii=False)}\n"
         f"matchPoolTickets: {json.dumps(pool_tickets, ensure_ascii=False)}\n"
         f"baseline: {json.dumps(baseline, ensure_ascii=False)}\n"

@@ -97,3 +97,35 @@ def test_schema_allows_null_questions_like_the_contract_does():
 
     questions = analysis_output_schema("D1")["$defs"]["RootCause"]["properties"]["questions"]
     assert questions["anyOf"][-1] == {"type": "null"}
+
+
+def test_schema_and_contract_accept_a_bare_string_for_string_lists():
+    """模型把单元素列表写成裸字符串时，CLI schema 与契约都要放行并归一成列表。
+
+    2026-12-08 实测：4 次补救全部因为 ``claims[].assumptions: must be array`` 被
+    StructuredOutput 拒收，其中 11426 整份分析丢失。
+    """
+    from bugfix_contracts.repair import Claim, Question
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+
+    schema = analysis_output_schema("D1")
+    for name, field in (("Claim", "assumptions"), ("Claim", "evidenceRefs"),
+                        ("Question", "newEvidenceRefs"), ("Question", "relatedClaimIds")):
+        variants = schema["$defs"][name]["properties"][field]["anyOf"]
+        assert {"type": "string"} in variants, (name, field)
+        assert {"type": "array", "items": {"type": "string"}} in variants, (name, field)
+
+    claim = Claim(claimId="c", statement="s", assumptions="device returns red", evidenceRefs="candidate:1")
+    assert claim.assumptions == ["device returns red"]
+    assert claim.evidenceRefs == ["candidate:1"]
+    question = Question(id="q", kind="verification", reason="r", newEvidenceRefs="candidate:2", relatedClaimIds="c")
+    assert question.newEvidenceRefs == ["candidate:2"]
+    assert question.relatedClaimIds == ["c"]
+    assert Claim(claimId="c", statement="s", assumptions="  ").assumptions == []
+    # 完整解析路径：字符串不再被判成「JSON 合法但不合契约」。
+    root = normalize_root({"summary": "s", "claims": [
+        {"claimId": "c", "statement": "s", "role": "fact", "status": "supported",
+         "evidenceRefs": "candidate:1", "assumptions": "assumed"},
+    ]})
+    assert root["claims"][0]["assumptions"] == ["assumed"]
+    assert root["claims"][0]["evidenceRefs"] == ["candidate:1"]

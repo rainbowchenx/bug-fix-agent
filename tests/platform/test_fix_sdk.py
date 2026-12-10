@@ -194,8 +194,8 @@ def test_fix_passes_user_repair_skill_reference_and_native_bash(tmp_path, monkey
     async def fake_query(*, prompt, options):
         assert options["cwd"] == str(tmp_path)
         if selected:
-            assert {"Skill", "Bash"} <= set(options["allowed_tools"])
-            assert "Bash" not in options["disallowed_tools"]
+            assert {"Skill", "Bash", "PowerShell"} <= set(options["allowed_tools"])
+            assert not ({"Bash", "PowerShell", "Shell"} & set(options["disallowed_tools"]))
             assert "Required user repair Skill" in options["system_prompt"]
             assert "arbitrary text" not in options["system_prompt"]
             if reference == "name":
@@ -205,7 +205,9 @@ def test_fix_passes_user_repair_skill_reference_and_native_bash(tmp_path, monkey
                 assert str(tmp_path) in options["add_dirs"]
                 assert "SKILL.md" in options["system_prompt"]
         else:
-            assert "Bash" in options["disallowed_tools"]
+            # 无 repair skill 时修复阶段仍有 shell（脚本/lint/test），只是没有 Skill 工具
+            assert "PowerShell" in options["allowed_tools"]
+            assert "Skill" not in options["allowed_tools"]
         yield SimpleNamespace(is_error=False, result='{"verificationToolIds":["toolu_example"]}')
 
     _install_fake_sdk(monkeypatch, dict, fake_query, SimpleNamespace)

@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, BaseModel, ConfigDict, Field, model_validator
 
 REPAIR_SCHEMA_VERSION = "0.4.0"
+
+
+def _string_or_list(value: Any) -> Any:
+    """模型偶尔把单元素列表写成裸字符串，统一归一成列表。
+
+    2026-12-08 实测：``claims[].assumptions`` 4 次、``questions[].newEvidenceRefs`` 1 次
+    被写成字符串，CLI 的 StructuredOutput 按 schema 整份拒收，2 轮补救全部耗尽。
+    字段类型写成 ``str | list[str]`` 让 JSON schema 放行字符串，这里再保证运行期恒为列表。
+    """
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return value
+
+
+# JSON schema 为 ``anyOf: string | array<string>``；验证之后恒为 ``list[str]``。
+StringList = Annotated[Union[str, list[str]], BeforeValidator(_string_or_list)]
 
 ExecutionStatus = Literal[
     "queued", "running", "completed", "failed", "interrupted", "skipped"
@@ -79,8 +95,8 @@ class Claim(BaseModel):
     statement: str
     role: Literal["fact", "hypothesis", "conclusion"] = "hypothesis"
     status: Literal["supported", "conditional", "unverified", "refuted"] = "unverified"
-    evidenceRefs: list[str] = Field(default_factory=list)
-    assumptions: list[str] = Field(default_factory=list)
+    evidenceRefs: StringList = Field(default_factory=list)
+    assumptions: StringList = Field(default_factory=list)
 
 class Question(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -88,12 +104,12 @@ class Question(BaseModel):
     id: str
     kind: Literal["blocking", "choice", "verification", "follow_up"]
     reason: str
-    relatedClaimIds: list[str] = Field(default_factory=list)
+    relatedClaimIds: StringList = Field(default_factory=list)
     requestedEvidence: str = ""
     category: QuestionCategory = "fact"
     status: QuestionStatus = "open"
     predecessorId: Optional[str] = None
-    newEvidenceRefs: list[str] = Field(default_factory=list)
+    newEvidenceRefs: StringList = Field(default_factory=list)
 
 
 class QuestionAnswer(BaseModel):

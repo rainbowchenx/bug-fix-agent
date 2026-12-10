@@ -117,8 +117,11 @@ def test_success_records_billing_in_artifact(monkeypatch, tmp_path):
 
 
 def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
-    """触顶不是失败：保留启发式 baseline，标 reason=max_turns，不走 sdk_fallback。"""
-    _install_fake_query(
+    """触顶不是失败：保留启发式 baseline，标 reason=max_turns，不走 sdk_fallback。
+
+    撞顶后会追加一轮 2 轮的补救会话；补救没出账单就挂掉时，首轮的 turns/cost 照常报账。
+    """
+    prompts = _install_fake_query(
         monkeypatch,
         [
             _result(
@@ -133,6 +136,7 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
             )
         ],
         raise_after=True,
+        salvage_messages=[],
     )
     knowledge = run_cartographer(
         work_dir=FIXTURES / "electron",
@@ -146,6 +150,9 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
     assert "turns=18" in hint
     assert "reason=max_turns" in hint
     assert "cost=$1.50" in hint
+    assert "billing=unknown" not in hint
+    # 地图 + 调查两个会话各追加一次补救，不多发。
+    assert sum("Stop exploring" in p for p in prompts) == 2
     assert knowledge.partial is True
     assert "heuristic mode" not in knowledge.architecture.summary
     assert knowledge.architecture.entryPoints

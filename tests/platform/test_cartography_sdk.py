@@ -228,6 +228,39 @@ def test_cartography_turns_scale_with_ticket_count(monkeypatch):
     assert cartography_turns_for_tickets(3) == 19
 
 
+def test_map_budget_does_not_shrink_with_ticket_count(monkeypatch):
+    """地图 0 张票时不再按公式只给 6 轮（2026-12-08 实测 6 轮撞顶、无产出）。"""
+    from bugfix_platform.sdk.cartography import DEFAULT_MAP_MAX_TURNS, map_max_turns
+
+    monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    assert DEFAULT_MAP_MAX_TURNS == 12
+    assert map_max_turns() == 12
+    assert map_max_turns(6) == 6
+    assert map_max_turns(30) == 12
+    assert map_max_turns(0) is None
+    monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "64")
+    assert map_max_turns() == 12
+    monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "0")
+    assert map_max_turns() is None
+
+
+def test_prompt_reserves_follow_up_turns_and_drops_reuse_map_when_map_is_missing(tmp_path: Path):
+    from dataclasses import replace
+
+    req = CartographyRequest(
+        str(tmp_path), _batch(), _knowledge_with_matches(tmp_path, []), investigation_only=True,
+    )
+    prompt = _build_prompt(req)
+    # 单票 13 轮：首轮 11 轮，2 轮预留给只输出 JSON 的补救会话。
+    assert "turnBudget: 11 " in prompt
+    assert "2 turns reserved for a final output-only pass" in prompt
+    assert "Reuse the supplied repository map" in prompt
+
+    missing = _build_prompt(replace(req, map_available=False))
+    assert "Reuse the supplied repository map" not in missing
+    assert "The repository map session produced no output" in missing
+
+
 def test_bash_command_allowed_readonly_vs_mutating():
     assert bash_command_allowed("rg -n login src")[0] is True
     assert bash_command_allowed("git blame src/node/routes/login.ts")[0] is True

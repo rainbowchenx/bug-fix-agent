@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from bugfix_platform.http.models import RunArtifactsRef, RunStatusResponse
+from bugfix_platform.run_artifacts import RUNS_DIR_NAME, ensure_runs_root
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -17,7 +18,7 @@ class UnsafeRunPathError(ValueError):
 
 
 def runs_root(work_dir: str | Path) -> Path:
-    return Path(work_dir).resolve() / ".bugfix-runs"
+    return Path(work_dir).resolve() / RUNS_DIR_NAME
 
 
 def assert_safe_run_id(run_id: str) -> str:
@@ -43,6 +44,8 @@ def run_dir(work_dir: str | Path, run_id: str) -> Path:
 def create_run_dir(work_dir: str | Path) -> tuple[str, Path]:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     assert_safe_run_id(run_id)
+    # 先建带 .gitignore 的 runs root，再建本次运行目录。
+    ensure_runs_root(work_dir)
     root = run_dir(work_dir, run_id)
     root.mkdir(parents=True, exist_ok=False)
     (root / "artifacts").mkdir()

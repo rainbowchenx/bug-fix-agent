@@ -27,6 +27,7 @@ from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
+from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
 from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
@@ -34,15 +35,18 @@ from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
 AnalyzeMode = Literal["heuristic", "sdk"]
 
 ANALYZE_TOOLS = ["Read", "Glob", "Grep"]
-DISALLOWED_TOOLS = ["Edit", "Write", "Bash", "NotebookEdit", "MultiEdit"]
+# shell 工具名按平台不同（Bash/PowerShell/Shell），统一由 ``sdk.shell`` 管。
+DISALLOWED_TOOLS = ["Edit", "Write", *SHELL_TOOLS, "NotebookEdit", "MultiEdit"]
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
     "Return plain JSON when no structured output tool is available. Do not edit files."
 )
 DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
-# salvage / format-repair 一轮要 2 轮，首轮按 ``offered + 1`` 扣完必须还留得出这么多。
-SALVAGE_RESERVE_TURNS = 2
+# salvage 要 3 轮：第 1 轮模型常把 JSON 当纯文本输出（被 CLI 的 structured-output
+# 提示拦下），第 2 轮 StructuredOutput 若被 schema 拒收，还要留第 3 轮修正。
+# 2026-12-08 实测 4 次补救全部在 2 轮内耗尽。首轮按 ``offered + 1`` 扣完后必须还留得出这么多。
+SALVAGE_RESERVE_TURNS = 3
 
 
 @dataclass
@@ -235,6 +239,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     except ImportError as err:
         return _blocked_analyze(req, f"claude-agent-sdk not installed ({err})")
 
+    shell_phase: ShellPhase = "repair" if req.apply_fix else "analysis"
+    shell_open = shell_enabled(shell_phase)
     investigation = _select_investigation(req)
     upstream = {ref["evidenceId"]: ref for ref in investigation.get("verifiedReferences", [])}
     prompt_packet, deferred = prompt_investigation(investigation)
@@ -253,6 +259,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         upstream_references=list(upstream.values()),
         upstream_searches=req.upstream_searches,
         prefer_codegraph=bool(req.codegraph and req.codegraph.ready),
+        shell=shell_open and not req.apply_fix,
+        shell_phase="analysis",
     )
     tools.usage.reusedReferences = len(investigation.get("verifiedReferences", []))
     model = model_from_env(req.model)
@@ -270,7 +278,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 "monorepo-workspace",
             )
         )
-    system_prompt += repair_skill_addon(req.repair_skill, shell=not req.apply_fix)
+    system_prompt += repair_skill_addon(req.repair_skill, shell=shell_open and not req.apply_fix)
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
     budget = req.turn_budget or TicketTurnBudget()
@@ -309,16 +317,20 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             )
         else:
             offered = budget.offer(min(requested, max(1, budget.remaining)))
-        shell = req.repair_skill is not None and not req.apply_fix and not output_only
+        # shell 在分析与修复两个阶段都开放；收尾/补救轮（output_only）只留结构化出口。
+        shell = shell_open and not output_only
         integrations, extra_tools = skill_options(
             project, req.work_dir, req.repair_skill, shell=shell,
             codegraph=req.codegraph, checks=req.shell_checks,
         )
+        allowed = [*analyze_allowed_tools(req.codegraph), *project.allowed_tools(), *extra_tools]
+        if shell:
+            allowed.extend(tool for tool in SHELL_TOOLS if tool not in allowed)
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
             "system_prompt": system_prompt,
-            "allowed_tools": [*analyze_allowed_tools(req.codegraph), *project.allowed_tools(), *extra_tools],
-            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool != "Bash" or not shell],
+            "allowed_tools": allowed,
+            "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in allowed],
             "permission_mode": "dontAsk",
             "max_turns": offered,
             "model": model,
@@ -556,7 +568,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             recorder.begin("analysis salvage", _SALVAGE_PROMPT, tickets=ticket_ids)
             terminal_error: str | None = None
             async for message in _messages(
-                _SALVAGE_PROMPT, _make_options(resume=session_id, turns=2, output_only=True),
+                _SALVAGE_PROMPT, _make_options(resume=session_id, turns=SALVAGE_RESERVE_TURNS, output_only=True),
             ):
                 text = message_text(message)
                 if text.strip():
@@ -1004,8 +1016,10 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst.
-Tools: Read, Glob, Grep, and CodeGraph MCP when mounted. Do not use edit tools. Bash is available only when the selected user repair Skill instructions explicitly enable it for this phase.
-If the user repair Skill command tool is offered, use it only for declared diagnostic commands.
+Tools: Read, Glob, Grep, CodeGraph MCP when mounted, and a shell (Bash on Linux/macOS, PowerShell on Windows).
+Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
+commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,
+never install packages, never reach the network, never delete or elevate.
 Start with the defect description and current acceptance target from Agent-1,
 then use Agent-2's upstreamInvestigation and any previousAttempt. If this evidence
 is sufficient, return the analysis without searching or reading code again.

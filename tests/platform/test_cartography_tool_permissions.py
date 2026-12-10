@@ -38,7 +38,7 @@ def test_options_install_pretooluse_hook(monkeypatch, supported):
         assert "Bash" not in cartography_allowed_tools()
         pytest.skip("claude-agent-sdk missing; Bash not enabled without PreToolUse hook")
     matcher = hooks["PreToolUse"][0]
-    assert matcher.matcher == "Bash"
+    assert matcher.matcher == "Bash|PowerShell|Shell"  # Windows 上 shell 工具叫 PowerShell
     assert matcher.on_failure == ("block" if supported else None)
     assert matcher.hooks
     assert "Bash" not in cartography_allowed_tools()

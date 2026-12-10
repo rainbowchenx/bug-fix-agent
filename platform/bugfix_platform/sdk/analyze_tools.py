@@ -12,6 +12,9 @@ from bugfix_contracts.repair import AnalysisReadRange, AnalysisSearchRecord, Ana
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS
 from bugfix_platform.sdk.trace import record_sdk_usage
 from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
+from bugfix_platform.sdk.shell import (
+    SHELL_TOOL_PATTERN, ShellPhase, is_shell_tool, shell_command, shell_command_allowed,
+)
 from bugfix_platform.sdk.source_search import (
     FALLBACK_TOOLS as _FALLBACK_TOOLS, GRAPH_TOOLS as _GRAPH_TOOLS,
     SEARCH_TOOLS as _SEARCH_TOOLS, file_digest as _file_digest,
@@ -26,7 +29,7 @@ class AnalysisTools:
     def __init__(
         self, work_dir: str, *, full_read_paths: list[str], source_digest: str | None = None, graph_root: str | None = None,
         upstream_references: Sequence[dict[str, Any]] = (), upstream_searches: Sequence[AnalysisSearchRecord] = (),
-        prefer_codegraph: bool = False,
+        prefer_codegraph: bool = False, shell: bool = False, shell_phase: ShellPhase = "analysis",
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.full_read_paths = {self.resolve(path) for path in full_read_paths}
@@ -35,6 +38,8 @@ class AnalysisTools:
         self.source_digest = source_digest
         self.graph_root = self.resolve(graph_root) if graph_root else self.work_dir
         self.prefer_codegraph = prefer_codegraph
+        self.shell = shell
+        self.shell_phase = shell_phase
         self.upstream_ranges: dict[Path, list[dict[str, Any]]] = {}
         for ref in upstream_references:
             if ref.get("startLine") is not None and ref.get("endLine") is not None:
@@ -150,6 +155,8 @@ class AnalysisTools:
             return decision
 
         matcher = ".*" if output_only else "Read|Grep|Glob|" + "|".join(CODEGRAPH_MCP_TOOLS)
+        if self.shell and not output_only:
+            matcher += "|" + SHELL_TOOL_PATTERN
         kwargs = {"on_failure": "block"} if hook_on_failure_supported() else {}
         return [HookMatcher(matcher=matcher, hooks=[before_tool], **kwargs)]
 
@@ -201,6 +208,11 @@ class AnalysisTools:
             if tool == "StructuredOutput":
                 return {}
             return _deny("Return the structured analysis using evidence already collected.")
+        if self.shell and is_shell_tool(tool):
+            ok, reason = shell_command_allowed(shell_command(params), phase=self.shell_phase)
+            if not ok:
+                return _deny(reason)
+            return {}
         if tool == "Read" and isinstance(path := params.get("file_path"), str):
             resolved = self.resolve(path)
             if (resolved in self.full_read_paths

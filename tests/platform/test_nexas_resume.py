@@ -78,8 +78,9 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
                 assert str(repair_skill.parent) in options.add_dirs
             assert "User requires a retry guard." not in system
             assert "Skill" in options.allowed_tools
-            assert ("Bash" in options.allowed_tools) == (phases[-1] == "fix")
-            assert ("Bash" in options.disallowed_tools) == (phases[-1] != "fix")
+            # 分析与修复阶段都开放 shell（Windows 上工具名是 PowerShell）
+            assert {"Bash", "PowerShell"} <= set(options.allowed_tools)
+            assert not ({"Bash", "PowerShell", "Shell"} & set(options.disallowed_tools))
             assert options.strict_mcp_config is False
             assert {"docs"} <= set(options.mcp_servers)
             assert options.setting_sources == ["user", "project", "local"]
