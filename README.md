@@ -335,6 +335,7 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 - `boundSkills[]`：本次绑定的 analyze overlay（在前）+ 包内置 skill 名
 - `outcome`：`plan_only` · `unlocalized` · `needs_ticket_info` · …（见契约枚举）
 - 当前默认 `verifyStatus=skipped`；`applyFix=false` 只出报告；`openMr` 不会真正推 MR
+- `--apply-fix` 时每轮改码后跑语法检查和 Agent-2 发现的编译 / lint 命令（`code-knowledge.verifyCommands`），只算新增问题；失败交回模型重修，最多 3 轮，仍不过只出诊断补丁
 - 实仓怎么打分：[`docs/field-eval/agent3/README.md`](docs/field-eval/agent3/README.md)（`evals/eval_agent3.py`）
 
 仓特异性 skill 写法与注入位置：[`docs/prompts/agent2/`](docs/prompts/agent2/)（Agent-3 共用，见 [`docs/prompts/agent3/`](docs/prompts/agent3/)）。`profiles: bugfix` 两边都加载；overlay 压过包内置 SOP。
@@ -363,7 +364,7 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 
 填写该轮产物中的 `feedback-form.md`，用 `bugfix-platform feedback --root <产物目录> --file <反馈表>` 导入。随后用 `bugfix-platform resume --root <产物目录> --defect-id <票号> --execute` 更新报告。默认只预览续跑决策，使用 `--apply-fix` 才授权生成候选补丁。
 
-候选补丁的 `patch.commitMessage` 由修复模型根据实际差异生成。验收逐票补丁后，在业务仓库暂存这张票的变更，再运行：
+候选补丁的 `patch.commitMessage` 由修复模型根据实际差异生成，平台再统一成 `<type>(<scope>): <subject> (<票号>)`：票号一律用批次里的真值，模型写进标题、scope 或正文的票号都会去掉。验收逐票补丁后，在业务仓库暂存这张票的变更，再运行：
 
 ```bash
 bugfix-platform commit --root <产物目录> --defect-id <票号>

@@ -129,7 +129,9 @@ Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Ski
 
 报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。日志位于 `defects/<票号>/attempts/<attemptId>/checks/`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。平台记录到最终补丁的验证失败或环境阻塞时会停止交付，并保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
 
-`apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票按需加入相关仓。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动。源仓未跟踪的本地文件不会复制进批次 worktree。
+`apply_fix: true` 时，平台每轮改码后还会自己跑一遍检查：语法检查，以及 Agent-2 记在 `code-knowledge.verifyCommands` 里的编译 / lint 命令。每条在源仓（改动前）和 worktree（改动后）各跑一次，**只有新增的问题才算失败**。比较时忽略行列号和检出位置，存量报错不挡交付。失败输出作为复核意见交回模型重修，和语义复核共用最多 3 轮；仍不过就降为诊断补丁，`verifyStatus=failed`。平台检查本身跑不起来（缺 `node`、缺依赖、超时）只记进 `suggestedVerify.steps`，不挡交付；上面模型声明的验证跑不起来则仍按 `blocked` 停止交付。
+
+`apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票按需加入相关仓。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动（只有换行符不同不算，`core.autocrlf` 检出的 CRLF 与工作副本的 LF 视为同一内容）。源仓未跟踪的本地文件不会复制进批次 worktree。
 
 Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，下一票从最新 `HEAD` 开始。失败的补丁和日志保留在产物中，分支回到该票开始的 SHA。报告的 `batchWorktree` 和 `batchBranch` 用于定位批次结果，逐票 `baselineShas` 和 `repairShas` 以仓的相对路径为键（单根仓是 `.`）。如果产物目录在源仓内，worktree 会创建在系统临时目录，续跑前请保留该目录。`resume` 使用同一批次分支的当前提交。Git 提交可从相应源仓查看，需要合并时按票序集成。平台自动执行流程不会提交到原分支或推送远端。
 
@@ -277,9 +279,14 @@ pip 在无人值守环境拿不到凭据 → 整批装依赖失败 → 其余包
 ## 依赖
 
 ```text
-pydantic / langgraph / claude-agent-sdk 及其传递依赖  → 包内 _vendor/
-requirements.txt                                   → 空（Nexas 仍会 pip install --no-deps 一次，无内容）
+claude_agent_sdk（纯 Python，不含 _bundled/claude.exe） → 包内 claude_agent_sdk/
+SDK 的传递依赖（mcp、starlette、uvicorn、cryptography …）→ 包内 _vendor/（即 packaging/platform/wheels/*.whl）
+pydantic / langgraph / anyio / httpx 等                → 不打包，用宿主 LangGraph 运行时自带的
+claude.exe                                           → 不打包，用宿主自带的（见上）
+requirements.txt                                     → 空（Nexas 仍会 pip install --no-deps 一次，无内容）
 ```
+
+`wheels/` 里带二进制的包（`cffi`、`cryptography`、`pywin32`、`rpds_py`）是 `cp314-win_amd64`，宿主须是 64 位 Windows 上的 Python 3.14。换宿主 Python 版本时要同步换这几个 wheel。
 
 **不需要** `openpyxl`（那是 Agent-1 的 ingest 用）。
 
@@ -310,7 +317,9 @@ CodeGraph（`@colbymchenry/codegraph`）默认开启：workDir 已有 `.codegrap
 
 LangGraph 运行输入可通过 `agent3_mcp_tools` 声明本次授权的业务 MCP 工具，例如 `["mcp__business_docs__search"]`。Agent 3 从 `work_dir` 和已发现业务仓根的 `.mcp.json` 读取对应服务器定义。当前运行只授权列出的工具，服务器名须在这些仓根中唯一。stdio 服务器从其配置所在的仓根启动，改码时使用对应的隔离副本。`BUGFIX_CODEGRAPH=0` 只关闭 CodeGraph，业务 MCP 授权和 Skill 注入照常生效。批准工具前请确认自己信任该仓内的服务器命令或地址。
 
-`enrich=sdk_fallback` 只表示 LLM 没跑成：缺凭据 / 没装 `claude-agent-sdk` / 进程崩溃 / 成功结束但 JSON 不合契约。
+`enrich=sdk_fallback` 只表示 LLM 没跑成：缺凭据 / 凭据被网关拒绝 / 没装 `claude-agent-sdk` / 进程崩溃 / 成功结束但 JSON 不合契约。
+
+网关对凭据返回 401 / 403 时，会话在 Claude Code 第一次重试时就停下，不等它约 3 分钟的退避；同一份凭据在本次运行内的后续会话直接不启动。Agent-2 回退启发式结果，Agent-3 的票记 `other_blocked`，详情里写明 `rejected the credentials (HTTP 401)`。注意 `~/.claude/settings.json` 的 `env` 段会压过 `.env` 和进程环境变量，凭据或模型名对不上时先查这里。
 
 ## 用 LangGraph Server / CLI 直接调用（不走 Nexas）
 
