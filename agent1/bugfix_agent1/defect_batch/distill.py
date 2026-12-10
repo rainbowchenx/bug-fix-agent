@@ -54,6 +54,23 @@ BOILERPLATE_RE = re.compile(
 _TEMPLATE_TAIL_RE = re.compile(r"\d+(?:\.\d+)*[.、]?")
 _TAIL_NOISE_RE = re.compile(r"[\s.。;；,，、\-—]+")
 
+# 缺陷描述里内嵌的截图链接（irdms-defect 导出时把 <img> 原位替换成了链接）。
+# 截图常是定位问题的唯一直接证据，所以单独收进 attachmentRefs 交给下游。
+# `blob:hik://` 是编辑器残留的内部引用，取不到文件，不收。
+ATTACHMENT_URL_RE = re.compile(
+    r"https?://[^\s\"'<>)]*(?:/fileHub/api/file/download-open/\d+"
+    r"|/attachment/unauthorized/download\?[\w=&.%-]+)",
+    re.I,
+)
+
+
+def extract_attachment_links(text: str) -> list[str]:
+    """从描述文本中按出现顺序取出图片链接，去重。"""
+    seen: dict[str, None] = {}
+    for match in ATTACHMENT_URL_RE.finditer(text or ""):
+        seen.setdefault(match.group(0), None)
+    return list(seen)
+
 
 def _is_boilerplate(text: str) -> bool:
     """True for text carrying no reportable content: filler or template tail."""
@@ -151,8 +168,9 @@ def _section_after(desc: str, labels: list[str]) -> str:
         m = re_pat.search(desc)
         if not m:
             continue
-        t = m.group(1).strip()
-        t = re.sub(r"\s+", " ", t)
+        # 截图链接在原文里紧跟所属段落，不属于任何一节的正文
+        t = ATTACHMENT_URL_RE.sub("", m.group(1))
+        t = re.sub(r"\s+", " ", t).strip()
         if t and not _is_boilerplate(t):
             return t
     return ""
@@ -225,6 +243,8 @@ def distill_defect(raw: RawDefect) -> DefectDigest:
     raw_atts = meta.get("attachments") or meta.get("attachmentRefs") or []
     if isinstance(raw_atts, list):
         attachments = [str(item).strip() for item in raw_atts if str(item).strip()]
+    if not attachments:
+        attachments = extract_attachment_links(description)
     return DefectDigest(
         defectId=raw.defectId,
         title=title,

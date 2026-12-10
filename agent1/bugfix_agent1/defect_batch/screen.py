@@ -7,6 +7,7 @@ from bugfix_contracts.defect_batch import ExpectQuality, Pool
 from bugfix_agent1.defect_batch.distill import DefectDigest
 from bugfix_agent1.defect_batch.expect_quality import classify_expect_quality
 from bugfix_agent1.defect_batch.rules import (
+    DUPLICATE_STATUS_RE,
     SCANNER_RE,
     ScreenProfile,
     is_excluded_status,
@@ -67,6 +68,11 @@ def screen_digest(
             "R1:dup",
             f"duplicate of {d.duplicateOf}" if d.duplicateOf else "duplicate ticket",
         )
+
+    # 平台把置重单标成状态 Duplicate，但导出里不一定带「重复于哪张单」的列；
+    # 只靠 duplicateOf 会漏掉这种单，在 alpha 姿态下还会把它当可修缺陷送去分析。
+    if DUPLICATE_STATUS_RE.match(d.status or ""):
+        return ScreenedTicket(d, "duplicate", "EXCLUDED", expect_quality, rule_ids, "R1:dup", "status Duplicate")
 
     if is_excluded_status(d.status, d.flowStatus):
         return ScreenedTicket(d, "excluded", "EXCLUDED", expect_quality, rule_ids, "R1", "Cancel / Not a bug / void")

@@ -4,6 +4,7 @@
 ------
 - ``prepare-batch``：入口映射 → defect-batch JSON。
 - ``apply-review``：把意图复核调整写回已有 defect-batch（重建簇后校验）。
+- ``fetch-attachments``：下载票面截图到 ``{work_dir}/.bugfix-runs/attachments/{defectId}/``，并把 ``attachmentRefs`` 改写成 work_dir 相对路径。
 - ``preflight``：Step 0 列映射体检。
 - ``xlsx-to-raw``：Excel 导出 → raw-defects JSON。
 - ``self-check``：打印构建来源（exe 里还校验 vendored 副本哈希）。
@@ -175,6 +176,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     val.add_argument("--batch", required=True, help="defect-batch JSON to check")
 
+    fetch = sub.add_parser(
+        "fetch-attachments",
+        help="Download ticket screenshots into work_dir and rewrite attachmentRefs to local paths",
+    )
+    fetch.add_argument("--batch", required=True, help="Existing defect-batch JSON")
+    fetch.add_argument(
+        "--work-dir",
+        required=True,
+        help="Downstream work dir (what bugfix-platform run --work-dir points at)",
+    )
+    fetch.add_argument("--out", default=None, help="Write updated batch JSON (default: overwrite --batch)")
+    fetch.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download even when the screenshot is already stored",
+    )
+    fetch.add_argument("--timeout", type=float, default=60.0, help="Per-link timeout in seconds")
+
     sub.add_parser(
         "preflight",
         help="Step 0: column-mapping health check",
@@ -282,6 +301,41 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.cmd == "fetch-attachments":
+        from bugfix_agent1.defect_batch.attachments import fetch_attachments
+        from bugfix_contracts.defect_batch import load_defect_batch
+
+        try:
+            batch = load_defect_batch(args.batch)
+            updated, outcomes = fetch_attachments(
+                batch, args.work_dir, force=args.force, timeout=args.timeout
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 2
+        out = Path(args.out or args.batch)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
+        failed = [item for item in outcomes if item.status == "failed"]
+        print(
+            json.dumps(
+                {
+                    "ok": not failed,
+                    "tickets": len(updated.tickets),
+                    "ticketsWithAttachments": len({item.defectId for item in outcomes}),
+                    "downloaded": sum(1 for item in outcomes if item.status == "downloaded"),
+                    "existing": sum(1 for item in outcomes if item.status == "existing"),
+                    "failed": [
+                        {"defectId": item.defectId, "url": item.url, "error": item.error}
+                        for item in failed
+                    ],
+                    "out": str(out),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1 if failed else 0
 
     if args.cmd == "self-check":
         return _cmd_self_check()

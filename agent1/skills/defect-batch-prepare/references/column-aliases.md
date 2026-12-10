@@ -12,16 +12,18 @@ Defect platform exports do not have a stable schema. The same product line ships
 | `title` | `defectTitle`, `缺陷标题`, `标题`, `title` |
 | `description` | `describle`, `defectDescribe`, `缺陷描述`, `描述`, `description` |
 | `status` | `defectStatus`, `缺陷状态`, `状态`, `status` |
-| `flowStatus` | `flowStatusName`, `flowStatus`, `流程状态` |
-| `testModule` | `testModule`, `测试模块`, `所属模块` |
+| `flowStatus` | `flowStatusName`, `flowStatus`, `流程状态` (optional fallback, see below) |
+| `testModule` | `testModule`, `测试模块`, `所属模块`, `模块`, `moduleName` |
+
+The status column is what the funnel judges by. `Open` / `New` are open; `Cancel` / `Not a bug` are excluded; `Duplicate` goes to the `duplicate` pool; every other status counts as resolved and is gated out by the default `beta` posture. `flowStatus` is only a fallback for exports that still carry it (流程状态): its `Cancel` / void value also excludes a ticket. Exports without the column are judged by `status` alone, so do not ask for it to be added back.
+
+`测试模块` is preferred over `所属模块` when an export has both: `测试模块` (`testModule`) exists on every ticket from creation, `所属模块` (`moduleName`) is filled at the resolve stage and is empty on open tickets. On a 126-row export that carried only `所属模块`, it was filled on 103 rows — none of the 14 open tickets.
 | `fieldType` | `defectType`, `类型`, `缺陷类型`, `type`, `fieldType` |
 | `severity` | `severityName`, `severity`, `严重级别` |
 | `createdAt` | `createDate`, `createdAt`, `创建时间` |
 | `duplicateOf` | `duplicateOf`, `关联重复缺陷编号`, `关联缺陷ID`, `relateDefectId` |
 
 `describle` is not our typo — that is the platform's spelling and it must stay or the largest export format breaks.
-
-`测试模块` is preferred over `所属模块` because one real export ships both: `测试模块` is filled at creation, `所属模块` is only filled when the ticket is closed, so on that export every open ticket has an empty `所属模块`.
 
 ## When preflight says MISS
 

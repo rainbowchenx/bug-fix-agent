@@ -22,6 +22,19 @@ agent1 apply-review \
 
 `review.json` lists only adjustments. Do not include hard-reject / security / excluded / duplicate tickets. Promoting into `strict` needs `expectQuality`.
 
+## Screenshots
+
+```bash
+agent1 fetch-attachments \
+  --batch defect-batch.json \
+  --work-dir path/to/downstream/work-dir
+```
+
+`--work-dir` is what `bugfix-platform run --work-dir` will point at, and it must exist. Images land in
+`{work_dir}/.bugfix-runs/attachments/{defectId}/` and `attachmentRefs` is rewritten to those
+work_dir-relative paths; exit code `1` means at least one link failed (see the `failed` list).
+Re-running reuses what is already stored; add `--force` to download again.
+
 ## Excel export
 
 ```bash

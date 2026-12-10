@@ -2,8 +2,9 @@
 
 把缺陷导出（CSV / xlsx / JSON）变成经过校验的 `defect-batch.json`。
 
-**这个包里只有一个可执行文件。** 不需要 Python、不需要 pip、不需要联网、不需要安装
-`bugfix-agent`。Agent-1 在图外，只做「导出 → 批次」这一件事，不含 LangGraph、不含 Agent-2/3。
+**这个包里只有一个可执行文件。** 不需要 Python、不需要 pip、不需要安装 `bugfix-agent`。
+除了 `fetch-attachments`（要下载票面截图）以外都不需要联网。Agent-1 在图外，只做
+「导出 → 批次」这一件事，不含 LangGraph、不含 Agent-2/3。
 
 ## 用法
 
@@ -17,9 +18,14 @@ agent1.exe preflight --source ..\out\export.csv
 agent1.exe prepare-batch --product-line PJ14PD20260423284 ^
     --source ..\out\export.csv --posture beta --out ..\out\01-defect-batch.rule.json
 
-# Step 2 复核后写回（02-review.json 由人/模型读原文后手写）
-agent1.exe apply-review --batch ..\out\01-defect-batch.rule.json ^
-    --overrides ..\out\02-review.json --out ..\out\03-defect-batch.json
+# Step 2 下载票面截图到 work_dir，并把 attachmentRefs 改写成 work_dir 相对路径
+#   --work-dir 就是之后 bugfix-platform run --work-dir 指向的目录，必须已存在
+agent1.exe fetch-attachments --batch ..\out\01-defect-batch.rule.json ^
+    --work-dir ..\..\target-repo --out ..\out\02-defect-batch.json
+
+# Step 3 复核后写回（03-review.json 由人/模型读原文、看截图后手写）
+agent1.exe apply-review --batch ..\out\02-defect-batch.json ^
+    --overrides ..\out\03-review.json --out ..\out\04-defect-batch.json
 ```
 
 xlsx 源文件：
@@ -36,7 +42,9 @@ agent1.exe self-check     # 打印这个 exe 编译自哪个源码版本
 agent1.exe --help
 ```
 
-产物 `03-defect-batch.json` 就是平台包的输入——交给 Agent-2/3 用。
+产物 `04-defect-batch.json` 就是平台包的输入——交给 Agent-2/3 用。截图落在
+`<work-dir>\.bugfix-runs\attachments\<defectId>\`，那个目录自带 `.gitignore`，git 与代码
+搜索都看不见它。
 
 ## 目录
 

@@ -12,6 +12,7 @@ SCANNER_RE = re.compile(
 )
 CVE_RE = re.compile(r"CVE-\d+|CVE漏洞", re.I)
 CANCEL_RE = re.compile(r"^(?:Cancel|Not\s*a\s*bug|不是缺陷|误报)$", re.I)
+DUPLICATE_STATUS_RE = re.compile(r"^(?:Duplicate|置重|重复)$", re.I)
 
 NOTCODE_BUILTIN = {
     "dirty-env": re.compile(r"脏数据|环境问题|环境异常|环境是否"),

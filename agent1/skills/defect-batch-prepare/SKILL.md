@@ -14,7 +14,8 @@ Screening and the L1/L2 grouping keys run in code, so the same export always yie
 
 ```text
 export → preflight → prepare-batch → defect-batch.json
-       → reread originals → review.json → apply-review → defect-batch.json
+       → fetch-attachments → reread originals + open screenshots
+       → review.json → apply-review → defect-batch.json
 ```
 
 ## Invoking `agent1`
@@ -27,7 +28,7 @@ they take identical flags and produce identical bytes:
 | This packaged skill | `scripts\agent1.exe <subcommand>` |
 | Repo checkout / installed package | `bugfix-agent <subcommand>` |
 
-Subcommands: `preflight` · `prepare-batch` · `apply-review` · `validate` · `xlsx-to-raw` · `self-check`.
+Subcommands: `preflight` · `prepare-batch` · `fetch-attachments` · `apply-review` · `validate` · `xlsx-to-raw` · `self-check`.
 
 `agent1 --help` lists them; `agent1 self-check` prints the committed source revision the
 executable was built from, which is what you quote when a result is questioned.
@@ -99,9 +100,31 @@ agent1 xlsx-to-raw \
 
 Then run `prepare-batch --source raw-defects.json` and count again — spreadsheets drop rows in ways CSVs do not (merged cells, blank IDs, a second worksheet).
 
-mcp/crawler ingest is still stubbed; use a preloaded file.
+mcp/crawler ingest is still stubbed inside the executable; export the list to a file first with whatever tool has platform access (for example the `irdms-defect` skill), then run the steps above on that file.
 
-## Step 2 — Intent review
+## Step 2 — Screenshots
+
+Screenshots the reporter pasted into the description arrive as image links inside the 缺陷描述 column. `prepare-batch` copies them, in order and without duplicates, into each ticket's `attachmentRefs`; the links stay in the description as well and are kept out of `observed` / `expected` / `steps`.
+
+Download them with the executable — do not curl them by hand, and do not skip the step:
+
+```bash
+agent1 fetch-attachments \
+  --batch defect-batch.json \
+  --work-dir path/to/downstream/work-dir
+```
+
+`--work-dir` is the directory Agent-2/Agent-3 will be pointed at (`bugfix-platform run --work-dir`) and it must already exist. The command creates `{work_dir}/.bugfix-runs/` — the platform's own directory, with the `.gitignore` that keeps it out of git and out of code search — and stores each ticket's images in `{work_dir}/.bugfix-runs/attachments/{defectId}/`, named `01-<url digest>.png` in link order (the digest means a re-run reuses only the same link, never a screenshot left over from a different one). It then rewrites `attachmentRefs` in the batch to those work_dir-relative paths, which is the form Agent-3 can actually read: a URL there resolves to nothing.
+
+It prints `{"ok": …, "downloaded": N, "existing": N, "failed": [...]}` and exits `1` when any link failed. Re-running is cheap — stored screenshots are reused (`existing`); `--force` downloads again.
+
+It does not judge the images. That is your job in Step 3:
+
+- **Open every stored screenshot with the Read tool before you settle that ticket's intent.** A screenshot is often the only direct evidence of where the defect is, and it can contradict the text: on a real export one ticket said 「不填被访人会被提示必填，无法预约」 while its screenshot showed a booking that succeeded with no host selected. Reading the text alone would have filed that as "validation too strict".
+- A link still sitting in `attachmentRefs` as a URL means the download failed. Read it from the `failed` list, say so, and do not describe what that image shows.
+- `blob:hik://` references never reach `attachmentRefs` — the funnel drops them because no file can be fetched from them.
+
+## Step 3 — Intent review
 
 Save the rule output before you touch anything, as `defect-batch.rules-snapshot.json` — the name is fixed so the downstream step can find it without asking (three runs named it three different things, and a glob found nothing).
 
@@ -145,11 +168,31 @@ agent1 apply-review \
   --out defect-batch.json
 ```
 
+### `review.json` accepts exactly these fields
+
+`apply-review` validates every adjustment against a closed schema. One unknown key inside an adjustment fails the whole command — a real run lost a round to `intentConfidenceNote`, which does not exist.
+
+| Field | Values | Notes |
+|---|---|---|
+| `defectId` | ticket id | required |
+| `intent` | `ui_layout` · `i18n` · `logic` · `data_wrong` · `perf` · `compat` · `config` · `security_scan` · `crash` · `unclear` | sets `intentSource` to `ai` |
+| `intentRationale` | free text | the place for any extra prose you want to keep |
+| `intentConfidence` | `high` · `medium` · `low` | only meaningful together with `intent` |
+| `pool` | `strict` · `locatable_only` · `needs_info` | protected pools cannot be moved in or out |
+| `expectQuality` | `explicit` · `inferred` · `ambiguous` · `absent` | `strict` requires `explicit` or `inferred` |
+| `inputQuality` | `{"expectedOrigin": explicit·inferred·absent, "expectedRelevance": consistent·conflicting·uncertain, "issues": [str]}` | source-quality review |
+
+What the validator enforces:
+
+- At least one of `intent` / `pool` / `expectQuality` / `inputQuality` must be present; `intentRationale` or `intentConfidence` on their own are rejected.
+- No other key is allowed inside an adjustment. Unknown keys at the top level of the file are ignored — do not rely on that.
+- The command raises on an unknown `defectId`, on a ticket in a protected pool, and on a `strict` promotion without a checkable expected result.
+
 If nothing should change, skip `apply-review` and hand off the rule output, saying why nothing needed changing. An empty `adjustments` list is a legitimate result; inventing edits to look busy corrupts a file the rules already got right.
 
-## Step 3 — Hand off honestly
+## Step 4 — Hand off honestly
 
-Report: total tickets, the funnel, how many tickets you changed and in which direction, and the final file path. If the batch is materially degraded — most modules unknown, most descriptions empty, a large share still `unclear` — say that in the same breath. The next step (code localization) inherits whatever you paper over, and it cannot tell a real `unclear` from one you created.
+Report: total tickets, the funnel, how many tickets you changed and in which direction, and the final file path. Also quote `fetch-attachments` (`downloaded` / `existing` / `failed`) and say how many of the stored screenshots you actually opened — a review that opened none has to say so. If the batch is materially degraded — most modules unknown, most descriptions empty, a large share still `unclear` — say that in the same breath. The next step (code localization) inherits whatever you paper over, and it cannot tell a real `unclear` from one you created.
 
 **Quote numbers, do not count them.** `prepare-batch` and `apply-review` both print a `clusters` object (`total` / `singleton` / `largest`) next to the funnel. Copy those figures; hand-counting cluster or singleton totals is where wrong numbers in hand-off reports come from. The same goes for naming a rule: if you say why a heuristic label was wrong, describe the symptom you saw, do not guess at the keyword rule behind it.
 

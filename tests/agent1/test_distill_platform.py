@@ -48,3 +48,76 @@ def test_code_review_title_lifts_observed_and_tag():
     assert d.emptyTemplate is False
     s = screen_digest(d, posture="alpha")
     assert s.pool in {"strict", "locatable_only"}
+
+
+def test_image_links_in_description_become_attachments():
+    """irdms-defect 导出的描述把截图原位替换成了链接，这些链接是定位证据。"""
+    raw = RawDefect(
+        defectId="3",
+        title="[CC10_AI访客] 卡片中没有显示被访人",
+        description=(
+            "操作步骤：1.提交预约\n"
+            "实际结果：卡片中没有显示被访人\n\n"
+            "https://hiktest.hikvision.com.cn/fileHub/api/file/download-open/2130574098802151426"
+        ),
+        status="Open",
+        testModule="CC10_AI访客",
+    )
+    d = distill_defect(raw)
+    assert d.attachments == [
+        "https://hiktest.hikvision.com.cn/fileHub/api/file/download-open/2130574098802151426"
+    ]
+    # 链接留在原位，描述本身不改写
+    assert "file/download-open/2130574098802151426" in d.description
+    # 但不混进「实际结果」的正文
+    assert d.observed == "卡片中没有显示被访人"
+
+
+def test_attachment_links_form_variants():
+    """平台有三种图片链接，blob 引用取不到文件，不应当作可读附件。"""
+    raw = RawDefect(
+        defectId="4",
+        title="t",
+        description=(
+            "https://irdmspro.hikvision.com.cn/webApi/irdms-basic-web/attachment/"
+            "unauthorized/download?fileId=1d2cf037-74c2-df06-07e6-d9780b95a7eb&key=Ni1iNzEz\n"
+            "blob:hik://./7248944b-af30-4b39-9fd3-ea1909eac407\n"
+            "https://hiktest.hikvision.com.cn/fileHub/api/file/download-open/2127646072288317441"
+        ),
+        status="Open",
+    )
+    d = distill_defect(raw)
+    assert [a.split("/")[2] for a in d.attachments] == ["irdmspro.hikvision.com.cn", "hiktest.hikvision.com.cn"]
+    # 测试环境地址、接口地址不是图片
+    raw2 = RawDefect(
+        defectId="5",
+        title="t",
+        description="报错接口 https://10.66.75.113/ISAPI/Bumblebee/ACSPlugin/V1/AccessControl",
+        status="Open",
+    )
+    assert distill_defect(raw2).attachments == []
+
+
+def test_explicit_metadata_attachments_still_win():
+    raw = RawDefect(
+        defectId="6",
+        title="t",
+        description="正文",
+        status="Open",
+        metadata={"attachmentRefs": ["shots/fail.png"]},
+    )
+    assert distill_defect(raw).attachments == ["shots/fail.png"]
+
+
+def test_status_duplicate_goes_to_duplicate_pool():
+    """置重单只有状态列可判断：alpha 姿态下也必须进重复池，不能当成可修缺陷。"""
+    raw = RawDefect(
+        defectId="7",
+        title="t",
+        description="预期结果：A\n实际结果：B",
+        status="Duplicate",
+    )
+    for posture in ("alpha", "beta"):
+        s = screen_digest(distill_defect(raw), posture=posture)
+        assert s.pool == "duplicate"
+        assert s.reasonCode == "R1:dup"

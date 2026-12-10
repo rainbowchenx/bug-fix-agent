@@ -5,7 +5,7 @@ Read this when you need pool meanings, posture, or CSV quirks. Do not re-run the
 ## Authority
 
 `SKILL.md` and `references/` in this folder are self-contained: everything you need to run
-Step 1–3 is here. The two design specs below live only in the source repo — do not go looking
+Step 1–4 is here. The two design specs below live only in the source repo — do not go looking
 for them in the installed skill.
 
 | Topic | Source |
@@ -58,8 +58,14 @@ A single switch: does the status gate close?
 `处理中`, `已解决`, `待验证`, `Resolved` all count as closed. On an all-`Open` export the two
 postures give identical tickets — only the `posture` field differs.
 
-`excluded` mixes two things: void / not-a-bug (`reasonDetail: Cancel / Not a bug / void`) and the
-posture gate. Read `reasonDetail`, not the pool name.
+- `excluded` mixes two things: void / not-a-bug (`reasonDetail: Cancel / Not a bug / void`) and the
+  posture gate. Read `reasonDetail`, not the pool name.
+
+The funnel reads the 状态 column for all of this. A ticket whose status is `Duplicate` goes to
+`duplicate` whether or not the export names the ticket it duplicates, in both postures. Some
+exports also carry a 流程状态 column; its void value excludes a ticket too, but it is not needed
+and its other values (解决缺陷, 验证缺陷, …) are ignored — they are the workflow node, not a
+verdict on the ticket.
 
 ## Product line
 
@@ -74,4 +80,6 @@ incomparable across batches, silently.
 - Descriptions are often a **single glued template line**; distill splits on 预期结果 / 实际结果 / 操作步骤 even without newlines.
 - Empty template or「包括复现方法和现象描述等」→ `needs_info`.
 - Title starting with `问题描述:` → `titleTag=_code_review`; fat clusters split on a title token.
+- Image links inside 缺陷描述 are copied into `attachmentRefs`; `blob:hik://` references are skipped because no file can be fetched from them. Links in other columns (调试说明) are not read.
+- `fetch-attachments` (SKILL.md, Step 2) downloads those links into `{work_dir}/.bugfix-runs/attachments/{defectId}/NN.<ext>` and rewrites `attachmentRefs` to the work_dir-relative paths. A link that fails to download stays a URL in the artifact, so `attachmentRefs` can hold both forms after that step — check the command's `failed` list before reading them.
 - Field map SSOT: `agent1/bugfix_agent1/ingest/field_map.py` (includes platform typo `describle`).
