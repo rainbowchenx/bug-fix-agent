@@ -166,10 +166,16 @@ def _changed_checkout_input(analyzed: Path, checkout: Path, targets: tuple[Path,
         return None
     for path in targets:
         before, after = analyzed / path, checkout / path
-        if (before.is_file() != after.is_file()
-                or before.is_file() and before.read_bytes() != after.read_bytes()):
+        if before.is_file() != after.is_file():
+            return path
+        if before.is_file() and _without_crlf(before.read_bytes()) != _without_crlf(after.read_bytes()):
             return path
     return None
+
+
+def _without_crlf(data: bytes) -> bytes:
+    # core.autocrlf 让 worktree 检出成 CRLF 而源仓工作副本仍是 LF，git 视为同一内容。
+    return data.replace(b"\r\n", b"\n")
 
 
 def _skill_checks(
@@ -951,6 +957,16 @@ def _run_fix_loop(
     shell_checks: SkillShellChecks | None = None
     last_collected: PatchSet | None = None
     last_edit_has_patch = False
+    platform_runs: dict[str, list[VerificationRun]] = {}
+
+    def platform_runs_for(patch: PatchSet | None) -> list[VerificationRun]:
+        """平台检查按候选摘要只跑一次：复核时跑过的结果交付时直接复用。"""
+        digest = _patchset_digest(patch)
+        if batch is None or patch is None or not digest:
+            return []
+        if digest not in platform_runs:
+            platform_runs[digest] = _platform_checks(knowledge, batch, source_dir, patch)
+        return platform_runs[digest]
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
         nonlocal last_collected, last_edit_has_patch, repair_usage, shell_checks
@@ -1082,6 +1098,15 @@ def _run_fix_loop(
             status = "not_executed"
             if reason not in text:
                 text = f"{reason}: {text}" if text else reason
+        if status != "failed" and last_edit_has_patch:
+            # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
+            failed = [run for run in platform_runs_for(last_collected) if run.result == "failed"]
+            if failed:
+                problems = "; ".join(
+                    f"{run.coverage}: {(_check_note(run).splitlines() or ['new problems'])[0]}"
+                    for run in failed
+                )
+                return {"status": "failed", "text": f"platform check failed: {problems}"}
         return {"status": status, "text": text}
 
     attempt = run_ticket(
@@ -1109,10 +1134,11 @@ def _run_fix_loop(
             if patch_digest and final is not None and final == observed and gates_delivery:
                 run = run.model_copy(update={"candidateDigest": patch_digest})
             checks.append(run)
-    if batch and patch_digest and attempt.patchDelivery == "candidate":
+    # 三轮都没过平台检查的诊断补丁也记下检查结果，报告里才看得到失败原因。
+    if batch and patch_digest and (attempt.patchDelivery == "candidate" or patch_digest in platform_runs):
         checks.extend(
             run.model_copy(update={"candidateDigest": patch_digest})
-            for run in _platform_checks(knowledge, batch, source_dir, attempt.patchSet)
+            for run in platform_runs_for(attempt.patchSet)
         )
     attempt = attempt.model_copy(
         update={

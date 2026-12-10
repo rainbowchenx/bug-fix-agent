@@ -38,7 +38,7 @@
 | `note` | string | 试跑结论、脚本改写的说明 |
 | `files` | string | 非空时执行前把仓内匹配该 glob 的文件显式追加到命令末尾。显式列文件是因为工具对不存在的目录会静默成功 |
 
-判定口径：Agent-3 对改动前 / 改动后各跑一遍，**只有新增的问题才算失败**；存量 lint 报错不挡交付。检查跑不起来记为 `blocked`，写进 `suggestedVerify.commands` 和 `suggestedVerify.steps`，不挡交付。
+判定口径：Agent-3 对改动前 / 改动后各跑一遍，**只有新增的问题才算失败**；存量 lint 报错不挡交付。失败结果作为复核意见回传给模型重修（与语义复核共用最多 3 轮改码），仍不过则补丁降为诊断补丁、`verifyStatus=failed`。检查跑不起来记为 `blocked`，写进 `suggestedVerify.commands` 和 `suggestedVerify.steps`，不挡交付。
 
 ### defectCodeMatches[]
 

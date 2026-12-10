@@ -124,6 +124,8 @@ function isVue3Compiler(sfc) {
 }
 
 export function checkFile(ts, compilers, root, rel) {
+  // 补丁新建的文件在改动前的源仓里不存在：基准里它没有问题。
+  if (!isFile(join(root, rel))) return { problems: [], templateChecked: true };
   const text = readFileSync(join(root, rel), "utf8");
   if (extOf(rel) !== ".vue") return { problems: parseScript(ts, text, rel, 0), templateChecked: true };
   const sfc = compilers.vue3;
@@ -140,12 +142,25 @@ function readJson(path) {
   return path ? JSON.parse(readFileSync(path, "utf8")) : null;
 }
 
+// 比对时去掉「行:列」：改动在存量问题上方增删行，它的位置会顺延，按原文比会被误判成新增。
+// 按问题文本计数，改动后同一问题出现得比改动前多才算新增。
+function withoutPosition(problem) {
+  return problem.replace(/^(template )?(\d+|\?):(\d+|\?) /, "$1");
+}
+
 function addedProblems(current, base) {
   const out = [];
   for (const [file, problems] of Object.entries(current)) {
-    const before = new Set((base && base.files && base.files[file]) || []);
+    const before = new Map();
+    for (const problem of (base && base.files && base.files[file]) || []) {
+      const key = withoutPosition(problem);
+      before.set(key, (before.get(key) || 0) + 1);
+    }
     for (const problem of problems) {
-      if (!before.has(problem)) out.push({ file, problem });
+      const key = withoutPosition(problem);
+      const left = before.get(key) || 0;
+      if (left > 0) before.set(key, left - 1);
+      else out.push({ file, problem });
     }
   }
   return out;

@@ -278,6 +278,67 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path):
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()
 
 
+def test_line_endings_alone_do_not_block_repair(tmp_path):
+    source = tmp_path / "src"
+    repo = source / "app"
+    repo.mkdir(parents=True)
+    # Git for Windows 默认 autocrlf=true：worktree 检出成 CRLF，源仓工作副本仍是 LF，git status 是干净的。
+    (repo / "route.ts").write_bytes(b"export const route = 404;\nexport const other = 1;\n")
+    git(repo, "init")
+    git(repo, "config", "core.autocrlf", "true")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "baseline")
+    assert git(repo, "status", "--porcelain") == ""
+    knowledge = _knowledge(source).model_dump()
+    knowledge["repoRoots"] = [{"path": "app"}]
+    knowledge["defectCodeMatches"] = [{"defectId": "D1", "candidates": [{"repoPath": "app", "path": "route.ts"}]}]
+
+    def analyze(req):
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed, "outcome": "plan_only",
+            "rootCause": {"summary": "route is hard-coded to 404"},
+            "proposedFix": {"summary": "return 200", "targetFiles": ["app/route.ts"]},
+            "localization": {"candidates": [
+                {"repoPath": "app", "path": "route.ts", "snippet": "export const route = 404;"},
+            ]},
+        })
+
+    def fix(req):
+        target = Path(req.worktree_path) / "app" / "route.ts"
+        assert b"\r\n" in target.read_bytes()
+        target.write_bytes(target.read_bytes().replace(b"404", b"200"))
+        return FixResult(ok=True, source="sdk", payload={
+            "semanticReviewStatus": "passed", "semanticReview": "route now returns 200",
+        })
+
+    report = run_analyst(
+        work_dir=source, defect_batch=_batch(), code_knowledge=CodeKnowledge.model_validate(knowledge),
+        analyze_fn=analyze, fix_fn=fix, apply_fix=True, artifact_dir=tmp_path / "art",
+    )
+    ticket = report.tickets[0]
+    assert ticket.deliveryError is None
+    assert ticket.outcome == "patch_ready"
+    assert ticket.repairShas and set(ticket.repairShas) == {"app"}
+
+
+def test_content_change_still_counts_as_a_changed_baseline(tmp_path):
+    from bugfix_platform.agents.analyst.attempt import _changed_checkout_input
+
+    analyzed, checkout = tmp_path / "a", tmp_path / "b"
+    for root, body in ((analyzed, b"one\ntwo\n"), (checkout, b"one\r\ntwo\r\n")):
+        (root / "x").mkdir(parents=True)
+        (root / "x" / "f.js").write_bytes(body)
+    (analyzed / "x" / "g.js").write_bytes(b"same\n")
+    (checkout / "x" / "g.js").write_bytes(b"changed\n")
+    (analyzed / "x" / "only.js").write_bytes(b"new\n")
+
+    assert _changed_checkout_input(analyzed, checkout, (Path("x/f.js"),)) is None
+    assert _changed_checkout_input(analyzed, checkout, (Path("x/f.js"), Path("x/g.js"))) == Path("x/g.js")
+    assert _changed_checkout_input(analyzed, checkout, (Path("x/only.js"),)) == Path("x/only.js")
+
+
 def test_uninitialized_unselected_submodule_is_not_mounted(tmp_path):
     from bugfix_contracts.code_knowledge import RepoRoot
     from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree

@@ -12,7 +12,7 @@ from pathlib import Path
 from bugfix_contracts import CodeKnowledge, DefectBatch
 from bugfix_contracts.code_knowledge import DefectCodeMatch
 from bugfix_contracts.repair import AnalysisSearchRecord
-from bugfix_platform.sdk.credentials import has_credentials
+from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
@@ -477,7 +477,7 @@ def query_cartography(
         nonlocal result_text, structured, turns, cost, terminal, session_id, budget_stop, cost_budget_stop
         trace.begin("repository map" if req.map_only else "investigation", prompt_text, tickets=prompt_ids)
         launched_ids.extend(prompt_ids)
-        async for message in query(prompt=prompt_text, options=opts):
+        async for message in guard_auth(query(prompt=prompt_text, options=opts)):
             trace.message(message)
             observe_reads(message)
             text = message_text(message)
@@ -608,7 +608,7 @@ def query_cartography(
                 + json.dumps(missing, ensure_ascii=False)
             )
             trace.begin("investigation follow-up", repair_prompt, tickets=missing)
-            async for message in query(prompt=repair_prompt, options=repair_opts):
+            async for message in guard_auth(query(prompt=repair_prompt, options=repair_opts)):
                 trace.message(message)
                 observe_reads(message)
                 text = message_text(message)

@@ -65,21 +65,65 @@ def test_syntax_check_passes_a_correct_edit_despite_existing_errors(tmp_path: Pa
     assert fixed.result == "passed" and fixed.exitCode == 0
 
 
+def test_syntax_check_does_not_blame_existing_errors_when_the_patch_adds_a_file(tmp_path: Path):
+    source, checkout = tmp_path / "source", tmp_path / "checkout"
+    for root in (source, checkout):
+        (root / "src").mkdir(parents=True)
+    _with_deps(source, _parser_deps())
+    (source / "src" / "old.js").write_text(BROKEN, encoding="utf-8")
+    (checkout / "src" / "old.js").write_text(BROKEN, encoding="utf-8")
+    (checkout / "src" / "new.js").write_text(GOOD, encoding="utf-8")
+    files = [(".", "src/old.js"), (".", "src/new.js")]
+    (run,) = syntax_check(checkout, source, files, tmp_path / "scratch")
+    assert run.result == "passed", Path(run.logRef).read_text(encoding="utf-8")
+
+
+def test_syntax_check_ignores_an_existing_error_that_only_moved_down(tmp_path: Path):
+    source, checkout = tmp_path / "source", tmp_path / "checkout"
+    for root in (source, checkout):
+        (root / "src").mkdir(parents=True)
+    _with_deps(source, _parser_deps())
+    (source / "src" / "old.js").write_text(BROKEN, encoding="utf-8")
+    (checkout / "src" / "old.js").write_text("// one\n// two\n" + BROKEN, encoding="utf-8")
+    (run,) = syntax_check(checkout, source, [(".", "src/old.js")], tmp_path / "scratch")
+    assert run.result == "passed", Path(run.logRef).read_text(encoding="utf-8")
+
+
+def test_syntax_check_still_fails_on_a_second_copy_of_an_existing_error(tmp_path: Path):
+    source, checkout = tmp_path / "source", tmp_path / "checkout"
+    for root in (source, checkout):
+        (root / "src").mkdir(parents=True)
+    _with_deps(source, _parser_deps())
+    (source / "src" / "old.js").write_text(BROKEN, encoding="utf-8")
+    (checkout / "src" / "old.js").write_text(BROKEN + BROKEN, encoding="utf-8")
+    (run,) = syntax_check(checkout, source, [(".", "src/old.js")], tmp_path / "scratch")
+    assert run.result == "failed"
+
+
 def test_syntax_check_is_blocked_without_a_parser(tmp_path: Path):
     (run,) = _syntax(tmp_path, deps=False, after=BROKEN)
     assert run.result == "blocked" and run.exitCode is None
 
 
-def _lint(tmp_path: Path) -> VerifyCommand:
-    """一条行为可控的「lint」：参数文件里含 BAD 的行报 ``file:line:1  error  BAD marker``。"""
+def _lint(tmp_path: Path, *, absolute: bool = False) -> VerifyCommand:
+    """一条行为可控的「lint」：参数文件里含 BAD 的行报 ``file:line:1  error  BAD marker``。
+
+    ``absolute`` 模仿 eslint 默认格式：文件绝对路径单独一行，问题缩进列在下面。
+    """
     script = tmp_path / "lint.py"
+    report = (
+        "            print(os.path.abspath(name))\n"
+        "            print(f'  {number}:1  error  BAD marker  rule/x')\n"
+        if absolute else
+        "            print(f'{name}:{number}:1  error  BAD marker  rule/x')\n"
+    )
     script.write_text(
-        "import sys\n"
+        "import os, sys\n"
         "bad = False\n"
         "for name in sys.argv[1:]:\n"
         "    for number, line in enumerate(open(name, encoding='utf-8'), 1):\n"
         "        if 'BAD' in line:\n"
-        "            print(f'{name}:{number}:1  error  BAD marker  rule/x')\n"
+        + report +
         "            bad = True\n"
         "sys.exit(1 if bad else 0)\n",
         encoding="utf-8",
@@ -89,12 +133,24 @@ def _lint(tmp_path: Path) -> VerifyCommand:
     return VerifyCommand(id="lint", kind="lint", command=f'"{sys.executable}" "{script}"', files="src/*.js")
 
 
-def _command(tmp_path: Path, before: str, after: str) -> object:
+def _command(tmp_path: Path, before: str, after: str, *, absolute: bool = False) -> object:
     source, checkout = tmp_path / "source", tmp_path / "checkout"
     for root, body in ((source, before), (checkout, after)):
         (root / "src").mkdir(parents=True, exist_ok=True)
         (root / "src" / "a.js").write_text(body, encoding="utf-8")
-    return command_check(_lint(tmp_path), checkout, source, tmp_path / "scratch")
+    return command_check(_lint(tmp_path, absolute=absolute), checkout, source, tmp_path / "scratch")
+
+
+def test_command_check_ignores_where_the_checkout_lives(tmp_path: Path):
+    # eslint 打印绝对路径：源仓与 worktree 路径不同，存量问题不能因此算成新增。
+    run = _command(tmp_path, "BAD here\nok\n", "BAD here\nchanged\n", absolute=True)
+    assert run.result == "passed"
+
+
+def test_command_check_with_absolute_paths_still_fails_on_a_new_problem(tmp_path: Path):
+    run = _command(tmp_path, "ok\n", "BAD new\n", absolute=True)
+    assert run.result == "failed"
+    assert "BAD marker" in Path(run.logRef).read_text(encoding="utf-8").splitlines()[0]
 
 
 def test_command_check_fails_on_a_new_problem(tmp_path: Path):
@@ -137,8 +193,14 @@ def test_command_check_refuses_a_script_that_writes_files(tmp_path: Path):
     assert not (source / "touched.txt").exists() and not (checkout / "touched.txt").exists()
 
 
-def _delivery(tmp_path: Path, monkeypatch, *, patched: str, deps: bool = True) -> object:
-    """走完整的 run_analyst：补丁把 src/a.js 改成 ``patched``，其余不变。"""
+def _delivery(
+    tmp_path: Path, monkeypatch, *, patched: str | list[str], deps: bool = True,
+    requests: list | None = None,
+) -> object:
+    """走完整的 run_analyst：补丁把 src/a.js 改成 ``patched``，其余不变。
+
+    ``patched`` 为列表时按改码轮次依次取值（最后一个值重复使用）。
+    """
     from bugfix_contracts import CodeKnowledge
     from bugfix_platform.agents.analyst import run_analyst
     from bugfix_platform.sdk.analyze import AnalyzeResult
@@ -169,8 +231,13 @@ def _delivery(tmp_path: Path, monkeypatch, *, patched: str, deps: bool = True) -
             "localization": {"candidates": [{"path": "src/a.js", "snippet": GOOD.strip()}]},
         })
 
+    bodies = patched if isinstance(patched, list) else [patched]
+    calls: list = [] if requests is None else requests
+
     def fix(req):
-        (Path(req.worktree_path) / "src" / "a.js").write_text(patched, encoding="utf-8")
+        calls.append(req)
+        body = bodies[min(len(calls), len(bodies)) - 1]
+        (Path(req.worktree_path) / "src" / "a.js").write_text(body, encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": "fix: correct a",
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
@@ -189,6 +256,35 @@ def test_delivery_is_blocked_by_a_new_syntax_error(tmp_path: Path, monkeypatch):
     assert ticket.outcome == "plan_only" and ticket.patch is None
     assert ticket.verifyStatus == "failed"
     assert any(c["result"] == "failed" and c["coverage"] == "syntax" for c in ticket.suggestedVerify.commands)
+
+
+def test_failed_check_is_fed_back_and_the_corrected_edit_is_delivered(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket = _delivery(
+        tmp_path, monkeypatch, patched=[BROKEN, GOOD + "export const c = 3;\n"], requests=requests,
+    )
+    assert len(requests) == 2
+    feedback = " ".join(requests[1].analysis.get("retryFeedback") or [])
+    assert "syntax" in feedback and "src/a.js" in feedback, feedback
+    assert ticket.outcome == "patch_ready" and ticket.repairShas
+    assert ticket.verifyStatus == "passed"
+
+
+def test_edit_that_never_passes_stops_after_three_tries(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket = _delivery(tmp_path, monkeypatch, patched=BROKEN, requests=requests)
+    assert len(requests) == 3
+    assert ticket.outcome == "plan_only" and ticket.patch is None
+    assert ticket.verifyStatus == "failed"
+
+
+def test_unexecutable_check_does_not_trigger_a_retry(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket = _delivery(
+        tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False, requests=requests,
+    )
+    assert len(requests) == 1
+    assert ticket.outcome == "patch_ready"
 
 
 def test_delivery_goes_through_when_the_edit_parses(tmp_path: Path, monkeypatch):

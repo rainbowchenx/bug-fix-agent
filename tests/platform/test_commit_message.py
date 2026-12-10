@@ -40,6 +40,15 @@ def test_missing_conventional_prefix_gets_fix():
     assert normalize("修复登录按钮", "BGCM1") == "fix: 修复登录按钮 (BGCM1)"
 
 
+def test_ticket_id_used_as_scope_does_not_duplicate_the_prefix():
+    """模型把票号当 scope 时，抹掉票号不能让前缀失配后再补一个 ``fix:``。"""
+    assert normalize("fix(MF1): show enabled persons", "MF1") == "fix: show enabled persons (MF1)"
+    assert normalize(f"fix({DEFECT}): 修复时间轴", DEFECT) == f"fix: 修复时间轴 ({DEFECT})"
+    # 写错一位的票号当 scope 同样去掉，不留空括号
+    assert normalize("feat(BGCM2026092514): x", DEFECT) == f"feat: x ({DEFECT})"
+    assert normalize("fix(app): x", "MF1") == "fix(app): x (MF1)"
+
+
 def test_empty_message_falls_back_to_a_readable_subject():
     assert normalize("", "BGCM1") == "fix: repair defect (BGCM1)"
     assert normalize(None, "BGCM1") == "fix: repair defect (BGCM1)"

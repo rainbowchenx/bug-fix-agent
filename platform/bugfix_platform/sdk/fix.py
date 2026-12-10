@@ -12,7 +12,7 @@ from typing import Any, Callable, Literal, Optional
 
 from bugfix_contracts.analysis_report import SdkUsage
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_platform.sdk.credentials import has_credentials
+from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import message_text, parse_json_payload, unsupported_schema
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
@@ -178,7 +178,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         terminal_error: str | None = None
         reported = None
         try:
-            async for message in query(prompt=text, options=options):
+            async for message in guard_auth(query(prompt=text, options=options)):
                 started = True
                 trace.message(message)
                 if isinstance(message, ResultMessage):

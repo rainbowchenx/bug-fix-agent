@@ -190,6 +190,20 @@ def _problems(output: str) -> "Counter[str]":
     return counter
 
 
+def _without_root(output: str, root: Path) -> str:
+    """把输出里的仓根绝对路径换成占位符。
+
+    eslint 等工具打印绝对路径；源仓与 worktree 位置不同，不换的话每个存量问题
+    所在文件的标题行都不一样，会被整批误判成新增。
+    """
+    parts = [re.escape(part) for part in root.resolve().as_posix().split("/") if part]
+    if not parts:
+        return output
+    lead = "/" if root.resolve().as_posix().startswith("/") else ""
+    pattern = re.compile(lead + r"[\\/]+".join(parts) + r"(?=[\\/]|\b|$)", re.IGNORECASE)
+    return pattern.sub("<repo>", output)
+
+
 def _added_problems(before: str, after: str) -> list[str]:
     """改动后多出来的问题（按归一后的文本计数，而不是逐行比较）。"""
     old, new = _problems(before), _problems(after)
@@ -227,7 +241,10 @@ def command_check(
         else:
             after = outcome
     assert after is not None and before is not None
-    added = _added_problems(before[2], after[2]) if "blocked" not in (before[0], after[0]) else []
+    added = _added_problems(
+        _without_root(before[2], _command_root(source, command)),
+        _without_root(after[2], _command_root(checkout, command)),
+    ) if "blocked" not in (before[0], after[0]) else []
     if "blocked" in (before[0], after[0]):
         result = "blocked"
         note = "check could not be executed: " + "; ".join(
@@ -241,8 +258,10 @@ def command_check(
     else:
         result, note = "passed", "failed before the change too; no new problem (pre-existing errors)"
     log.parent.mkdir(parents=True, exist_ok=True)
+    # 结论放第一行：报告与改码重试的反馈只截取日志开头。
     log.write_text(
-        f"== before ({before[0]}) ==\n{before[2]}\n\n== after ({after[0]}) ==\n{after[2]}", encoding="utf-8",
+        f"{note or result}\n\n== before ({before[0]}) ==\n{before[2]}\n\n== after ({after[0]}) ==\n{after[2]}",
+        encoding="utf-8",
     )
     return VerificationRun(
         command=[command.command], result=result, coverage=command.kind,

@@ -70,6 +70,89 @@ def test_explicit_mode_beats_credentials(monkeypatch):
     assert analyze_mode_from_env("heuristic") == "heuristic"
 
 
+class SystemMessage:
+    def __init__(self, subtype: str, data: dict) -> None:
+        self.subtype = subtype
+        self.data = data
+
+
+def _retry(status: int) -> SystemMessage:
+    return SystemMessage("api_retry", {"attempt": 1, "max_retries": 10, "error_status": status})
+
+
+@pytest.fixture
+def rejected(monkeypatch):
+    from bugfix_platform.sdk import credentials
+
+    monkeypatch.setattr(credentials, "_rejected", {})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-bad")
+
+
+def _drain(stream) -> list:
+    import anyio
+
+    from bugfix_platform.sdk.credentials import guard_auth
+
+    seen: list = []
+
+    async def run() -> None:
+        async for message in guard_auth(stream):
+            seen.append(message)
+
+    anyio.run(run)
+    return seen
+
+
+def test_rejected_credentials_stop_at_the_first_retry(rejected):
+    from bugfix_platform.sdk.credentials import AuthenticationRejected
+
+    pulled = []
+    closed = []
+
+    async def stream():
+        try:
+            for message in ("init", _retry(401), _retry(401), "never"):
+                pulled.append(message)
+                yield message
+        finally:
+            closed.append(True)
+
+    with pytest.raises(AuthenticationRejected, match="HTTP 401"):
+        _drain(stream())
+    assert len(pulled) == 2
+    assert closed == [True]
+
+
+def test_later_sessions_with_the_same_credentials_do_not_start(rejected, monkeypatch):
+    from bugfix_platform.sdk.credentials import AuthenticationRejected
+
+    async def refused():
+        yield _retry(403)
+
+    started = []
+
+    async def healthy():
+        started.append(True)
+        yield "ok"
+
+    with pytest.raises(AuthenticationRejected):
+        _drain(refused())
+    with pytest.raises(AuthenticationRejected, match="HTTP 403.*not started"):
+        _drain(healthy())
+    assert started == []
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fixed")
+    assert _drain(healthy()) == ["ok"]
+
+
+def test_transient_retries_pass_through(rejected):
+    async def stream():
+        yield _retry(529)
+        yield "done"
+
+    assert len(_drain(stream())) == 2
+
+
 def test_env_mode_beats_autodetect(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MODE", "heuristic")

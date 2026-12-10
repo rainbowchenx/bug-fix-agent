@@ -21,7 +21,7 @@ from bugfix_platform.sdk.analyze_tools import AnalysisTools
 from bugfix_platform.sdk.parse import (
     budget_exhausted, message_text, parse_json_payload, unsupported_schema,
 )
-from bugfix_platform.sdk.credentials import has_credentials
+from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
@@ -476,7 +476,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         tools.begin_query(resumed_session, tool_history)
         tools.usage.sdkCalls += 1
         try:
-            async for message in query(prompt=prompt_text, options=opts):
+            async for message in guard_auth(query(prompt=prompt_text, options=opts)):
                 startup = False
                 if isinstance(message, ResultMessage) or type(message).__name__ == "AssistantMessage":
                     text = message_text(message)

@@ -91,11 +91,16 @@ def normalize_commit_message(raw: str | None, defect_id: str) -> str:
         for block in blocks[1:]:
             body_lines.extend(ln.strip() for ln in block.splitlines() if ln.strip())
 
-    subject = _strip_ticket_ids(subject, defect_id)
-    if not _CONVENTIONAL.match(subject):
-        subject = f"fix: {subject}" if subject else "fix: repair defect"
+    # 先拆前缀再抹票号：模型会把票号当 scope（``fix(MF1):``），先抹的话前缀
+    # 变成 ``fix :`` 失配，又被补一个 ``fix:``。
+    prefix = _CONVENTIONAL.match(subject)
+    if prefix:
+        scope = _strip_ticket_ids((prefix.group(2) or "")[1:-1], defect_id)
+        head = f"{prefix.group(1)}({scope}): " if scope else f"{prefix.group(1)}: "
+        subject = head + _strip_ticket_ids(subject[prefix.end():], defect_id)
     else:
-        subject = _CONVENTIONAL.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}: ", subject)
+        subject = _strip_ticket_ids(subject, defect_id)
+        subject = f"fix: {subject}" if subject else "fix: repair defect"
     subject = _tidy(subject)
     if not subject:
         subject = "fix: repair defect"

@@ -533,6 +533,37 @@ def test_analysis_offers_same_turns_for_all_standard_tickets(tmp_path, monkeypat
     assert offered == [18]
 
 
+def test_rejected_credentials_block_the_ticket_and_skip_the_next(tmp_path, monkeypatch):
+    from bugfix_platform.sdk import credentials
+
+    monkeypatch.setattr(credentials, "_rejected", {})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-bad")
+    sessions = []
+
+    class SystemMessage:
+        subtype = "api_retry"
+        data = {"attempt": 1, "max_retries": 10, "error_status": 401, "error": "authentication_failed"}
+
+    class ResultMessage:
+        pass
+
+    async def query(*, prompt, options):
+        sessions.append(prompt)
+        for _ in range(10):
+            yield SystemMessage()
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    results = [
+        run_claude_analyze(AnalyzeRequest(str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path)))
+        for _ in range(2)
+    ]
+
+    assert len(sessions) == 1
+    for result in results:
+        assert result.payload["outcome"] == "other_blocked"
+        assert "rejected the credentials (HTTP 401)" in result.detail
+
+
 def test_analyze_success_prints_final_trace_summary(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("BUGFIX_TRACE", "1")
