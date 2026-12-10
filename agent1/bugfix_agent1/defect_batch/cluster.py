@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bugfix_agent1.defect_batch.routing_inputs import populate_routing_inputs
 from bugfix_agent1.defect_batch.source_quality import assess_input_quality, build_source_document
 from bugfix_contracts.defect_batch import RawDefect
 
@@ -95,7 +96,7 @@ def cluster_screened(
 
         use_intent = in_primary or intent_on_locatable
         tickets.append(
-            BatchTicket(
+            populate_routing_inputs(BatchTicket(
                 defectId=dig.defectId,
                 title=dig.title,
                 pool=t.pool,
@@ -125,7 +126,7 @@ def cluster_screened(
                 sourceExpected=dig.expected or None,
                 sourceSteps=dig.steps or None,
                 attachmentRefs=list(getattr(dig, "attachments", None) or []) or None,
-            )
+            ))
         )
 
     strict_count = max(len(strict), 1)

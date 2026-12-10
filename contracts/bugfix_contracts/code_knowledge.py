@@ -5,6 +5,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from bugfix_contracts.routing import RouteDecision
+
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
 from bugfix_contracts.repair import AnalysisSearchRecord
 
@@ -84,6 +86,13 @@ class MatchCandidate(BaseModel):
 
 
 class DefectCodeMatch(BaseModel):
+    routeDecision: Optional[RouteDecision] = None
+    @model_validator(mode="after")
+    def _route_decision_matches_ticket(self):
+        if self.routeDecision is not None and self.routeDecision.defectId != self.defectId:
+            raise ValueError("route decision belongs to a different defect")
+        return self
+
     defectId: str = Field(min_length=1)
     clusterId: Optional[str] = None
     title: Optional[str] = None

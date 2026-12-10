@@ -23,6 +23,7 @@ def test_semantic_review_can_record_conflict_without_replacing_original():
     assert updated.tickets[0].inputQuality.expectedRelevance=='conflicting'
     assert updated.tickets[0].sourceDocument==source
     assert updated.tickets[0].pool=='needs_info'
+    assert updated.tickets[0].acceptanceCriteria == []
 
 
 def test_ranking_label_alone_is_not_a_concrete_comparison():

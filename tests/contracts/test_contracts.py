@@ -104,3 +104,28 @@ def test_analysis_report_accepts_valid_bodies():
         }
     )
     assert len(data.tickets) == 2
+
+
+def test_adaptive_decision_round_trips_across_ticket_artifacts():
+    import pytest
+
+    from bugfix_contracts.analysis_report import TicketReport
+    from bugfix_contracts.code_knowledge import DefectCodeMatch
+    from bugfix_contracts.repair import AttemptRecord
+    from bugfix_contracts.routing import RouteDecision
+
+    decision = RouteDecision(
+        defectId="D", policyVersion="1", baselineFingerprint="sha",
+        level="L1", nextAction="analyze", readiness="ready",
+        reasonCodes=["local"],
+    )
+    for model, required in (
+        (DefectCodeMatch, {}),
+        (TicketReport, {"outcome": "plan_only", "proposedFix": {"summary": "Local change"}}),
+        (AttemptRecord, {"schemaVersion": "0.4.0", "attemptId": "a"}),
+    ):
+        payload = {"defectId": "D", "routeDecision": decision.model_dump(), **required}
+        artifact = model.model_validate(payload)
+        assert model.model_validate_json(artifact.model_dump_json()).routeDecision == decision
+        with pytest.raises(ValueError, match="different defect"):
+            model.model_validate({**payload, "defectId": "other"})

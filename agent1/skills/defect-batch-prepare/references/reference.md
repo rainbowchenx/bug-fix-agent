@@ -83,3 +83,9 @@ incomparable across batches, silently.
 - Image links inside 缺陷描述 are copied into `attachmentRefs`; `blob:hik://` references are skipped because no file can be fetched from them. Links in other columns (调试说明) are not read.
 - `fetch-attachments` (SKILL.md, Step 2) downloads those links into `{work_dir}/.bugfix-runs/attachments/{defectId}/NN.<ext>` and rewrites `attachmentRefs` to the work_dir-relative paths. A link that fails to download stays a URL in the artifact, so `attachmentRefs` can hold both forms after that step — check the command's `failed` list before reading them.
 - Field map SSOT: `agent1/bugfix_agent1/ingest/field_map.py` (includes platform typo `describle`).
+
+### 可选定位输入
+
+批次票面可携带 `acceptanceCriteria`、`searchHints` 和 `hintReasons`。
+验收目标保留出处和可信度。仅在原文明确分项时拆分预期，缺预期时保留空列表。
+检索线索保留票面原文及字段来源。仓库归属和调查级别由平台结合源码判断。

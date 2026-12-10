@@ -27,10 +27,16 @@ class SnapshotConflict(ValueError):
 def snapshot_digest(payload: dict[str, Any]) -> str:
     body = {k: v for k, v in payload.items() if k != "digest"}
     if isinstance(ticket := body.get("ticketReport"), dict):
-        added_optional = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage"}
+        added_optional = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage", "routeDecision"}
         ticket = {
             key: value for key, value in ticket.items() if key not in added_optional or value is not None
         }
+        if isinstance(ticket_input := ticket.get("ticket"), dict):
+            optional_inputs = {"acceptanceCriteria", "searchHints", "hintReasons"}
+            ticket["ticket"] = {
+                key: value for key, value in ticket_input.items()
+                if key not in optional_inputs or value is not None
+            }
         if isinstance(usage := ticket.get("analysisUsage"), dict):
             added_counts = {
                 "duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed",
