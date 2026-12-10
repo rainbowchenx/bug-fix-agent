@@ -21,7 +21,7 @@ Use four-space indentation, UTF-8, and LF line endings. Follow Python convention
 
 ## Testing Guidelines
 
-Run `python -m pytest -q` for the full suite or `python -m pytest -q tests/platform/test_workflow.py` for a focused run. Name files and functions `test_*.py` and `test_*`. Add regression coverage in the matching `tests/` area. Use `tests/fixtures/` and stub SDK calls for routine tests. The suite disables real CodeGraph by default.
+Run `python -m pytest -q -n 8 --dist worksteal` for the full suite (pytest-xdist; serial `python -m pytest -q` takes about three times as long) or `python -m pytest -q tests/platform/test_workflow.py` for a focused run. Tests must stay parallel-safe: write to `tmp_path`, never into `tests/fixtures/`, and pass `artifact_dir=tmp_path` when running Agent-2 in `sdk` mode. Name files and functions `test_*.py` and `test_*`. Add regression coverage in the matching `tests/` area. Use `tests/fixtures/` and stub SDK calls for routine tests. The suite disables real CodeGraph by default.
 
 ## Commits and Pull Requests
 

@@ -32,7 +32,7 @@ validate_batch → Agent-2 → validate → Agent-3 → validate
 ```bash
 pip install -e ".[dev]"
 pip install -e ".[sdk]"          # 可选：Agent-2/3 Claude Agent SDK
-pytest -q
+pytest -q -n 8 --dist worksteal # 全量并行（pytest-xdist）；聚焦单文件直接 pytest -q <file>
 bugfix-agent preflight --source raw.csv      # Agent-1 Step 0：列映射体检
 bugfix-agent prepare-batch --product-line hc --source raw.json --out /tmp/defect-batch.json
 bugfix-agent apply-review --batch /tmp/defect-batch.json --overrides review.json --out /tmp/defect-batch.json
