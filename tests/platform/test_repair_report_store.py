@@ -49,12 +49,11 @@ def test_run_analyst_persists_all_tickets_including_excluded(tmp_path: Path):
     (work / "src" / "a.ts").write_text("export {}\n", encoding="utf-8")
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 2, "strict": 1, "excluded": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",

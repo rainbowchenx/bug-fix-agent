@@ -69,10 +69,12 @@ def test_clustered_ticket_keeps_source_and_attachments():
         verdict="FIXABLE",
         expectQuality="explicit",
     )
-    _, tickets = cluster_screened([screened], "hc")
+    tickets = cluster_screened([screened], "hc")
     ticket = tickets[0]
-    assert ticket.sourceObserved and "置灰" in ticket.sourceObserved
-    assert ticket.sourceExpected and "提示" in ticket.sourceExpected
-    assert ticket.sourceSteps and "激活页" in ticket.sourceSteps
+    assert ticket.observed and "置灰" in ticket.observed
+    assert ticket.expected and "提示" in ticket.expected
+    assert ticket.steps and "激活页" in ticket.steps
+    assert ticket.sourceDocument is not None
+    assert ticket.sourceDocument.description == raw.description
     assert ticket.attachmentRefs == ["shots/fail.png"]
     assert ticket.revisionId == "D1:v0"

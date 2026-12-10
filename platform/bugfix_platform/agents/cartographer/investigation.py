@@ -351,7 +351,7 @@ def investigate_groups(
             try:
                 map_result = runner(replace(
                     req,
-                    defect_batch=req.defect_batch.model_copy(update={"tickets": [], "clusters": []}),
+                    defect_batch=req.defect_batch.model_copy(update={"tickets": []}),
                     baseline=req.baseline.model_copy(deep=True, update={"defectCodeMatches": []}),
                     map_only=True,
                     artifact_dir=artifacts,

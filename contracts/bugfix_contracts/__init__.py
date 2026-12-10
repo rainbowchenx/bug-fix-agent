@@ -10,7 +10,6 @@ from bugfix_contracts.common import (
 )
 from bugfix_contracts.defect_batch import (
     DEFECT_BATCH_SCHEMA_VERSION,
-    BatchCluster,
     BatchTicket,
     SourceDocument,
     SourceSection,
@@ -80,7 +79,6 @@ __all__ = [
     "DEFECT_BATCH_SCHEMA_VERSION",
     "DefectBatch",
     "BatchTicket",
-    "BatchCluster",
     "Pool",
     "Intent",
     "ExpectQuality",

@@ -77,7 +77,7 @@ def _iter_xlsx(path: Path, sheet: str | None) -> Iterator[dict[str, Any]]:
 
 
 def _iter_json(path: Path) -> Iterator[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     rows = data.get("defects") if isinstance(data, dict) else data
     if isinstance(rows, list):
         yield from (r for r in rows if isinstance(r, dict))

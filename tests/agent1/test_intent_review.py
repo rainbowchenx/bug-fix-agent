@@ -22,8 +22,6 @@ def _ticket(**kwargs) -> BatchTicket:
         "testModule": "login",
         "titleTag": "_untagged",
         "intent": "unclear",
-        "intentSource": "heuristic",
-        "intentConfidence": "low",
         "intentRationale": "no strong intent signal",
         "expectQuality": "inferred",
         "observed": "按钮偏了",
@@ -37,12 +35,11 @@ def _ticket(**kwargs) -> BatchTicket:
 def _batch(*tickets: BatchTicket) -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-11-05T00:00:00Z",
             "funnel": {"total": len(tickets)},
-            "clusters": [],
             "tickets": [t.model_dump() for t in tickets],
         }
     )
@@ -56,12 +53,9 @@ def test_intent_override_rebuilds_cluster_id():
     )
     ticket = out.tickets[0]
     assert ticket.intent == "ui_layout"
-    assert ticket.intentSource == "ai"
-    assert ticket.intentConfidence == "high"
+    assert ticket.intentRationale == "标题+实际都是布局偏移"
     assert ticket.clusterId is not None
     assert ticket.clusterId.startswith("hc::login::_untagged::ui_layout")
-    assert out.clusters[0].intent == "ui_layout"
-    assert out.clusters[0].defectIds == ["D1"]
     assert out.funnel["strict"] == 1
 
 
@@ -71,7 +65,6 @@ def test_promote_needs_info_into_strict():
             pool="needs_info",
             clusterId=None,
             intent=None,
-            intentSource=None,
             expectQuality="absent",
             reasonCode="C1",
         )
@@ -123,9 +116,7 @@ def test_locatable_keeps_intent_without_cluster():
     ticket = out.tickets[0]
     assert ticket.pool == "locatable_only"
     assert ticket.intent == "i18n"
-    assert ticket.intentSource == "ai"
     assert ticket.clusterId is None
-    assert out.clusters == []
 
 
 def test_unknown_defect_id():
@@ -139,11 +130,13 @@ def test_empty_adjustment_rejected():
         IntentOverride(defectId="D1")
 
 
-def test_cli_apply_review(tmp_path: Path):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_cli_apply_review(tmp_path: Path, encoding: str):
+    # Windows PowerShell 5 的 Set-Content -Encoding utf8 会写 BOM
     batch_path = tmp_path / "defect-batch.json"
     overrides_path = tmp_path / "review.json"
     out_path = tmp_path / "out.json"
-    batch_path.write_text(_batch(_ticket()).model_dump_json(), encoding="utf-8")
+    batch_path.write_text(_batch(_ticket()).model_dump_json(), encoding=encoding)
     overrides_path.write_text(
         json.dumps(
             {
@@ -156,7 +149,7 @@ def test_cli_apply_review(tmp_path: Path):
                 ]
             }
         ),
-        encoding="utf-8",
+        encoding=encoding,
     )
     code = cli_main(
         [
@@ -172,4 +165,5 @@ def test_cli_apply_review(tmp_path: Path):
     assert code == 0
     dumped = json.loads(out_path.read_text(encoding="utf-8"))
     assert dumped["tickets"][0]["intent"] == "ui_layout"
-    assert dumped["tickets"][0]["intentSource"] == "ai"
+    assert "intentSource" not in dumped["tickets"][0]
+    assert "clusters" not in dumped

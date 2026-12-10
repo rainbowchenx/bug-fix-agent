@@ -42,12 +42,11 @@ def _ticket(**kw) -> BatchTicket:
 def _batch(ticket: BatchTicket) -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [ticket.model_dump()],
         }
     )

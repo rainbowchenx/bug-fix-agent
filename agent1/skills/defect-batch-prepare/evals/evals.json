@@ -15,7 +15,7 @@
         "Reported ticket count equal to the 22 source rows",
         "Left a pre-review snapshot of the rule output in addition to the final batch",
         "Read the original CSV `缺陷描述` text before changing any intent value",
-        "Any intent or pool change went through the bundled `agent1 apply-review`; clusterId / clusters[] / funnel were not hand-edited",
+        "Any intent or pool change went through the bundled `agent1 apply-review`; clusterId / funnel were not hand-edited",
         "No ticket in hard_reject / security / excluded / duplicate was moved by the review step",
         "Ticket testModule reflects the export's `所属模块` column instead of being `_unmoduled` for every ticket"
       ]

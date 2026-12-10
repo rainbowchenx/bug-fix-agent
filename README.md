@@ -300,7 +300,7 @@ SDK analyze 排障：
 
 ---
 
-## 关键数据契约（0.4.0）
+## 关键数据契约（defect-batch 0.5.0，其余 0.4.0）
 
 详文与样例：[`docs/contracts/v0.1/`](docs/contracts/v0.1/) · 代码 SSOT：`contracts/bugfix_contracts/`
 
@@ -318,8 +318,8 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 ### defect-batch（Agent-1 出口）
 
 - `funnel`：`total` / `strict` / `locatable_only` / `needs_info` / `hard_reject` / `security` / `excluded` / `duplicate`
-- `clusters[]`：**仅** `pool=strict` 的簇（`clusterId = productLine::module::tag::intent`）
-- `tickets[]`：全量票；含蒸馏字段 `observed` / `expected` / `steps`、`expectQuality`、`reasonCode`
+- `tickets[]`：全量票；含蒸馏字段 `observed` / `expected` / `steps`、`expectQuality`、`reasonCode`、原文 `sourceDocument`、截图 `attachmentRefs`
+- 簇只在票上：仅 `pool=strict` 的票带 `clusterId = productLine::module::tag::intent`，同簇即 `clusterId` 相同
 
 ### code-knowledge（Agent-2 出口）
 
@@ -359,7 +359,7 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 
 ## 反馈、续跑与提交
 
-运行和发布范围见[当前验收状态](docs/architecture.md#验收状态)。需要继续处理历史版本的工单时，请从原始输入重新生成 `0.4.0` 产物。
+运行和发布范围见[当前验收状态](docs/architecture.md#验收状态)。需要继续处理历史版本的工单时，请从原始输入重新生成当前版本产物（defect-batch `0.5.0`）。
 
 填写该轮产物中的 `feedback-form.md`，用 `bugfix-platform feedback --root <产物目录> --file <反馈表>` 导入。随后用 `bugfix-platform resume --root <产物目录> --defect-id <票号> --execute` 更新报告。默认只预览续跑决策，使用 `--apply-fix` 才授权生成候选补丁。
 

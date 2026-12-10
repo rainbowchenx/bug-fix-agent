@@ -16,16 +16,13 @@ def _ticket(**kw) -> BatchTicket:
         "observed": "蒸馏后的现象",
         "expected": "蒸馏后的预期",
         "steps": "蒸馏步骤",
-        "sourceObserved": "原始现象全文",
-        "sourceExpected": "原始预期全文",
-        "sourceSteps": "原始步骤全文",
         "attachmentRefs": ["shots/fail.png"],
     }
     data.update(kw)
     return BatchTicket.model_validate(data)
 
 
-def test_build_task_context_keeps_source_fields():
+def test_build_task_context_uses_ticket_fields():
     ctx = build_task_context(_ticket(), knowledge=None, revision=None, snapshot=None)
     assert ctx.defectId == "D1"
     assert ctx.revision is not None

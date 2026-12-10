@@ -7,8 +7,7 @@ from typing import Any, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from bugfix_agent1.defect_batch.routing_inputs import populate_routing_inputs
-from bugfix_contracts.common import MATCH_POOLS, Confidence
+from bugfix_contracts.common import MATCH_POOLS
 from bugfix_contracts.defect_batch import (
     DefectBatch,
     InputQuality,
@@ -17,7 +16,7 @@ from bugfix_contracts.defect_batch import (
     Pool,
     validate_defect_batch,
 )
-from bugfix_agent1.defect_batch.cluster import rebuild_clusters_from_tickets
+from bugfix_agent1.defect_batch.cluster import rebuild_cluster_ids
 
 PROTECTED_POOLS = frozenset({"hard_reject", "security", "excluded", "duplicate"})
 STRICT_EXPECT = frozenset({"explicit", "inferred"})
@@ -31,7 +30,6 @@ class IntentOverride(BaseModel):
     defectId: str
     intent: Optional[Intent] = None
     intentRationale: Optional[str] = None
-    intentConfidence: Optional[Confidence] = None
     pool: Optional[Pool] = None
     expectQuality: Optional[ExpectQuality] = None
     inputQuality: Optional[InputQuality] = None
@@ -108,21 +106,14 @@ def apply_intent_review(
             )
         if item.intent is not None:
             ticket.intent = item.intent
-            ticket.intentSource = "ai"
-            ticket.intentConfidence = item.intentConfidence or "high"
-            if item.intentRationale:
-                ticket.intentRationale = item.intentRationale
-        elif item.intentRationale:
+        if item.intentRationale:
             ticket.intentRationale = item.intentRationale
-            if ticket.intent is not None:
-                ticket.intentSource = "ai"
 
-    tickets = [populate_routing_inputs(ticket) for ticket in by_id.values()]
-    clusters = rebuild_clusters_from_tickets(tickets, batch.productLine)
+    tickets = list(by_id.values())
+    rebuild_cluster_ids(tickets, batch.productLine)
     updated = batch.model_copy(
         update={
             "tickets": tickets,
-            "clusters": clusters,
             "funnel": _funnel_from_tickets(tickets),
         }
     )

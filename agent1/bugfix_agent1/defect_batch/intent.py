@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 from bugfix_contracts.common import Confidence
-from bugfix_contracts.defect_batch import Intent, IntentSource
+from bugfix_contracts.defect_batch import Intent
 from bugfix_agent1.defect_batch.distill import DefectDigest
+
+IntentSource = Literal["heuristic", "field_fallback", "unclear"]
 
 FIELD_MAP = {
     "ui": "ui_layout",

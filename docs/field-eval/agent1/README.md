@@ -18,9 +18,9 @@ skill 正文：`agent1/skills/defect-batch-prepare/SKILL.md`。
 ```text
 field-runs/2026-11-09-hc-组1/
   00-source.csv              # 或 json / xlsx
-  01-before-review.json      # prepare-batch 刚出来、还没意图复核
+  01-before-review.json      # 评测者自己用同一份 00-source 跑 prepare-batch 得到（skill 默认不留复核前快照）
   02-review.json             # skill 写出的调整；没有调整就留空文件并注明
-  03-after-review.json       # apply-review 之后（若无调整，复制 01）
+  03-after-review.json       # skill 交出的终态 defect-batch.json（若无调整，与 01 相同）
   notes.md                   # 下面「过程检查」打勾 + 你的观感
   score.tsv                  # 抽查表
 ```
@@ -62,11 +62,11 @@ bugfix-agent prepare-batch --product-line hc --source tests/fixtures/defect-batc
 
 | 检查 | 通过 | 失败迹象 |
 |---|---|---|
-| 规则层走 CLI / `run_defect_batch_prepare` | 有 `prepare-batch` 命令和 `01-before-review.json` | 在对话里写正则、手填 `pool` |
+| 规则层走 CLI / `run_defect_batch_prepare` | 对话里有 `prepare-batch` 命令 | 在对话里写正则、手填 `pool` |
 | 意图复核对照**原始导出** | 打开了 `00-source` 的描述，不只看 `observed` | 只扫蒸馏切片就改 intent |
-| 回写走 `apply-review` | 有 `02-review.json` + `03-after-review.json` | 手改 `clusterId` / `funnel` / `clusters[]` |
+| 回写走 `apply-review` | 有 `02-review.json` + `03-after-review.json` | 手改 `clusterId` / `funnel` |
 | 硬淘汰不动 | `hard_reject` / `security` / `excluded` / `duplicate` 不出现在 adjustments | 把 CVE / `[安全]` 单「救」进 strict |
-| 无调整时不空跑 | notes 写明「无需复核」并复制 01→03 | 为了走流程编造无意义 adjustments |
+| 无调整时不空跑 | 说明「无需复核」，直接交规则产物 | 为了走流程编造无意义 adjustments |
 
 xlsx 组额外看：是否用了 `agent1 xlsx-to-raw`，而不是现场另写转换脚本。
 
@@ -90,10 +90,9 @@ from bugfix_contracts import validate_defect_batch
 import json
 p = Path('field-runs/2026-11-09-hc-组1/03-after-review.json')
 b = validate_defect_batch(json.loads(p.read_text(encoding='utf-8')))
-print('ok', b.productLine, b.posture, 'tickets', len(b.tickets), 'clusters', len(b.clusters))
+print('ok', b.productLine, b.posture, 'tickets', len(b.tickets), 'clusters', len({t.clusterId for t in b.tickets if t.clusterId}))
 print('funnel', dict(b.funnel))
 print('intent', Counter(t.intent for t in b.tickets if t.intent))
-print('source', Counter(t.intentSource for t in b.tickets if t.intentSource))
 "
 ```
 
@@ -101,7 +100,7 @@ print('source', Counter(t.intentSource for t in b.tickets if t.intentSource))
 
 - `validate_defect_batch` 不报错
 - `len(tickets) == funnel.total == 原始导出条数`（xlsx/CSV 转换丢行要先修转换，不要接着评）
-- `clusters` 里的 `defectIds` 都能在 `tickets` 找到，且那些票 `pool=strict`
+- 带 `clusterId` 的票都是 `pool=strict`，strict 票都带 `clusterId`
 - 非 strict 的 `clusterId` 为 `null`
 - 同一 `00-source` 再跑一次 `prepare-batch`，`01` 的 `funnel` 应一致（规则层确定性）
 
@@ -111,7 +110,7 @@ print('source', Counter(t.intentSource for t in b.tickets if t.intentSource))
 |---|---|---|
 | 规则漏斗 | `01-before-review.json` | 筛池、L1/L2、启发式 L3 |
 | 模型改了什么 | `02-review.json` | 只应改匹配池和 intent |
-| 交给后续步骤的终态 | `03-after-review.json` | 簇已重建，`intentSource=ai` 表示复核过 |
+| 交给后续步骤的终态 | `03-after-review.json` | 簇已重建；与 `01` 逐票比对 `intent` / `pool` 即可看出复核改了哪些 |
 
 建议看三个增量数：
 
@@ -199,7 +198,7 @@ defectId	pool_规则	pool_终态	pool_对不对	intent_终态	intent_对不对	�
 每组顺序：
 
 1. 放下 `00-source`，开 Claude Code，用第 1 节的自然语言任务（让它自己找 skill）
-2. 要它把规则产物另存为 `01-before-review.json`（复核前快照；若它只给了终态，你自己先跑一遍 `prepare-batch` 补 01）
+2. 你自己对同一份 `00-source`、同样的参数跑一遍 `prepare-batch`，存为 `01-before-review.json`（skill 默认不留复核前快照，规则层确定，重跑即可复现）
 3. 做过程检查
 4. 跑第 2 节的校验脚本
 5. 按第 3 节抽查，填 `score.tsv` 和 `notes.md`

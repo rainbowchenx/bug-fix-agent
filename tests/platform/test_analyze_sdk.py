@@ -62,8 +62,8 @@ def test_analyze_prompt_includes_architecture_map():
     assert "candidate:1" in _SYSTEM_PROMPT
 
 
-def test_analyze_prompt_uses_effective_observed_not_legacy_duplicate():
-    from bugfix_contracts.defect_batch import BatchTicket
+def test_analyze_prompt_carries_distilled_fields_and_source_document():
+    from bugfix_contracts.defect_batch import BatchTicket, SourceDocument
 
     ticket = BatchTicket(
         defectId="1",
@@ -71,7 +71,7 @@ def test_analyze_prompt_uses_effective_observed_not_legacy_duplicate():
         pool="strict",
         expectQuality="explicit",
         observed="蒸馏后的现象",
-        sourceObserved="原始现象全文XYZ",
+        sourceDocument=SourceDocument(recordId="1", description="原始现象全文XYZ", sha256="0" * 64),
     )
     prompt = _build_prompt(
         AnalyzeRequest(
@@ -82,7 +82,7 @@ def test_analyze_prompt_uses_effective_observed_not_legacy_duplicate():
     )
     assert "蒸馏后的现象" in prompt
     assert "sourceDocument:" in prompt
-    assert "原始现象全文XYZ" not in prompt
+    assert "原始现象全文XYZ" in prompt
 
 
 def test_analyze_prompt_includes_only_ticket_spec_dirs():
@@ -227,12 +227,11 @@ def test_analyst_uses_injected_analyze_fn(tmp_path: Path):
 
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -332,12 +331,11 @@ def test_analyst_forwards_spec_atlas_and_codegraph(tmp_path: Path, monkeypatch):
 
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",

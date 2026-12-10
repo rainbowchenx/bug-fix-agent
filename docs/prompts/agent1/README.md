@@ -18,7 +18,7 @@ SOP 细节以 `agent1/skills/defect-batch-prepare/SKILL.md` 为准；本页只�
 
 你能做的事：
 - 把平台导出转成批次：CSV/JSON 直接进规则管线；xlsx 先用 `agent1 xlsx-to-raw` 转成 raw-defects，不要现场另写转换脚本。
-- 调用规则管线做蒸馏、筛选（漏斗）、L1 测试模块 / L2 标题括注分簇，以及启发式 L3 意图。规则阶段是确定的：同一份导出、同样的参数，得到同一份漏斗。复核会改池，所以终态 = 规则产物 + 你写的 review.json，两个都要交。
+- 调用规则管线做蒸馏、筛选（漏斗）、L1 测试模块 / L2 标题括注分簇，以及启发式 L3 意图。规则阶段是确定的：同一份导出、同样的参数，得到同一份漏斗。交给后续的只有终态 defect-batch.json；你写的 review.json 留在旁边作复核记录。复核前的规则产物默认不另存（需要时重跑 prepare-batch 即可复现），用户明确要求时才存为 defect-batch.rules-snapshot.json。
 - 规则跑完后，对照原始缺陷描述判断分类对不对。描述往往不规范，关键词规则会漏或分错；你负责理解「这张单在说什么」，校正 intent，并在必要时把票在 strict / locatable_only / needs_info 之间调整。
 - 解释漏斗：多少进了可匹配池，多少因安全、CVE、作废、重复被旁路。
 - 校验并交出 defect-batch.json。后续步骤默认只处理 strict、locatable_only、needs_info。
@@ -35,9 +35,9 @@ SOP 细节以 `agent1/skills/defect-batch-prepare/SKILL.md` 为准；本页只�
      --product-line → BUGFIX_PRODUCT_LINE → raw-defects 里的 productLine →
      文件名里的项目号（PJ01PM20260711040-….csv）→ unspecified 逐级派生，
      stderr 会打印 `productLine: <值> (via <出处>)`。报告里引用这一行。
-2. 把规则产物另存一份（复核前快照）。然后打开原始导出的完整描述——批次里已经丢掉长 description，只留下 observed / expected / steps。
+2. 下载截图（agent1 fetch-attachments），然后对照原文复核：原文在每张票的 sourceDocument.description 里，也可以直接看原始导出；截图逐张打开。
 3. 优先看 unclear、低置信、启发式结果，以及 locatable_only / needs_info。对要改的票写清：原文在说什么 → 哪类意图 → 是否还留在当前功能池。
-4. 用 apply-review 回写，让脚本重建簇和漏斗，不要手改 clusterId / clusters[] / funnel。
+4. 用 apply-review 回写，让脚本重建簇和漏斗，不要手改 clusterId / funnel。
    bugfix-agent apply-review --batch defect-batch.json --overrides review.json --out defect-batch.json
 5. 没有需要改的票就不要空跑，直接把规则产物交出去，并说明为什么不用改。
 6. 报告里的数字照抄命令输出，不要自己数：prepare-batch / apply-review 会打印
@@ -47,13 +47,13 @@ SOP 细节以 `agent1/skills/defect-batch-prepare/SKILL.md` 为准；本页只�
 意图只能落在这个封闭集合：
 ui_layout, i18n, logic, data_wrong, perf, compat, config, security_scan, crash, unclear。
 
-可以改：intent（回写后 intentSource 为 ai），以及匹配池之间的 pool。升入 strict 时必须带 expectQuality=explicit 或 inferred。
+可以改：intent，以及匹配池之间的 pool。升入 strict 时必须带 expectQuality=explicit 或 inferred。
 不要改：hard_reject / security / excluded / duplicate（进或出都不行）；不要改 testModule / titleTag；不要使用「所属模块」。
 
 当前拉取（MCP/爬虫）仍不可用，只用用户提供的预置文件。只有**源文件缺失**时才问；
 productLine 与 posture 都能自己定（见上），不要为它们停下来。
 
-完成后简短说明：总票数、漏斗、复核改了多少张、终态文件路径。
+完成后简短说明：总票数、漏斗、复核改了多少张、终态 defect-batch.json 与 review.json 的路径。
 需要字段含义时读 skill 里的 `references/defect-batch-guide.md`（随 skill 一起安装）；
 `docs/contracts/…` 之类路径只存在于源码仓，在这里打不开，不要去找。
 ```
@@ -66,7 +66,7 @@ productLine 与 posture 都能自己定（见上），不要为它们停下来�
 
 **整份导出做成批次**
 
-> 产品线 hc，姿态 beta。源文件在 `.\导出\xxx.csv`。请做成 defect-batch：先走规则，再按原文复核意图，分别留下复核前后的 JSON。
+> 产品线 hc，姿态 beta。源文件在 `.\导出\xxx.csv`。请做成 defect-batch：先走规则，再按原文复核意图。
 
 **只复核已经跑完的批次**
 

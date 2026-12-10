@@ -18,9 +18,5 @@ def build_source_document(raw: RawDefect) -> SourceDocument:
         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(), fields=fields, sections=sections)
 
 def assess_input_quality(source: SourceDocument, observed: str, expected: str) -> InputQuality:
-    issues = []
-    if not expected.strip():
-        issues.append("missing explicit expected behavior")
-    else:
-        issues.append("expected relevance requires semantic review; nonempty is not proof")
+    issues = [] if expected.strip() else ["missing explicit expected behavior"]
     return InputQuality(expectedOrigin=("explicit" if expected.strip() in source.description else "inferred") if expected.strip() else "absent", expectedRelevance="uncertain", issues=issues)

@@ -30,5 +30,6 @@ def test_ticket_inputs_reach_report_via_workflow(tmp_path, fixture, profile):
     assert result.ok, result.error
     assert result.artifacts.code_knowledge.cartographyProfile == profile
     ticket = result.artifacts.analysis_report.tickets[0].ticket
-    assert ticket.acceptanceCriteria == batch.tickets[0].acceptanceCriteria
-    assert ticket.searchHints == batch.tickets[0].searchHints
+    assert ticket.sourceDocument == batch.tickets[0].sourceDocument
+    assert ticket.inputQuality == batch.tickets[0].inputQuality
+    assert ticket.expected == batch.tickets[0].expected

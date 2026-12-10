@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from bugfix_agent1.defect_batch.routing_inputs import populate_routing_inputs
 from bugfix_agent1.defect_batch.source_quality import assess_input_quality, build_source_document
 from bugfix_contracts.defect_batch import RawDefect
 
 import re
 from typing import Optional
 
-from bugfix_contracts.defect_batch import BatchCluster, BatchTicket, Intent
+from bugfix_contracts.defect_batch import BatchTicket, Intent
 from bugfix_agent1.defect_batch.intent import IntentClassifier, IntentResult, default_intent_classifier
-from bugfix_agent1.defect_batch.rules import is_open_like
 from bugfix_agent1.defect_batch.screen import ScreenedTicket
 
 
@@ -42,8 +40,8 @@ def cluster_screened(
     fat_absolute: int = 40,
     fat_min: int = 4,
     intent_on_locatable: bool = False,
-) -> tuple[list[BatchCluster], list[BatchTicket]]:
-    """把筛选结果编成簇与全量票（L1/L2 规则 + L3 意图 + R5/R6）。
+) -> list[BatchTicket]:
+    """把筛选结果编成全量票并写好 ``clusterId``（L1/L2 规则 + L3 意图 + R5/R6）。
 
     仅 ``strict`` 进簇并默认跑 L3。过大簇（占比 / 绝对条数 / 代码评审堆）
     按标题 token 再切（R5）；票按池与 expectQuality 排序（R6）。旁路池仍
@@ -65,7 +63,7 @@ def cluster_screened(
         intent_on_locatable: 为 True 时也对 ``locatable_only`` 打意图。
 
     Returns:
-        ``(clusters, tickets)``。``clusters`` 仅含 strict；``tickets`` 为全量。
+        全量票；只有 strict 票带 ``clusterId``。
     """
     classify = intent_classifier or default_intent_classifier
     strict = [t for t in screened if t.pool == "strict"]
@@ -95,8 +93,11 @@ def cluster_screened(
             cluster_buckets.setdefault(cid, []).append(t)
 
         use_intent = in_primary or intent_on_locatable
+        source_document = dig.sourceDocument or build_source_document(
+            RawDefect(defectId=dig.defectId, title=dig.title, description=dig.description)
+        )
         tickets.append(
-            populate_routing_inputs(BatchTicket(
+            BatchTicket(
                 defectId=dig.defectId,
                 title=dig.title,
                 pool=t.pool,
@@ -104,10 +105,7 @@ def cluster_screened(
                 testModule=dig.testModule,
                 titleTag=dig.titleTag,
                 intent=intent_res.intent if use_intent else None,
-                intentSource=intent_res.intentSource if use_intent else None,
-                intentConfidence=intent_res.intentConfidence if use_intent else None,
                 intentRationale=intent_res.rationale if use_intent else None,
-                fieldType=dig.fieldType,
                 expectQuality=t.expectQuality,
                 reasonCode=t.reasonCode,
                 reasonDetail=t.reasonDetail,
@@ -116,17 +114,11 @@ def cluster_screened(
                 steps=dig.steps or None,
                 status=dig.status,
                 severity=dig.severity,
-                createdAt=dig.createdAt,
-                duplicate=dig.duplicate,
-                semanticFree=dig.semanticFree,
                 revisionId=f"{dig.defectId}:v0",
-                sourceDocument=dig.sourceDocument or build_source_document(RawDefect(defectId=dig.defectId, title=dig.title, description=dig.description)),
-                inputQuality=assess_input_quality(dig.sourceDocument or build_source_document(RawDefect(defectId=dig.defectId, title=dig.title, description=dig.description)), dig.observed, dig.expected),
-                sourceObserved=dig.observed or None,
-                sourceExpected=dig.expected or None,
-                sourceSteps=dig.steps or None,
+                sourceDocument=source_document,
+                inputQuality=assess_input_quality(source_document, dig.observed, dig.expected),
                 attachmentRefs=list(getattr(dig, "attachments", None) or []) or None,
-            ))
+            )
         )
 
     strict_count = max(len(strict), 1)
@@ -153,53 +145,27 @@ def cluster_screened(
                 if bt.defectId in ids and bt.pool == "strict":
                     bt.clusterId = key
 
-    clusters: list[BatchCluster] = []
-    for cid, lst in final_buckets.items():
-        parts = cid.split("::")
-        # productLine::module::tag::intent[::token]
-        test_module = parts[1] if len(parts) > 1 else "_unmoduled"
-        title_tag = parts[2] if len(parts) > 2 else "_untagged"
-        intent = parts[3] if len(parts) > 3 else "unclear"
-        open_count = sum(1 for t in lst if is_open_like(t.digest.status))
-        clusters.append(
-            BatchCluster(
-                clusterId=cid,
-                testModule=test_module,
-                titleTag=title_tag,
-                intent=intent,  # type: ignore[arg-type]
-                size=len(lst),
-                openCount=open_count,
-                # Post-split: only absolute size marks oversized (ratio is for split decision).
-                oversized=len(lst) > fat_absolute,
-                defectIds=[t.digest.defectId for t in lst],
-            )
-        )
-
-    # priority sort tickets: strict first by expect quality
-    def ticket_key(bt: BatchTicket) -> tuple:
-        pool_rank = 0 if bt.pool == "strict" else 1 if bt.pool == "locatable_only" else 2
-        return (pool_rank, _expect_rank(bt.expectQuality), bt.defectId)
-
-    tickets.sort(key=ticket_key)
-    clusters.sort(key=lambda c: (-c.openCount, -c.size, c.clusterId))
-    for i, bt in enumerate(tickets):
-        if bt.pool == "strict":
-            bt.priority = float(i)
-
-    return clusters, tickets
+    tickets.sort(key=_ticket_key)
+    return tickets
 
 
-def rebuild_clusters_from_tickets(
+def _ticket_key(bt: BatchTicket) -> tuple:
+    # R6: strict first, then by expect quality
+    pool_rank = 0 if bt.pool == "strict" else 1 if bt.pool == "locatable_only" else 2
+    return (pool_rank, _expect_rank(bt.expectQuality), bt.defectId)
+
+
+def rebuild_cluster_ids(
     tickets: list[BatchTicket],
     product_line: str,
     *,
     fat_ratio: float = 0.25,
     fat_absolute: int = 40,
     fat_min: int = 4,
-) -> list[BatchCluster]:
-    """按票上现有的 L1/L2/intent 重建簇（R5 过肥再切 + R6 排序）。
+) -> None:
+    """按票上现有的 L1/L2/intent 重写 ``clusterId``（R5 过肥再切 + R6 排序）。
 
-    会就地改写 ``clusterId`` / ``priority``。非 ``strict`` 的 ``clusterId``
+    就地改写 ``clusterId`` 并重排 ``tickets``。非 ``strict`` 的 ``clusterId``
     置为 ``None``。
 
     Args:
@@ -208,15 +174,11 @@ def rebuild_clusters_from_tickets(
         fat_ratio: 相对 ``strict`` 总数的过肥阈值。
         fat_absolute: 绝对条数过肥阈值。
         fat_min: 切分下限（同 :func:`cluster_screened`）。
-
-    Returns:
-        仅含 strict 的簇列表。
     """
     strict = [t for t in tickets if t.pool == "strict"]
     for t in tickets:
         if t.pool != "strict":
             t.clusterId = None
-            t.priority = None
             continue
         module = t.testModule or "_unmoduled"
         tag = t.titleTag or "_untagged"
@@ -251,32 +213,4 @@ def rebuild_clusters_from_tickets(
             for bt in arr:
                 bt.clusterId = key
 
-    clusters: list[BatchCluster] = []
-    for cid, lst in final_buckets.items():
-        parts = cid.split("::")
-        test_module = parts[1] if len(parts) > 1 else "_unmoduled"
-        title_tag = parts[2] if len(parts) > 2 else "_untagged"
-        intent = parts[3] if len(parts) > 3 else "unclear"
-        open_count = sum(1 for t in lst if is_open_like(t.status))
-        clusters.append(
-            BatchCluster(
-                clusterId=cid,
-                testModule=test_module,
-                titleTag=title_tag,
-                intent=intent,  # type: ignore[arg-type]
-                size=len(lst),
-                openCount=open_count,
-                oversized=len(lst) > fat_absolute,
-                defectIds=[t.defectId for t in lst],
-            )
-        )
-
-    def ticket_key(bt: BatchTicket) -> tuple:
-        pool_rank = 0 if bt.pool == "strict" else 1 if bt.pool == "locatable_only" else 2
-        return (pool_rank, _expect_rank(bt.expectQuality), bt.defectId)
-
-    tickets.sort(key=ticket_key)
-    clusters.sort(key=lambda c: (-c.openCount, -c.size, c.clusterId))
-    for i, bt in enumerate(tickets):
-        bt.priority = float(i) if bt.pool == "strict" else None
-    return clusters
+    tickets.sort(key=_ticket_key)

@@ -35,7 +35,7 @@ Match pool (default work set after this skill): `strict` ∪ `locatable_only` �
 {productLine}::{testModule}::{titleTag}::{intent}[::{tokenBucket}]
 ```
 
-L3 first pass is a keyword heuristic. Intent review after `prepare-batch` sets `intentSource=ai` and `apply-review` rebuilds cluster ids.
+L3 first pass is a keyword heuristic. Intent review after `prepare-batch` rewrites `intent` / `intentRationale`, and `apply-review` rebuilds cluster ids. Clusters exist only as `clusterId` on tickets — there is no `clusters[]` array in the batch.
 
 **`testModule` and `titleTag` are usually the same string.** The title prefix `[模块名]` is the
 module column, so on the exports measured (`5/5`, `21/26`, `19/19`, `36/37`, `54/56`) the key is
@@ -81,11 +81,5 @@ incomparable across batches, silently.
 - Empty template or「包括复现方法和现象描述等」→ `needs_info`.
 - Title starting with `问题描述:` → `titleTag=_code_review`; fat clusters split on a title token.
 - Image links inside 缺陷描述 are copied into `attachmentRefs`; `blob:hik://` references are skipped because no file can be fetched from them. Links in other columns (调试说明) are not read.
-- `fetch-attachments` (SKILL.md, Step 2) downloads those links into `{work_dir}/.bugfix-runs/attachments/{defectId}/NN.<ext>` and rewrites `attachmentRefs` to the work_dir-relative paths. A link that fails to download stays a URL in the artifact, so `attachmentRefs` can hold both forms after that step — check the command's `failed` list before reading them.
+- `fetch-attachments` (SKILL.md, Step 2) downloads those links into `{work_dir}/.bugfix-runs/attachments/{defectId}/NN-<url digest>.<ext>` (e.g. `01-3f9a2c1d.png`) and rewrites `attachmentRefs` to the work_dir-relative paths. A link that fails to download stays a URL in the artifact, so `attachmentRefs` can hold both forms after that step — check the command's `failed` list before reading them.
 - Field map SSOT: `agent1/bugfix_agent1/ingest/field_map.py` (includes platform typo `describle`).
-
-### 可选定位输入
-
-批次票面可携带 `acceptanceCriteria`、`searchHints` 和 `hintReasons`。
-验收目标保留出处和可信度。仅在原文明确分项时拆分预期，缺预期时保留空列表。
-检索线索保留票面原文及字段来源。仓库归属和调查级别由平台结合源码判断。

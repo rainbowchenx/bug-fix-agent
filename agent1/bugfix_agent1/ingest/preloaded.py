@@ -42,7 +42,7 @@ def load_preloaded(source: Source) -> list[RawDefect]:
     suffix = path.suffix.lower()
     if suffix == ".csv":
         return load_platform_csv(path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     if isinstance(data, list):
         return [_coerce_item(x) for x in data]
     if isinstance(data, dict) and "defects" in data:

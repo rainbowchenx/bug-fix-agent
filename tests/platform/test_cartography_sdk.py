@@ -31,12 +31,11 @@ HC1 = ROOT / "tests" / "fixtures" / "defect-batch" / "hc1-raw.json"
 def _batch() -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -423,12 +422,11 @@ def test_prompt_includes_heuristic_medium_tickets(tmp_path: Path):
     )
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": len(tickets), "strict": len(tickets)},
-            "clusters": [],
             "tickets": tickets,
         }
     )
@@ -486,12 +484,11 @@ def test_prompt_caps_at_max_and_prefers_weak(tmp_path: Path):
     matches.append({"defectId": "EMPTY", "candidates": [], "confidence": "low"})
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": len(tickets), "strict": len(tickets)},
-            "clusters": [],
             "tickets": tickets,
         }
     )
@@ -818,12 +815,11 @@ def test_prompt_treats_shared_candidate_sets_as_weak(tmp_path: Path):
         )
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": len(tickets), "strict": len(tickets)},
-            "clusters": [],
             "tickets": tickets,
         }
     )
@@ -916,12 +912,11 @@ def test_prompt_gives_genuinely_weak_tickets_priority(tmp_path: Path):
     )
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": len(tickets), "strict": len(tickets)},
-            "clusters": [],
             "tickets": tickets,
         }
     )

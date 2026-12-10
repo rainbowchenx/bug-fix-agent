@@ -5,22 +5,32 @@ Commands are written `agent1 <subcommand>`. In this packaged skill that is
 `bugfix-agent <subcommand>`, or
 `bugfix-agent <subcommand>` when the package is installed. Flags are identical.
 
-## CSV export → batch → intent review
+## CSV export → batch → screenshots → intent review
 
 ```bash
+agent1 preflight --source 缺陷拉取/脱敏/export.csv
+
 agent1 prepare-batch \
   --product-line hc \
   --source 缺陷拉取/脱敏/export.csv \
   --posture beta \
   --out defect-batch.json
 
+agent1 fetch-attachments \
+  --batch defect-batch.json \
+  --work-dir path/to/downstream/work-dir
+
+# reread originals and open every <work-dir>/<attachmentRef> before writing review.json
+
 agent1 apply-review \
   --batch defect-batch.json \
   --overrides review.json \
   --out defect-batch.json
+
+agent1 validate --batch defect-batch.json
 ```
 
-`review.json` lists only adjustments. Do not include hard-reject / security / excluded / duplicate tickets. Promoting into `strict` needs `expectQuality`.
+Only the final `defect-batch.json` goes downstream; keep `review.json` as the review record. `review.json` lists only adjustments. Do not include hard-reject / security / excluded / duplicate tickets. Promoting into `strict` needs `expectQuality`.
 
 ## Screenshots
 
@@ -65,5 +75,5 @@ The executable exposes no Python API. From a checkout with the package installed
 from bugfix_agent1 import run_defect_batch_prepare
 
 batch = run_defect_batch_prepare(product_line="demo", posture="beta", source="./raw-defects.json")
-print(batch.funnel, len(batch.clusters))
+print(batch.funnel, len({t.clusterId for t in batch.tickets if t.clusterId}))
 ```

@@ -21,12 +21,11 @@ FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "repos"
 def _batch() -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -116,7 +115,7 @@ def test_success_records_billing_in_artifact(monkeypatch, tmp_path):
     assert knowledge.investigationProgress["repositoryMap"]["turns"] == 3
 
 
-def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
+def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch, tmp_path):
     """触顶不是失败：保留启发式 baseline，标 reason=max_turns，不走 sdk_fallback。
 
     撞顶后会追加一轮 2 轮的补救会话；补救没出账单就挂掉时，首轮的 turns/cost 照常报账。
@@ -143,6 +142,7 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
+        artifact_dir=tmp_path,
     )
     hint = next(h for h in knowledge.secondaryHints if h.startswith("enrich="))
     assert hint.startswith("enrich=sdk; "), hint
@@ -158,7 +158,7 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch):
     assert knowledge.architecture.entryPoints
 
 
-def test_max_turns_merges_json_from_assistant_stream(monkeypatch):
+def test_max_turns_merges_json_from_assistant_stream(monkeypatch, tmp_path):
     class _Block:
         text = '{"architecture": {"summary": "salvaged from stream"}}'
 
@@ -187,6 +187,7 @@ def test_max_turns_merges_json_from_assistant_stream(monkeypatch):
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
+        artifact_dir=tmp_path,
     )
     hint = next(h for h in knowledge.secondaryHints if h.startswith("enrich="))
     assert hint.startswith("enrich=sdk; "), hint
@@ -194,7 +195,7 @@ def test_max_turns_merges_json_from_assistant_stream(monkeypatch):
     assert "salvaged from stream" in knowledge.architecture.summary
 
 
-def test_max_turns_salvage_resume_merges_json(monkeypatch):
+def test_max_turns_salvage_resume_merges_json(monkeypatch, tmp_path):
     # This case exercises the legacy session where one call builds the map and investigates tickets.
     monkeypatch.setenv("BUGFIX_INVESTIGATION_GROUPING", "fixed")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "24")
@@ -228,6 +229,7 @@ def test_max_turns_salvage_resume_merges_json(monkeypatch):
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
+        artifact_dir=tmp_path,
     )
     assert "emitted on salvage" in knowledge.architecture.summary
     hint = next(h for h in knowledge.secondaryHints if h.startswith("enrich="))

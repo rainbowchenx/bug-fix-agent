@@ -67,10 +67,9 @@ def _knowledge(work: Path, ids: list[str]) -> CodeKnowledge:
 def _batch(work: Path, ids: list[str]):
     from bugfix_contracts.defect_batch import DefectBatch
     return DefectBatch.model_validate({
-        "schemaVersion": "0.4.0", "productLine": "hc", "posture": "alpha",
+        "schemaVersion": "0.5.0", "productLine": "hc", "posture": "alpha",
         "generatedAt": "2026-01-01T00:00:00Z",
         "funnel": {"total": len(ids), "strict": len(ids)},
-        "clusters": [],
         "tickets": [
             {"defectId": did, "title": f"t {did}", "pool": "strict",
              "expectQuality": "explicit", "testModule": "m", "titleTag": "g",

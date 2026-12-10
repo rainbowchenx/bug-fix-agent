@@ -16,10 +16,10 @@ def ensure_git_repo(path: Path, *, head: str = "a" * 40) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     git = path / ".git"
     if not git.exists():
-        git.mkdir()
-        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        # exist_ok: pytest-xdist workers plant the shared fixtures concurrently
         ref = git / "refs" / "heads"
         ref.mkdir(parents=True, exist_ok=True)
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (ref / "main").write_text(head[:40] + "\n", encoding="utf-8")
     return path
 
@@ -35,12 +35,11 @@ def defect_batch_from_hc1(*, posture: str = "alpha") -> DefectBatch:
 def minimal_defect_batch() -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-11-05T00:00:00Z",
             "funnel": {"total": 0},
-            "clusters": [],
             "tickets": [],
         }
     )

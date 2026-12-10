@@ -83,7 +83,11 @@ def _cmd_self_check() -> int:
 
 def _cluster_stats(batch: Any) -> dict[str, int]:
     """簇健康度的可抄数字。报告里写错簇数/单票簇数是常见事故。"""
-    sizes = sorted((len(c.defectIds) for c in batch.clusters), reverse=True)
+    counts: dict[str, int] = {}
+    for t in batch.tickets:
+        if t.clusterId:
+            counts[t.clusterId] = counts.get(t.clusterId, 0) + 1
+    sizes = sorted(counts.values(), reverse=True)
     return {
         "total": len(sizes),
         "singleton": sum(1 for s in sizes if s == 1),
@@ -96,6 +100,7 @@ def _intent_transitions(before: Any, after: Any) -> dict[str, int]:
 
     上一轮 agent 把「36 张」拆成了「18 张 unclear 被救回」+「3 张启发式误判」，
     两句话都错：实际是 18 + 18。改池与改标签也不是一回事，分开计数。
+    ``fromHeuristic`` / ``keptHeuristic`` 指复核前已有的非 ``unclear`` 标签。
     """
     old = {t.defectId: t for t in before.tickets}
     out = {"changedIntent": 0, "fromUnclear": 0, "fromHeuristic": 0, "fromNone": 0,
@@ -110,26 +115,22 @@ def _intent_transitions(before: Any, after: Any) -> dict[str, int]:
             out["changedIntent"] += 1
             if prev.intent is None:
                 out["fromNone"] += 1
-            elif prev.intentSource == "unclear":
+            elif prev.intent == "unclear":
                 out["fromUnclear"] += 1
-            elif prev.intentSource == "heuristic":
+            else:
                 out["fromHeuristic"] += 1
-        elif prev.intentSource == "heuristic":
+        elif prev.intent not in (None, "unclear"):
             out["keptHeuristic"] += 1
     return out
 
 
 def _intent_stats(batch: Any) -> dict[str, int]:
-    """按 ``intentSource`` 计数。
-
-    报告里最容易说错的就是「改了多少张」：``unclear`` 是补空、``heuristic`` 是纠错，
-    两者混在一起报，数字必然对不上。让产物自己给数。
-    """
-    stats: dict[str, int] = {}
+    """按意图是否已定计数：``classified`` / ``unclear`` / ``none``。"""
+    stats = {"classified": 0, "unclear": 0, "none": 0}
     for t in batch.tickets:
-        key = t.intentSource if t.intent is not None else "none"
-        stats[key] = stats.get(key, 0) + 1
-    return dict(sorted(stats.items()))
+        key = "none" if t.intent is None else "unclear" if t.intent == "unclear" else "classified"
+        stats[key] += 1
+    return stats
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                     "tickets": len(batch.tickets),
                     "funnel": batch.funnel,
                     "clusters": _cluster_stats(batch),
-                    "intentSource": _intent_stats(batch),
+                    "intent": _intent_stats(batch),
                     "productLine": batch.productLine,
                     "posture": batch.posture,
                 },
@@ -265,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
                     "tickets": len(batch.tickets),
                     "funnel": batch.funnel,
                     "clusters": _cluster_stats(batch),
-                    "intentSource": _intent_stats(batch),
+                    "intent": _intent_stats(batch),
                     "productLine": batch.productLine,
                     "posture": batch.posture,
                     "out": str(out),
@@ -280,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         from bugfix_contracts.defect_batch import load_defect_batch
 
         batch = load_defect_batch(args.batch)
-        payload = json.loads(Path(args.overrides).read_text(encoding="utf-8"))
+        payload = json.loads(Path(args.overrides).read_text(encoding="utf-8-sig"))
         review_file = IntentReviewFile.model_validate(payload)
         updated = apply_intent_review(batch, review_file.adjustments)
         out = Path(args.out)

@@ -15,10 +15,8 @@ def test_hc1_alpha_funnel():
     assert batch.funnel["total"] == 50
     assert batch.funnel["excluded"] > 0
     assert len(batch.tickets) == 50
-    for c in batch.clusters:
-        for did in c.defectIds:
-            t = next(x for x in batch.tickets if x.defectId == did)
-            assert t.pool == "strict"
+    for t in batch.tickets:
+        assert (t.clusterId is not None) == (t.pool == "strict"), t.defectId
 
 
 def test_hcp_xunjian_beta_functional_open():
@@ -41,4 +39,4 @@ def test_hitools_sample():
         source=FX / "hitools-sample80-raw.json",
     )
     assert batch.funnel["total"] == 80
-    assert batch.schemaVersion == "0.4.0"
+    assert batch.schemaVersion == "0.5.0"

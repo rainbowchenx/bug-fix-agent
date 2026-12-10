@@ -23,12 +23,11 @@ from bugfix_platform.sdk.fix import FixRequest, FixResult
 def _batch(*, pool: str = "strict", observed: str = "黑屏") -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1 if pool == "strict" else 0, "needsInfo": 1 if pool == "needs_info" else 0},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -902,12 +901,11 @@ def test_one_ticket_exception_does_not_stop_batch(tmp_path: Path, monkeypatch):
     (work / "src" / "a.ts").write_text("function handleFail() { return; }\n", encoding="utf-8")
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 2, "strict": 2},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -999,12 +997,11 @@ def test_resume_keeps_other_tickets_and_round_report(tmp_path: Path, monkeypatch
     (root / "defects" / "D1" / "feedback").mkdir(parents=True)
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 2, "strict": 2},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",

@@ -121,28 +121,39 @@ It prints `{"ok": …, "downloaded": N, "existing": N, "failed": [...]}` and exi
 It does not judge the images. That is your job in Step 3:
 
 - **Open every stored screenshot with the Read tool before you settle that ticket's intent.** A screenshot is often the only direct evidence of where the defect is, and it can contradict the text: on a real export one ticket said 「不填被访人会被提示必填，无法预约」 while its screenshot showed a booking that succeeded with no host selected. Reading the text alone would have filed that as "validation too strict".
+- `attachmentRefs` entries are relative to `--work-dir`, not to your shell's directory. Open `<work-dir>/<ref>` — reading the bare ref fails, and a failed read is not evidence that the image is empty.
 - A link still sitting in `attachmentRefs` as a URL means the download failed. Read it from the `failed` list, say so, and do not describe what that image shows.
 - `blob:hik://` references never reach `attachmentRefs` — the funnel drops them because no file can be fetched from them.
 
+### Reading screenshots is mandatory; their role is not fixed
+
+All a screenshot is guaranteed to be is material the reporter attached to help locate the defect. It may be a reproduction step, the wrong UI the code produces, an error message, the correct UI to compare against, a design mock, or something else. Do not assume one role for every image; work out each image's role from the image itself and the ticket text, and when you cannot tell, say it is unclear instead of picking one.
+
+What you must do:
+
+- Open every stored screenshot before settling that ticket's intent and pool. The requirement is that you read it — not that it changes anything.
+- Use what it shows alongside the text when you settle intent and pool: the page or module it is on, any error text, the area that is marked or visibly wrong.
+- You do not need to transcribe or interpret the images into the batch. `attachmentRefs` already hands the files to Agent-2/Agent-3, which read them themselves; your reading of an image whose role is uncertain would only anchor them. When you change a ticket's intent or pool, write the reason in `intentRationale` as usual — mentioning the screenshot only if it is the reason.
+
 ## Step 3 — Intent review
 
-Save the rule output before you touch anything, as `defect-batch.rules-snapshot.json` — the name is fixed so the downstream step can find it without asking (three runs named it three different things, and a glob found nothing).
+Do not keep a copy of the rule output by default. Nothing downstream reads one, and the rules are deterministic: running `prepare-batch` again on the same export with the same flags reproduces it. Save it only when the user asks for before/after files, and then name it `defect-batch.rules-snapshot.json`.
 
-The batch drops the long `description` on purpose: keeping it makes the artifact unreadable at a glance. But that means the JSON carries only `observed` / `expected` / `steps`, and when the template did not parse those are empty for reasons that have nothing to do with the reporter.
+The rules work from `observed` / `expected` / `steps`, and when the template did not parse those are empty for reasons that have nothing to do with the reporter. The full original text is kept per ticket in `sourceDocument.description` (with its `sha256`), and you cannot change it or the distilled fields through `apply-review` — that is what keeps a review from rewriting what the reporter said.
 
-So reread the original export next to the distilled fields. Treat `unclear`, low confidence, `locatable_only` and `needs_info` as *suspicions*, not conclusions: they often mean "the template did not parse", not "the reporter said nothing".
+So reread the original (`sourceDocument.description`, or the export itself) next to the distilled fields. Treat `unclear`, low confidence, `locatable_only` and `needs_info` as *suspicions*, not conclusions: they often mean "the template did not parse", not "the reporter said nothing".
 
 For every ticket you change, be able to state: what the reporter actually meant → which closed intent that is → whether it still belongs in the current pool.
 
 Closed intent set: `ui_layout` · `i18n` · `logic` · `data_wrong` · `perf` · `compat` · `config` · `security_scan` · `crash` · `unclear`
 
-Safe to change: `intent` (which sets `intentSource` to `ai`) and `pool` among `strict` / `locatable_only` / `needs_info`. Promoting into `strict` requires `expectQuality` of `explicit` or `inferred` — a ticket with no checkable expected result cannot be clustered for code localization however clear its intent is.
+Safe to change: `intent` and `pool` among `strict` / `locatable_only` / `needs_info`. Promoting into `strict` requires `expectQuality` of `explicit` or `inferred` — a ticket with no checkable expected result cannot be clustered for code localization however clear its intent is.
 
 **Give the intent too when you promote.** `apply-review` accepts a pool change with no intent, but the ticket then lands in an `::unclear` cluster and the grouping you just fixed is wasted.
 
 Leave `hard_reject` / `security` / `excluded` / `duplicate` alone in both directions. Those are safety and status gates, not language judgements — a CVE ticket you "rescue" into `strict` because its prose reads like a normal bug is exactly the failure that boundary exists to prevent.
 
-Leave `testModule` / `titleTag` alone *in the batch* — do not hand-edit them, and never derive a module from `所属模块`-style fields by rewriting a ticket. Fixing the source column mapping upstream is a different thing and is encouraged; that is what preflight is for. Do not hand-edit `clusterId` / `clusters[]` / `funnel` either; `apply-review` rebuilds them so the file still validates.
+Leave `testModule` / `titleTag` alone *in the batch* — do not hand-edit them, and never derive a module from `所属模块`-style fields by rewriting a ticket. Fixing the source column mapping upstream is a different thing and is encouraged; that is what preflight is for. Do not hand-edit `clusterId` / `funnel` either; `apply-review` rebuilds them so the file still validates.
 
 Write only the tickets you are changing:
 
@@ -152,7 +163,6 @@ Write only the tickets you are changing:
     {
       "defectId": "PJ-123",
       "intent": "ui_layout",
-      "intentConfidence": "high",
       "intentRationale": "标题与实际结果都是按钮偏移/遮挡，不是逻辑错误",
       "pool": "strict",
       "expectQuality": "inferred"
@@ -170,27 +180,28 @@ agent1 apply-review \
 
 ### `review.json` accepts exactly these fields
 
-`apply-review` validates every adjustment against a closed schema. One unknown key inside an adjustment fails the whole command — a real run lost a round to `intentConfidenceNote`, which does not exist.
+`apply-review` validates every adjustment against a closed schema. One unknown key inside an adjustment fails the whole command — a real run lost a round to `intentConfidenceNote`, which does not exist. `intentConfidence` is gone too as of schema 0.5.0; sending it fails the same way.
 
 | Field | Values | Notes |
 |---|---|---|
 | `defectId` | ticket id | required |
-| `intent` | `ui_layout` · `i18n` · `logic` · `data_wrong` · `perf` · `compat` · `config` · `security_scan` · `crash` · `unclear` | sets `intentSource` to `ai` |
+| `intent` | `ui_layout` · `i18n` · `logic` · `data_wrong` · `perf` · `compat` · `config` · `security_scan` · `crash` · `unclear` | |
 | `intentRationale` | free text | the place for any extra prose you want to keep |
-| `intentConfidence` | `high` · `medium` · `low` | only meaningful together with `intent` |
 | `pool` | `strict` · `locatable_only` · `needs_info` | protected pools cannot be moved in or out |
 | `expectQuality` | `explicit` · `inferred` · `ambiguous` · `absent` | `strict` requires `explicit` or `inferred` |
 | `inputQuality` | `{"expectedOrigin": explicit·inferred·absent, "expectedRelevance": consistent·conflicting·uncertain, "issues": [str]}` | source-quality review |
 
 What the validator enforces:
 
-- At least one of `intent` / `pool` / `expectQuality` / `inputQuality` must be present; `intentRationale` or `intentConfidence` on their own are rejected.
+- At least one of `intent` / `pool` / `expectQuality` / `inputQuality` must be present; `intentRationale` on its own is rejected.
 - No other key is allowed inside an adjustment. Unknown keys at the top level of the file are ignored — do not rely on that.
 - The command raises on an unknown `defectId`, on a ticket in a protected pool, and on a `strict` promotion without a checkable expected result.
 
 If nothing should change, skip `apply-review` and hand off the rule output, saying why nothing needed changing. An empty `adjustments` list is a legitimate result; inventing edits to look busy corrupts a file the rules already got right.
 
 ## Step 4 — Hand off honestly
+
+The only deliverable is the final `defect-batch.json`; Agent-2/Agent-3 read nothing else. Keep `review.json` next to it as the record of what the review changed — it is the one artifact that cannot be regenerated, and it is where the reason for a pool move lives once `apply-review` clears the old `reasonCode`.
 
 Report: total tickets, the funnel, how many tickets you changed and in which direction, and the final file path. Also quote `fetch-attachments` (`downloaded` / `existing` / `failed`) and say how many of the stored screenshots you actually opened — a review that opened none has to say so. If the batch is materially degraded — most modules unknown, most descriptions empty, a large share still `unclear` — say that in the same breath. The next step (code localization) inherits whatever you paper over, and it cannot tell a real `unclear` from one you created.
 
@@ -203,13 +214,13 @@ Report: total tickets, the funnel, how many tickets you changed and in which dir
            "fromNone": 0, "keptHeuristic": 8, "changedPool": 0}
 ```
 
-`fromUnclear` is filling a gap, `fromHeuristic` is correcting a guess — report them as two numbers, never one. A run where these were merged claimed "36 tickets rescued from unclear, 3 heuristic misjudgments" when the truth was 18 + 18. `changedPool` counts pool moves separately because "I changed 40 tickets" hides whether any of them changed bucket.
+`fromUnclear` is filling a gap (the previous intent was `unclear`), `fromHeuristic` is replacing a label that was already set — report them as two numbers, never one. A run where these were merged claimed "36 tickets rescued from unclear, 3 heuristic misjudgments" when the truth was 18 + 18. `changedPool` counts pool moves separately because "I changed 40 tickets" hides whether any of them changed bucket.
 
 Before handing off, run `agent1 validate --batch <file>`. It re-checks the JSON against the contract and prints the same summary; exit code 2 with an `error` field means the artifact is broken and must not be passed on.
 
 Command variants: [references/examples.md](references/examples.md). Output artifact shape:
 `references/defect-batch-guide.md` (repo: `docs/contracts/v0.1/defect-batch-guide.md`).
 
-### Source quality review (schema 0.4.0)
+### Source quality review
 
 Review `sourceDocument` alongside distilled fields. Nonempty expected text is not proof that it applies to the observed defect. In the existing intent review, optionally emit `inputQuality` with expectedOrigin (explicit/inferred/absent), expectedRelevance (consistent/conflicting/uncertain), and issues. Preserve uncertain when evidence is insufficient; do not promote every needs_info ticket. Never replace the source text.

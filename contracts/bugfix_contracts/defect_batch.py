@@ -5,12 +5,10 @@ import json
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field
 
-from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
-from bugfix_contracts.routing import AcceptanceCriterion, SearchHint
-
-DEFECT_BATCH_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
+# defect-batch 单独升版：0.5.0 删掉了下游不读的字段与 clusters[]，其余产物仍是 CONTRACT_SCHEMA_VERSION。
+DEFECT_BATCH_SCHEMA_VERSION = "0.5.0"
 
 Pool = Literal[
     "strict",
@@ -34,7 +32,6 @@ Intent = Literal[
     "crash",
     "unclear",
 ]
-IntentSource = Literal["ai", "heuristic", "field_fallback", "unclear"]
 Posture = Literal["alpha", "beta"]
 
 
@@ -93,10 +90,7 @@ class BatchTicket(BaseModel):
     testModule: Optional[str] = None
     titleTag: Optional[str] = None
     intent: Optional[Intent] = None
-    intentSource: Optional[IntentSource] = None
-    intentConfidence: Optional[Confidence] = None
     intentRationale: Optional[str] = None
-    fieldType: Optional[str] = None
     expectQuality: ExpectQuality
     reasonCode: Optional[str] = None
     reasonDetail: Optional[str] = None
@@ -105,56 +99,21 @@ class BatchTicket(BaseModel):
     steps: Optional[str] = None
     status: Optional[str] = None
     severity: Optional[str] = None
-    createdAt: Optional[str] = None
-    duplicate: Optional[bool] = None
-    semanticFree: Optional[bool] = None
-    priority: Optional[float] = None
     revisionId: Optional[str] = None
     """指向 ``InputRevision``；缺省表示本票尚未做保真修订。"""
-    sourceObserved: Optional[str] = None
-    sourceExpected: Optional[str] = None
-    sourceSteps: Optional[str] = None
     attachmentRefs: Optional[list[str]] = None
     sourceDocument: Optional[SourceDocument] = None
     inputQuality: InputQuality = Field(default_factory=InputQuality)
-
-    acceptanceCriteria: Optional[list[AcceptanceCriterion]] = None
-    searchHints: Optional[list[SearchHint]] = None
-    hintReasons: Optional[list[str]] = None
-
-
-    @model_serializer(mode="wrap")
-    def _serialize_ticket(self, handler):
-        payload = handler(self)
-        for field in ("acceptanceCriteria", "searchHints", "hintReasons"):
-            if payload.get(field) is None:
-                payload.pop(field, None)
-        return payload
-
-
-class BatchCluster(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    clusterId: str
-    testModule: str
-    titleTag: str
-    intent: Intent
-    size: int = Field(ge=0)
-    openCount: int = Field(ge=0)
-    oversized: Optional[bool] = None
-    priority: Optional[float] = None
-    defectIds: list[str]
 
 
 class DefectBatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    schemaVersion: Literal["0.4.0"]
+    schemaVersion: Literal["0.5.0"]
     productLine: str
     posture: Posture = "beta"
     generatedAt: str
     funnel: dict[str, int]
-    clusters: list[BatchCluster]
     tickets: list[BatchTicket]
 
 
@@ -195,5 +154,5 @@ def load_defect_batch(value: DefectBatchInput) -> DefectBatch:
         return value
     if isinstance(value, dict):
         return validate_defect_batch(value)
-    data = json.loads(Path(value).read_text(encoding="utf-8"))
+    data = json.loads(Path(value).read_text(encoding="utf-8-sig"))
     return validate_defect_batch(data)

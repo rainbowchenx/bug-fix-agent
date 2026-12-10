@@ -68,9 +68,6 @@ def _subset(batch: DefectBatch, ids: set[str]) -> DefectBatch:
     funnel = dict(data.get("funnel") or {})
     funnel.update({"total": len(tickets), "strict": strict})
     data["funnel"] = funnel
-    # 只保留与子集相关的簇，避免 clusterId 指向不存在的票
-    cluster_ids = {t.clusterId for t in tickets if t.clusterId}
-    data["clusters"] = [c for c in data.get("clusters") or [] if c.get("id") in cluster_ids]
     return DefectBatch.model_validate(data)
 
 

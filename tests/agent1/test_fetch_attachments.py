@@ -48,12 +48,11 @@ def _ticket(**kwargs) -> BatchTicket:
 def _batch(*tickets: BatchTicket) -> DefectBatch:
     return DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "hc",
             "posture": "beta",
             "generatedAt": "2026-12-10T00:00:00Z",
             "funnel": {"total": len(tickets)},
-            "clusters": [],
             "tickets": [t.model_dump() for t in tickets],
         }
     )

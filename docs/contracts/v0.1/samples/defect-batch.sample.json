@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.4.0",
+  "schemaVersion": "0.5.0",
   "productLine": "hc",
   "posture": "alpha",
   "generatedAt": "2026-11-03T04:30:09.109567Z",
@@ -13,34 +13,6 @@
     "excluded": 5,
     "duplicate": 0
   },
-  "clusters": [
-    {
-      "clusterId": "hc::T云视频-事件文本摘要::T云视频-事件文本摘要::unclear::当AI套餐中的密码错误时",
-      "testModule": "T云视频-事件文本摘要",
-      "titleTag": "T云视频-事件文本摘要",
-      "intent": "unclear",
-      "size": 1,
-      "openCount": 0,
-      "oversized": true,
-      "priority": null,
-      "defectIds": [
-        "BGCM2026092108592"
-      ]
-    },
-    {
-      "clusterId": "hc::T云视频-回放::T云视频-回放::compat::MAC电脑Safari小",
-      "testModule": "T云视频-回放",
-      "titleTag": "T云视频-回放",
-      "intent": "compat",
-      "size": 1,
-      "openCount": 0,
-      "oversized": true,
-      "priority": null,
-      "defectIds": [
-        "BGCM2026091608723"
-      ]
-    }
-  ],
   "tickets": [
     {
       "defectId": "BGCM2026091608723",
@@ -50,10 +22,7 @@
       "testModule": "T云视频-回放",
       "titleTag": "T云视频-回放",
       "intent": "compat",
-      "intentSource": "heuristic",
-      "intentConfidence": "medium",
       "intentRationale": "compat keywords",
-      "fieldType": "缺陷",
       "expectQuality": "inferred",
       "reasonCode": null,
       "reasonDetail": null,
@@ -61,11 +30,7 @@
       "expected": null,
       "steps": null,
       "status": "Closed",
-      "severity": "中",
-      "createdAt": "2026-09-16",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": 0.0
+      "severity": "中"
     },
     {
       "defectId": "BGCM2026091705641",
@@ -75,10 +40,7 @@
       "testModule": "T-云视频-轨迹播放",
       "titleTag": "T-云视频-轨迹播放",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "ambiguous",
       "reasonCode": "R3b",
       "reasonDetail": "FIXABLE but expect not unique",
@@ -86,11 +48,7 @@
       "expected": null,
       "steps": null,
       "status": "Closed",
-      "severity": "中",
-      "createdAt": "2026-09-17",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "severity": "中"
     },
     {
       "defectId": "BGCM2026092105488",
@@ -100,10 +58,7 @@
       "testModule": "T-云视频-轨迹播放",
       "titleTag": "T-云视频-轨迹播放",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "ambiguous",
       "reasonCode": "R3b",
       "reasonDetail": "FIXABLE but expect not unique",
@@ -111,11 +66,7 @@
       "expected": null,
       "steps": null,
       "status": "Solved",
-      "severity": "中",
-      "createdAt": "2026-09-21",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "severity": "中"
     },
     {
       "defectId": "BGCM2026092105872",
@@ -125,10 +76,7 @@
       "testModule": "T-云视频-轨迹播放",
       "titleTag": "T-云视频-轨迹播放",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "ambiguous",
       "reasonCode": "R3b",
       "reasonDetail": "FIXABLE but expect not unique",
@@ -136,11 +84,7 @@
       "expected": null,
       "steps": null,
       "status": "Solved",
-      "severity": "中",
-      "createdAt": "2026-09-21",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "severity": "中"
     },
     {
       "defectId": "BGCM2026091709009",
@@ -150,10 +94,7 @@
       "testModule": "T云视频Portal-综合检索接入AI Agent-人员",
       "titleTag": "T云视频Portal-综合检索接入AI Agent-人员",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "ambiguous",
       "reasonCode": "C2",
       "reasonDetail": "expectation undefined / needs design input",
@@ -161,11 +102,7 @@
       "expected": null,
       "steps": null,
       "status": "Closed",
-      "severity": "低",
-      "createdAt": "2026-09-17",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "severity": "低"
     },
     {
       "defectId": "BGCM2026091608739",
@@ -175,22 +112,45 @@
       "testModule": "T云视频-人车名单管理",
       "titleTag": "T云视频-人车名单管理",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "absent",
       "reasonCode": "C1c",
       "reasonDetail": "vague adjective without quantification",
-      "observed": null,
+      "observed": "Safari添加人车的弹窗，下侧兼容有点问题",
       "expected": null,
       "steps": null,
       "status": "Closed",
       "severity": "低",
-      "createdAt": "2026-09-16",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "revisionId": null,
+      "attachmentRefs": [
+        ".bugfix-runs/attachments/BGCM2026091608739/01-3f9a2c1d.png",
+        "https://irdmspro.example.com/fileHub/api/file/download-open/90211"
+      ],
+      "sourceDocument": {
+        "recordId": "BGCM2026091608739",
+        "fieldName": "description",
+        "description": "实际结果：Safari添加人车的弹窗，下侧兼容有点问题 https://irdmspro.example.com/fileHub/api/file/download-open/90210 https://irdmspro.example.com/fileHub/api/file/download-open/90211",
+        "sha256": "90db26c2a8b94071dcdb09c203aa0c8ad5978d23beeaee19f14f5b937739ae24",
+        "fields": {
+          "testModule": "T云视频-人车名单管理",
+          "severity": "低"
+        },
+        "sections": [
+          {
+            "name": "observed",
+            "start": 5,
+            "end": 27,
+            "text": "Safari添加人车的弹窗，下侧兼容有点问题"
+          }
+        ]
+      },
+      "inputQuality": {
+        "expectedOrigin": "absent",
+        "expectedRelevance": "uncertain",
+        "issues": [
+          "描述只有「兼容有点问题」，未说明期望表现"
+        ]
+      }
     },
     {
       "defectId": "BGCM2026092108592",
@@ -200,10 +160,7 @@
       "testModule": "T云视频-事件文本摘要",
       "titleTag": "T云视频-事件文本摘要",
       "intent": "unclear",
-      "intentSource": "unclear",
-      "intentConfidence": "low",
       "intentRationale": "no strong intent signal",
-      "fieldType": "缺陷",
       "expectQuality": "inferred",
       "reasonCode": null,
       "reasonDetail": null,
@@ -211,11 +168,7 @@
       "expected": null,
       "steps": null,
       "status": "Solved",
-      "severity": "低",
-      "createdAt": "2026-09-21",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": 1.0
+      "severity": "低"
     },
     {
       "defectId": "BGCM2026091608797",
@@ -225,10 +178,7 @@
       "testModule": "T云视频-VQA问答",
       "titleTag": "T云视频-VQA问答",
       "intent": null,
-      "intentSource": null,
-      "intentConfidence": null,
       "intentRationale": null,
-      "fieldType": "缺陷",
       "expectQuality": "absent",
       "reasonCode": "R3b",
       "reasonDetail": "FIXABLE but expect not unique",
@@ -236,11 +186,7 @@
       "expected": null,
       "steps": null,
       "status": "Closed",
-      "severity": "中",
-      "createdAt": "2026-09-16",
-      "duplicate": false,
-      "semanticFree": false,
-      "priority": null
+      "severity": "中"
     }
   ]
 }

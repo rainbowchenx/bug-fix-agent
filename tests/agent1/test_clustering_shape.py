@@ -17,7 +17,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from bugfix_agent1.defect_batch.cluster import rebuild_clusters_from_tickets
+from bugfix_agent1.defect_batch.cluster import rebuild_cluster_ids
 from bugfix_agent1.defect_batch.distill import extract_title_tag
 from bugfix_agent1.defect_batch.run import run_defect_batch_prepare
 
@@ -55,13 +55,21 @@ def _clone(tpl, defect_id: str, title: str, module: str, tag: str):
             "testModule": module,
             "titleTag": tag,
             "clusterId": None,
-            "priority": None,
         }
     )
 
 
-def _sizes(clusters) -> list[int]:
-    return sorted((len(c.defectIds) for c in clusters), reverse=True)
+def _clusters(tickets, **kwargs) -> dict[str, int]:
+    rebuild_cluster_ids(tickets, PRODUCT_LINE, **kwargs)
+    counts: dict[str, int] = {}
+    for t in tickets:
+        if t.clusterId:
+            counts[t.clusterId] = counts.get(t.clusterId, 0) + 1
+    return counts
+
+
+def _sizes(clusters: dict[str, int]) -> list[int]:
+    return sorted(clusters.values(), reverse=True)
 
 
 def _same_module_tickets(tpl, n: int, module: str = "门禁应用") -> list:
@@ -79,7 +87,7 @@ def test_small_batch_keeps_a_multi_ticket_cluster(tmp_path: Path):
     tickets = _same_module_tickets(tpl, 3)
     tickets.append(_clone(tpl, "B0", "[人员管理] 列表显示错位", "人员管理", "人员管理"))
 
-    clusters = rebuild_clusters_from_tickets(tickets, PRODUCT_LINE)
+    clusters = _clusters(tickets)
     assert _sizes(clusters)[0] == 3, _sizes(clusters)
     assert len(clusters) == 2
 
@@ -93,7 +101,7 @@ def test_fat_cluster_is_still_split_in_a_large_batch(tmp_path: Path):
         for i in range(12)
     ]
 
-    clusters = rebuild_clusters_from_tickets(tickets, PRODUCT_LINE)
+    clusters = _clusters(tickets)
     assert _sizes(clusters)[0] < 8, _sizes(clusters)
 
 
@@ -105,8 +113,8 @@ def test_floor_does_not_change_large_batch_behaviour(tmp_path: Path):
         _clone(tpl, f"B{i}", f"[子系统{i}] 界面遮挡{i}", f"子系统{i}", f"子系统{i}")
         for i in range(12)
     ]
-    with_floor = _sizes(rebuild_clusters_from_tickets(tickets, PRODUCT_LINE))
-    without = _sizes(rebuild_clusters_from_tickets(tickets, PRODUCT_LINE, fat_min=0))
+    with_floor = _sizes(_clusters([t.model_copy() for t in tickets]))
+    without = _sizes(_clusters([t.model_copy() for t in tickets], fat_min=0))
     assert with_floor == without
 
 

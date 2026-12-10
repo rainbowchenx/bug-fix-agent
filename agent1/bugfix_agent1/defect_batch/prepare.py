@@ -46,7 +46,7 @@ def prepare_defect_batch(
     """
     digests = distill_all(defects)
     screened = screen_all(digests, posture=posture, profile=profile)
-    clusters, tickets = cluster_screened(
+    tickets = cluster_screened(
         screened,
         product_line,
         intent_classifier=intent_classifier,
@@ -57,7 +57,6 @@ def prepare_defect_batch(
         posture=posture,
         generatedAt=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         funnel=funnel_counts(screened),
-        clusters=clusters,
         tickets=tickets,
     )
     if not validate:

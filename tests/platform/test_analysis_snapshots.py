@@ -216,7 +216,7 @@ def test_run_analyst_report_only_writes_snapshot(tmp_path: Path, monkeypatch):
     (work / "src").mkdir()
     (work / "src" / "add.py").write_text("def add(a,b):\n    return a-b\n", encoding="utf-8")
     batch = DefectBatch.model_validate({
-        "schemaVersion": "0.4.0", "productLine": "hc", "posture": "alpha",
+        "schemaVersion": "0.5.0", "productLine": "hc", "posture": "alpha",
         "generatedAt": "2026-01-01T00:00:00Z", "funnel": {"total": 1, "strict": 1},
         "clusters": [], "tickets": [{
             "defectId": "D1", "title": "add swapped", "pool": "strict",

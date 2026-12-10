@@ -41,7 +41,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "repair_quality" / "handoff-convergence"
 
 def test_schema_version_is_0_4_0():
     assert CONTRACT_SCHEMA_VERSION == "0.4.0"
-    assert DEFECT_BATCH_SCHEMA_VERSION == "0.4.0"
+    assert DEFECT_BATCH_SCHEMA_VERSION == "0.5.0"
     assert CODE_KNOWLEDGE_SCHEMA_VERSION == "0.4.0"
     assert ANALYSIS_REPORT_SCHEMA_VERSION == "0.4.0"
     assert REPAIR_SCHEMA_VERSION == "0.4.0"

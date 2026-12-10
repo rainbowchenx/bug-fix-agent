@@ -15,7 +15,7 @@ from bugfix_contracts.defect_batch import validate_defect_batch
 
 def _batch(pool: str, reason_code: str | None, reason_detail: str | None) -> dict:
     return {
-        "schemaVersion": "0.4.0",
+        "schemaVersion": "0.5.0",
         "productLine": "PJ01PM20260711040",
         "posture": "beta",
         "generatedAt": "2026-11-10T00:00:00Z",
@@ -29,7 +29,6 @@ def _batch(pool: str, reason_code: str | None, reason_detail: str | None) -> dic
             "excluded": 0,
             "duplicate": 0,
         },
-        "clusters": [],
         "tickets": [
             {
                 "defectId": "BGCM2026110304491",
@@ -38,10 +37,7 @@ def _batch(pool: str, reason_code: str | None, reason_detail: str | None) -> dic
                 "testModule": "双频电警RFID",
                 "titleTag": "双频电警RFID",
                 "intent": "logic" if pool == "strict" else None,
-                "intentSource": "heuristic" if pool == "strict" else None,
-                "intentConfidence": "low" if pool == "strict" else None,
                 "intentRationale": "x" if pool == "strict" else None,
-                "fieldType": "缺陷",
                 "expectQuality": "explicit",
                 "reasonCode": reason_code,
                 "reasonDetail": reason_detail,
@@ -50,10 +46,6 @@ def _batch(pool: str, reason_code: str | None, reason_detail: str | None) -> dic
                 "steps": "",
                 "status": "Open",
                 "severity": "中",
-                "createdAt": "2026-11-10 00:00:00",
-                "duplicate": False,
-                "semanticFree": False,
-                "priority": 0.0 if pool == "strict" else None,
             }
         ],
     }
@@ -67,7 +59,6 @@ def test_promotion_clears_stale_reason():
             {
                 "defectId": "BGCM2026110304491",
                 "intent": "logic",
-                "intentConfidence": "medium",
                 "intentRationale": "原文有前置/步骤/预期，按定义不属于信息缺口",
                 "pool": "strict",
                 "expectQuality": "explicit",
@@ -78,7 +69,7 @@ def test_promotion_clears_stale_reason():
     assert ticket.pool == "strict"
     assert ticket.reasonCode is None
     assert ticket.reasonDetail is None
-    assert out.clusters, "升进 strict 后应该落进簇"
+    assert ticket.clusterId, "升进 strict 后应该落进簇"
 
 
 def test_demotion_clears_reason_too():
@@ -87,7 +78,6 @@ def test_demotion_clears_reason_too():
     assert out.tickets[0].pool == "locatable_only"
     assert out.tickets[0].reasonCode is None
     assert out.tickets[0].clusterId is None
-    assert out.tickets[0].priority is None
 
 
 def test_no_pool_change_keeps_reason():

@@ -81,12 +81,11 @@ def test_resume_reconciles_committed_snapshots(tmp_path: Path, monkeypatch, old_
     (work / "src").mkdir()
     (work / "src" / "add.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
     batch = DefectBatch.model_validate({
-        "schemaVersion": "0.4.0",
+        "schemaVersion": "0.5.0",
         "productLine": "hc",
         "posture": "alpha",
         "generatedAt": "2026-01-01T00:00:00Z",
         "funnel": {"total": 2, "strict": 2},
-        "clusters": [],
         "tickets": [
             {
                 "defectId": "D1",

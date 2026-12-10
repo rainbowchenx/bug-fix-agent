@@ -152,12 +152,11 @@ def test_run_claude_cartography_records_before_parse(tmp_path: Path, monkeypatch
     artifacts = tmp_path / "artifacts"
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "p",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
@@ -208,12 +207,11 @@ def test_run_claude_cartography_keeps_stream_on_error(tmp_path: Path, monkeypatc
     artifacts = tmp_path / "artifacts"
     batch = DefectBatch.model_validate(
         {
-            "schemaVersion": "0.4.0",
+            "schemaVersion": "0.5.0",
             "productLine": "p",
             "posture": "alpha",
             "generatedAt": "2026-01-01T00:00:00Z",
             "funnel": {"total": 1, "strict": 1},
-            "clusters": [],
             "tickets": [
                 {
                     "defectId": "D1",
