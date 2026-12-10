@@ -15,6 +15,7 @@ from bugfix_contracts.code_knowledge import (
     MatchParseResult,
     ParseAction,
     ParseIssue,
+    VerifyCommand,
 )
 from bugfix_contracts.common import Confidence
 
@@ -108,14 +109,40 @@ def normalize_group_matches(
     return out
 
 
+def _verify_commands(raw: Any, path: str, issues: list[ParseIssue]) -> list[dict[str, Any]]:
+    """模型对检查命令的校准：只收下能过契约闸门的条目（改文件 / 装包 / build 的丢弃并记账）。"""
+    if not isinstance(raw, list):
+        _issue(issues, path, "not_a_list", "reject")
+        return []
+    out: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if isinstance(item, dict) and item.get("remove") is True and isinstance(item.get("id"), str):
+            out.append({"id": item["id"], "remove": True})
+            continue
+        try:
+            command = VerifyCommand.model_validate({
+                **(item if isinstance(item, dict) else {}),
+                "source": "model",
+                "trial": None,
+            })
+        except (ValueError, TypeError):
+            _issue(issues, f"{path}[{index}]", "invalid_verify_command", "isolate")
+            continue
+        out.append(command.model_dump())
+    return out
+
+
 def _normalize_shared(parsed: dict[str, Any], issues: list[ParseIssue], raw_ref: str) -> dict[str, Any]:
     shared: dict[str, Any] = {}
     list_fields = {"secondaryHints", "boundSkills"}
     sections = {"techStack": {"languages", "frameworks", "notes"},
                 "architecture": {"entryPoints", "summary", "modules"}, "conventions": {"fromRules"}}
-    _unknown_fields(parsed, list_fields | sections.keys() | {"partial", "defectCodeMatches"}, issues, raw_ref)
+    _unknown_fields(parsed, list_fields | sections.keys() | {"partial", "defectCodeMatches", "verifyCommands"},
+                    issues, raw_ref)
     for key in sorted(list_fields & parsed.keys()):
         shared[key] = _string_list(parsed[key], f"{raw_ref}.{key}", issues)
+    if "verifyCommands" in parsed:
+        shared["verifyCommands"] = _verify_commands(parsed["verifyCommands"], f"{raw_ref}.verifyCommands", issues)
     if isinstance(parsed.get("partial"), bool):
         shared["partial"] = parsed["partial"]
     elif "partial" in parsed:

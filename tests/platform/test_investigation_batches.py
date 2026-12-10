@@ -181,6 +181,35 @@ def test_cluster_workers_share_one_map_and_resume_only_failed_tickets(tmp_path, 
     assert resumed.knowledge.investigationProgress["launchedThisRun"] == 1
 
 
+def test_repository_map_carries_calibrated_verify_commands_to_the_final_knowledge(tmp_path):
+    """地图会话校准过的检查命令要一路带到最终产物，Agent-3 交付门禁靠它取命令。"""
+    from bugfix_contracts.code_knowledge import VerifyCommand
+
+    req = request(tmp_path / "repo", 4)
+    for ticket, cluster in zip(req.defect_batch.tickets, ("a", "b", "a", "b")):
+        ticket.clusterId = cluster
+    req.baseline.verifyCommands = [
+        VerifyCommand(id="lint", kind="lint", command="npm run lint", trial="passed"),
+    ]
+
+    def runner(group):
+        result = complete(group)
+        if group.map_only:
+            # 模型校准：改写 lint 的范围，并补一条程序没发现的编译检查。
+            result.knowledge = result.knowledge.model_copy(update={"verifyCommands": [
+                VerifyCommand(id="lint", kind="lint", command="eslint src packages", source="model"),
+                VerifyCommand(id="compile", kind="compile", command="tsc --noEmit", source="model"),
+            ]})
+        return result
+
+    options = {"grouping": "cluster", "concurrency": 1, "artifact_dir": tmp_path / "out", "resume_dir": tmp_path / "out"}
+    result = investigate_groups(req, runner, **options)
+    assert [(c.id, c.command, c.source) for c in result.knowledge.verifyCommands] == [
+        ("lint", "eslint src packages", "model"),
+        ("compile", "tsc --noEmit", "model"),
+    ]
+
+
 def test_cluster_retries_execution_failures_and_waits_for_changed_ticket(tmp_path):
     req = request(tmp_path / "repo", 3)
     for ticket in req.defect_batch.tickets:

@@ -574,7 +574,9 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         assert failed.diagnosticPatch and not failed.repairShas
         if failure_mode in {"verification", "environment"}:
             assert failed.verifyStatus == ("failed" if failure_mode == "verification" else "blocked")
-            receipt, = failed.suggestedVerify.commands
+            # 平台自己的语法 / lint 检查也会记在这里；这里只看模型声明的那条验证。
+            platform = {"syntax", "compile", "lint"}
+            receipt, = [c for c in failed.suggestedVerify.commands if c["coverage"] not in platform]
             assert receipt["candidateDigest"] and receipt["logRef"]
         first_report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
         worktree = Path(first_report["batchWorktree"])

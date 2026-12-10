@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bugfix_contracts.common import CONTRACT_SCHEMA_VERSION, Confidence
 from bugfix_contracts.repair import AnalysisSearchRecord
@@ -155,6 +156,92 @@ class Capabilities(BaseModel):
     runtimeVerify: bool = False
 
 
+VerifyKind = Literal["syntax", "compile", "lint"]
+VerifyTrial = Literal["passed", "failed", "blocked"]
+
+
+class VerifyCommand(BaseModel):
+    """一条改码后必须通过的检查命令。``repoPath`` 与 :class:`RepoRoot.path` 同口径。"""
+
+    id: str = Field(min_length=1)
+    kind: VerifyKind
+    command: str = Field(min_length=1)
+    repoPath: str = "."
+    cwd: str = "."
+    """相对仓根的子目录；pnpm/yarn workspace 子包的命令在这里执行。"""
+    source: Literal["script", "config", "claude_md", "model"] = "script"
+    note: str = ""
+    trial: Optional[VerifyTrial] = None
+    """Agent-2 建图时在源仓上试跑一次的结果。``None`` = 没试跑过（旧产物 / 试跑被关）。"""
+    files: str = ""
+    """非空时，执行前把仓内匹配这个 glob 的文件显式追加到命令末尾。
+
+    显式列文件而不是传目录名：工具对不存在的目录会静默成功（实测
+    ``compileall`` 对缺失目录 exit 0），那样的「通过」是假的。
+    """
+
+    @model_validator(mode="after")
+    def _no_mutating_flag(self) -> VerifyCommand:
+        reason = mutating_reason(self.command)
+        if reason:
+            raise ValueError(f"verify command must not modify files, install, serve or build: {reason}")
+        return self
+
+
+_MUTATING_FLAG = re.compile(
+    r"(?<![\w-])--(?:fix|write|apply|output-file|out-file)\b"
+    r"|\b(?:install|publish)\b"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:i|add)\b"
+)
+_LIFECYCLE_SCRIPT = re.compile(r"\brun\s+[\w@/:.-]*?\b(build|dev|start|serve)\b")
+# 缺包时会联网下载再执行；检查命令不该有这种行为。
+_DOWNLOADER = re.compile(r"(?:^|[\s;&|(])(?:npx|pnpm\s+dlx|yarn\s+dlx|bunx|npm\s+exec)\b")
+_GIT_WRITE = re.compile(
+    r"(?:^|[\s;&|(])git\s+(?:add|commit|checkout|switch|restore|reset|clean|stash|apply|merge|rebase|pull|rm|mv|tag|push)\b"
+)
+_FILE_WRITE = re.compile(
+    r"(?:^|[\s;&|(])(?:rm|del|rmdir|remove-item|move-item|copy-item|rename-item|set-content|add-content|out-file|tee)\b"
+)
+# 输出重定向到文件（2>&1 与 /dev/null、NUL 不算）。
+_REDIRECT = re.compile(r"(?<![=<>])>>?(?![=&>])\s*(?!/dev/null\b)(?!nul\b)\S")
+# 内联代码静态看不出写不写文件。
+_INLINE_CODE = re.compile(
+    r"(?:^|[\s;&|(])(?:python(?:3)?\s+-c|node\s+(?:-e|--eval)|ruby\s+-e|perl\s+-e|"
+    r"sh\s+-c|bash\s+-c|cmd\s+/c|powershell\s+-(?:c|command))\b"
+)
+# 这些工具不带任何参数也直接改写文件。
+_WRITES_BY_DEFAULT = re.compile(
+    r"(?:^|[\s;&|(])(?:vue-cli-service\s+lint|ng\s+lint|black|isort|autopep8|ruff\s+format|rustfmt)\b"
+)
+_PRETTIER = re.compile(r"(?:^|[\s;&|(])prettier\b")
+_PRETTIER_CHECK = re.compile(r"(?:^|\s)(?:--check|--list-different|-l)(?:\s|$)")
+
+_MUTATING_REASONS = (
+    (_MUTATING_FLAG, "modifies files, installs or publishes"),
+    (_LIFECYCLE_SCRIPT, "runs a build / dev / serve script"),
+    (_DOWNLOADER, "may download packages before running"),
+    (_GIT_WRITE, "writes to git"),
+    (_FILE_WRITE, "writes or deletes files"),
+    (_REDIRECT, "redirects output into a file"),
+    (_INLINE_CODE, "runs inline code that cannot be checked for writes"),
+    (_WRITES_BY_DEFAULT, "tool rewrites files by default"),
+)
+
+
+def mutating_reason(command: str) -> str | None:
+    """命令文本里能看出会改文件 / 装包 / 起服务 / 写 git 的理由；看不出返回 None。
+
+    只是静态判断：覆盖常见写法，不是保证。执行方还要按 package.json 展开脚本正文再判一次。
+    """
+    text = " ".join((command or "").lower().split())
+    for pattern, reason in _MUTATING_REASONS:
+        if pattern.search(text):
+            return reason
+    if _PRETTIER.search(text) and not _PRETTIER_CHECK.search(text):
+        return "prettier rewrites files unless --check or -l is given"
+    return None
+
+
 class CodeKnowledge(BaseModel):
     runtimeProfile: dict[str, Any] = Field(default_factory=dict)
     skillDiscovery: list[dict[str, Any]] = Field(default_factory=list)
@@ -177,6 +264,8 @@ class CodeKnowledge(BaseModel):
     boundSkills: list[str] = Field(default_factory=list)
     specAtlas: SpecAtlas = Field(default_factory=SpecAtlas)
     capabilities: Capabilities = Field(default_factory=Capabilities)
+    verifyCommands: list[VerifyCommand] = Field(default_factory=list)
+    """改码后必须通过的语法 / 编译 / lint 命令，由 Agent-2 建图时发现并试跑。"""
     defectCodeMatches: list[DefectCodeMatch] = Field(default_factory=list)
 
 

@@ -21,6 +21,7 @@ from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_t
 from bugfix_platform.agents.analyst.report import render_report, resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+from bugfix_platform.agents.analyst.verify import platform_checks
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -616,7 +617,7 @@ def _run_matched_ticket(
                     analysis_session_id=analyze_session if same_tree and checkout.batch else None,
                     turn_budget=turn_budget, parent_attempt_id=parent_attempt,
                     previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
-                    targets=targets, source_dir=str(source),
+                    targets=targets, source_dir=str(source), knowledge=code_knowledge,
                 )
                 snapshot = edit_snapshot
     if not edit_ready:
@@ -940,6 +941,7 @@ def _run_fix_loop(
     batch: BatchWorktree | None = None,
     targets: tuple[Path, ...] = (),
     source_dir: str | None = None,
+    knowledge: CodeKnowledge | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
     repair_usage: SdkUsage | None = None
@@ -1097,9 +1099,9 @@ def _run_fix_loop(
             "patchDelivery": "diagnostic",
         })
     checks = []
+    patch_digest = _patchset_digest(attempt.patchSet)
     if shell_checks:
         final = shell_checks.fingerprint() if last_edit_has_patch else None
-        patch_digest = _patchset_digest(attempt.patchSet)
         reported_checks = last_payload.get("verificationToolIds") or ()
         for identifier, (run, observed) in shell_checks.receipts.items():
             # Observed failures on the final candidate still gate delivery if the model omits their IDs.
@@ -1107,6 +1109,11 @@ def _run_fix_loop(
             if patch_digest and final is not None and final == observed and gates_delivery:
                 run = run.model_copy(update={"candidateDigest": patch_digest})
             checks.append(run)
+    if batch and patch_digest and attempt.patchDelivery == "candidate":
+        checks.extend(
+            run.model_copy(update={"candidateDigest": patch_digest})
+            for run in _platform_checks(knowledge, batch, source_dir, attempt.patchSet)
+        )
     attempt = attempt.model_copy(
         update={
             "revisionId": revision.revisionId if revision else attempt.revisionId,
@@ -1317,6 +1324,7 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
                 "cwd": run.cwd,
                 "exitCode": run.exitCode,
                 "candidateDigest": run.candidateDigest,
+                "note": _check_note(run),
             }
         )
     verify["commands"] = commands
@@ -1332,17 +1340,65 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     applicable = [
         c for c in current if c.get("result") in {"passed", "failed", "blocked"}
     ]
-    if not applicable:
-        entry["verifyStatus"] = "skipped"
-    elif any(c.get("result") == "failed" for c in applicable):
+    # 平台自己的检查跑不起来（缺依赖 / 缺解析器）不是补丁的问题：记进报告让用户
+    # 自己补环境，但不挡交付。模型声明却没跑成的验证仍然按 blocked 处理。
+    unexecuted = [
+        c for c in applicable if c.get("result") == "blocked" and c.get("coverage") in PLATFORM_COVERAGES
+    ]
+    if unexecuted:
+        verify["steps"] = [
+            *verify["steps"],
+            *(
+                f"check not executed ({c['coverage']}): {c.get('note') or 'environment missing'}"
+                for c in unexecuted
+            ),
+        ]
+        entry["suggestedVerify"] = verify
+    gating = [c for c in applicable if c not in unexecuted]
+    if not gating:
+        entry["verifyStatus"] = "passed" if any(c.get("result") == "passed" for c in applicable) else "skipped"
+    elif any(c.get("result") == "failed" for c in gating):
         entry["verifyStatus"] = "failed"
-    elif any(c.get("result") == "blocked" for c in applicable):
+    elif any(c.get("result") == "blocked" for c in gating):
         entry["verifyStatus"] = "blocked"
-    elif all(c.get("result") == "passed" for c in applicable):
-        entry["verifyStatus"] = "passed"
     else:
-        entry["verifyStatus"] = "skipped"
+        entry["verifyStatus"] = "passed"
     return entry
+
+
+# 平台自己的检查用这些 coverage 标记；它们跑不起来时只记录、不挡交付。
+PLATFORM_COVERAGES = frozenset({"syntax", "compile", "lint"})
+
+
+def _platform_checks(
+    knowledge: CodeKnowledge | None, batch: BatchWorktree, source_dir: str | None, patch: PatchSet,
+) -> list[VerificationRun]:
+    """对一个候选补丁跑平台检查（语法 / 编译 / lint）；检查自身出错按 blocked 记。"""
+    if knowledge is None or not source_dir:
+        return []
+    changed = [
+        (owner.as_posix(), path) for owner, path in batch.changes().values()
+        if (batch.root / owner / path).is_file()
+    ]
+    if not changed:
+        return []
+    # 日志写到 worktree 的上一级（与批次产物同级），不往源仓里写。
+    scratch = batch.root.parent / "platform-checks" / patch.patchSetId
+    try:
+        return platform_checks(knowledge, batch.root, Path(source_dir), changed, scratch)
+    except (OSError, RuntimeError, ValueError):
+        return [VerificationRun(
+            command=["platform checks"], result="blocked", coverage="syntax",
+            logRef=None, exitCode=None, cwd=str(batch.root),
+        )]
+
+
+def _check_note(run: VerificationRun) -> str:
+    log = run.logRef or ""
+    path = Path(log)
+    if run.coverage in PLATFORM_COVERAGES and path.is_file():
+        return path.read_text(encoding="utf-8", errors="replace").strip()[:400]
+    return ""
 
 
 def _patchset_digest(patch: Any) -> str | None:

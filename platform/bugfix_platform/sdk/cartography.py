@@ -714,8 +714,15 @@ _MAP_SYSTEM_PROMPT = """Prepare the shared Agent-2 repository map using the supp
 Use CodeGraph first for missing structural information. Add only useful corrections or entry points.
 Keep unknowns in notes. A small or incomplete repository still has a useful map. Return promptly once
 the available boundaries are clear. Keep the repository read-only. Never call Bash or edit tools.
-Return JSON with architecture, optionally techStack and conventions. Keep the caller's profile.
+Return JSON with architecture, optionally techStack, conventions and verifyCommands. Keep the caller's profile.
 Do not investigate tickets during this pass.
+
+baseline.verifyCommands lists the syntax / compile / lint commands the program found in each repository,
+with the result of one trial run. Calibrate them by reading package.json, lint configs and tsconfig only:
+- keep an entry as is by omitting it; correct a wrong one by returning the same id with a better command;
+- drop a useless one with {"id": "...", "remove": true};
+- add a missing check with a new id.
+Commands must only check files: no --fix, no install, no build, no dev server. Do not run them yourself.
 """
 
 _SYSTEM_PROMPT = """You are Agent-2 Code Cartographer for an automated bugfix pipeline.
@@ -934,6 +941,7 @@ def _build_prompt(
         "boundSkills": req.baseline.boundSkills,
         "defectCodeMatches": pool_matches,
         "partial": req.baseline.partial,
+        "verifyCommands": [c.model_dump() for c in req.baseline.verifyCommands],
     }
     playbook = profile_reading_playbook(req.baseline.cartographyProfile)
     cg = req.codegraph
@@ -947,7 +955,8 @@ def _build_prompt(
             "Build the shared repository map for later investigation sessions. "
             "Identify entry points, runtime boundaries and business modules using code evidence. "
             "Return a JSON object with architecture (summary, entryPoints, modules), "
-            "techStack and conventions. This request has zero tickets. Do not investigate tickets.\n"
+            "techStack and conventions. Also calibrate baseline.verifyCommands (see system prompt). "
+            "This request has zero tickets. Do not investigate tickets.\n"
             f"cartographyProfile: {req.baseline.cartographyProfile}\n"
             f"readingPlaybook: {playbook}\n{cg_line}\n"
             f"baseline: {json.dumps(baseline, ensure_ascii=False)}\n"

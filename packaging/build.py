@@ -377,6 +377,22 @@ def build_platform() -> Path:
 
     vendor_claude_sdk_code(out)
 
+    wheels_src = PKG / "platform" / "wheels"
+    if not wheels_src.is_dir():
+        raise SystemExit("platform: wheels/ is missing; graph.py loads the SDK runtime deps from it")
+    # wheel 就是 zip：直接解包进包内 _vendor/，运行时由 graph.py 加进 sys.path，
+    # 不经过 pip（Nexas 执行 pip 时不设工作目录，按包内路径装不到）。
+    vendor = out / "_vendor"
+    vendor.mkdir()
+    wheels = sorted(wheels_src.glob("*.whl"))
+    for wheel in wheels:
+        with zipfile.ZipFile(wheel) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or "__pycache__" in info.filename or info.filename.endswith(".pyc"):
+                    continue
+                archive.extract(info, vendor)
+    log(f"platform: unpacked {len(wheels)} wheels into _vendor/")
+
     for name in (
         "graph.py", "langgraph.json", "requirements.txt", "params.example.json",
         "resume.example.json", "feedback.example.json",

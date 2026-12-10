@@ -69,13 +69,25 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NotRequired, Optional, TypedDict
 
-from langgraph.graph import END, START, StateGraph
+# claude_agent_sdk 的运行时依赖（jsonschema / mcp / pywin32 ...）解包在包内的
+# _vendor/ 里，这里直接加进模块搜索路径，不需要 pip 安装。
+#
+# 为什么不走 requirements.txt：Nexas 用一条 `pip install --no-deps` 装整份清单，
+# 按包名装要访问内网源，任一请求读超时整条命令就失败，且失败只记日志、不重试；
+# 按包内 wheel 路径装则因为 Nexas 执行 pip 时不设工作目录而找不到文件。
+#
+# 必须用 addsitedir 而不是直接改 sys.path：pywin32 靠 _vendor/pywin32.pth 把
+# pywin32_system32 加进搜索路径，pywintypes 的 dll 在那里。
+site.addsitedir(str(Path(__file__).resolve().parent / "_vendor"))
+
+from langgraph.graph import END, START, StateGraph  # noqa: E402
 
 # 平台不会替我们读 zip 里的 .env；不在这里调，那个文件就是摆设。
 # load_env_file 幂等，且已存在的真实环境变量优先——平台「模型管理」注入的

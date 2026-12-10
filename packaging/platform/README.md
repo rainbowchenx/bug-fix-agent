@@ -228,14 +228,19 @@ Agent-2 的调查缓存 key 算的是**映射后**的模型/网关，换模型�
 
 ## 依赖清单的特殊性
 
-Nexas 装依赖的方式是：先过滤掉 base venv 已有的 `langgraph` / `langchain-core` /
-`langgraph-checkpoint-sqlite` / `python-dotenv`，再对剩下的执行
-`pip install --no-deps`。
+**依赖不靠 pip 装，随包自带。** `requirements.txt` 刻意留空：运行期需要的
+Python 包（`pydantic` / `langgraph` / `claude_agent_sdk` 及其传递依赖）已经解包
+在包内的 `_vendor/` 目录，`graph.py` 加载时用 `site.addsitedir()` 加进模块搜索路径。
 
-**`--no-deps` 不解析依赖树** —— 每个包的全部传递依赖都必须单独列在
-`requirements.txt` 里，漏一个就是运行时 `ImportError`。
+为什么不列在 `requirements.txt` 里：
 
-而且装失败**只 warn 不阻塞**，所以表现往往是"导入成功、运行不工作"。
+1. 按包名列 —— Nexas 用一条 `pip install --no-deps` 装整份清单，每个包都要先向
+   内网源请求索引页，任一请求读超时（pip 默认 15 秒）整条命令就失败，而且装失败
+   **只 warn 不阻塞**，所以表现往往是"导入成功、运行不工作"。
+   2026-12-09 某用户机器上就是这样：`jsonschema-specifications` 索引页读超时，
+   19 个包一个都没装上。
+2. 按包内 wheel 路径列 —— Nexas 执行 pip 时不设工作目录，相对路径会按 Nexas
+   安装目录解析，找不到文件。
 
 ### `claude-agent-sdk` 为什么不走 pip
 
@@ -246,16 +251,15 @@ Nexas 装依赖的方式是：先过滤掉 base venv 已有的 `langgraph` / `la
 HTTP/1.1 401 WWW-Authenticate: Basic realm="Artifactory Realm"
 ```
 
-pip 在无人值守环境拿不到凭据 → 整批装依赖失败 → 其余 19 个包也一起没装上。
+pip 在无人值守环境拿不到凭据 → 整批装依赖失败 → 其余包也一起没装上。
 
 所以改成**代码随包分发**：
 
 | 内容 | 大小 | 来源 |
 |---|---|---|
 | `claude_agent_sdk/`（纯 Python） | 0.5 MB | 打包时 vendor 进 zip |
+| 运行时依赖 | — | 打包时把 `packaging/platform/wheels/*.whl` 解包进 `_vendor/` |
 | `claude.exe` | 356 MB | **不打包**，运行时用宿主 Nexas 自带的那份 |
-
-这让 zip 只从 202 KB 涨到 368 KB。
 
 ### `claude.exe` 怎么找到
 
@@ -273,13 +277,15 @@ pip 在无人值守环境拿不到凭据 → 整批装依赖失败 → 其余 19
 ## 依赖
 
 ```text
-pydantic>=2.7
-langgraph>=1.0
-claude-agent-sdk>=0.1
+pydantic / langgraph / claude-agent-sdk 及其传递依赖  → 包内 _vendor/
+requirements.txt                                   → 空（Nexas 仍会 pip install --no-deps 一次，无内容）
 ```
 
-**不需要** `openpyxl`（那是 Agent-1 的 ingest 用）。`claude-agent-sdk` 现在装进依赖：
-`mode` 自动跟随时有凭据就会走 sdk，不装就永远退化 heuristic。
+**不需要** `openpyxl`（那是 Agent-1 的 ingest 用）。
+
+业务仓自己的依赖（`node_modules`）也不打包：默认用户指定目录下的代码仓已经装好。
+Agent-3 在隔离 worktree 里跑检查时，会把源仓的 `node_modules` 以目录联接的方式
+临时接进来，用完即删；装不上的检查记为 `blocked` 写进报告，不挡交付。
 
 ### 怎么确认 LLM 到底跑没跑
 
@@ -332,11 +338,12 @@ LangGraph 运行输入可通过 `agent3_mcp_tools` 声明本次授权的业务 M
 bugfix-agent-platform.zip
 ├── graph.py                    平台入口（build_graph / graph / main）
 ├── langgraph.json              three_agent -> ./graph.py:graph
-├── requirements.txt            pydantic + langgraph
+├── requirements.txt            空（依赖在 _vendor/，不需要 pip 装）
 ├── .env / .env.example         模式开关留空，跟平台模型管理走
 ├── README.md                   本文件
 ├── bugfix_contracts/           共享契约（与 Agent-1 同一份 schema）
 ├── bugfix_platform/            agents / workflow / sdk（不含 Agent-1、不含 http/cli）
+├── _vendor/                    运行时依赖（打包时由 wheels/*.whl 解包）
 └── skills/                     平台分析向 skill（Agent-2/3；不含 defect-batch-prepare）
 ```
 

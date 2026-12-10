@@ -21,7 +21,24 @@
 | `boundSkills[]` | string | 本次实际绑定的 cartography skill 名（仓内 / `.bugfix` / `--skills-dir` overlay 在前，包内置在后） |
 | `specAtlas` | framework + entries + drDs | `frameworkId` 封闭集或 `unknown`。磁盘有 `.trellis/spec` 时 `entries[]` 追加 `kind=doc_ref` 的目录路径（不抄正文）；Agent-3 按票 Read 命中的 0～2 条 |
 | `capabilities` | `{ codeGraph, runtimeVerify }` | |
+| `verifyCommands[]` | 检查命令 | 改码后必须通过的语法 / 编译 / lint 命令，由 Agent-2 建图时发现并试跑；Agent-3 交付前在隔离 worktree 上重跑。build 不在内。 |
 | `defectCodeMatches[]` | per-ticket soft start | **核心交付** |
+
+### verifyCommands[]
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | 仓根下为 `kind`（`syntax` / `compile` / `lint`）；子目录或子仓追加 `@<位置>` |
+| `kind` | `syntax` \| `compile` \| `lint` | |
+| `command` | string | 只允许不改文件的命令。带 `--fix` / `--write`、装包、起服务、build、联网下载（`npx`）、写 git、重定向到文件、内联代码的，契约校验直接拒绝 |
+| `repoPath` | string | 与 `repoRoots[].path` 同口径 |
+| `cwd` | string | 相对仓根的子目录（workspace 子包） |
+| `source` | `script` \| `config` \| `claude_md` \| `model` | 程序从 `package.json` 脚本 / 磁盘配置发现，或模型校准 |
+| `trial` | `passed` \| `failed` \| `blocked` \| omit | 建图时在源仓试跑一次的结果。`blocked` = 跑不起来（缺工具、超时、命令会改文件）。模型改过的命令重新试跑 |
+| `note` | string | 试跑结论、脚本改写的说明 |
+| `files` | string | 非空时执行前把仓内匹配该 glob 的文件显式追加到命令末尾。显式列文件是因为工具对不存在的目录会静默成功 |
+
+判定口径：Agent-3 对改动前 / 改动后各跑一遍，**只有新增的问题才算失败**；存量 lint 报错不挡交付。检查跑不起来记为 `blocked`，写进 `suggestedVerify.commands` 和 `suggestedVerify.steps`，不挡交付。
 
 ### defectCodeMatches[]
 

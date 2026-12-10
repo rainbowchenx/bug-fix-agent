@@ -11,6 +11,10 @@ from bugfix_contracts.code_knowledge import DefectCodeMatch, ParseIssue
 from bugfix_platform.agents.cartographer.match_payload import (
     GroupParseResult, normalize_group_matches, verify_fact_references,
 )
+from bugfix_platform.agents.cartographer.verify import merge_verify_commands, trial_run
+
+# 模型校准后的命令重新试跑；超时按环境问题记，不拖垮建图。
+_VERIFY_TRIAL_TIMEOUT = 120
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.cartography import (
     CartographyMode, CartographyRequest, CartographyResult, CartographyRunner,
@@ -333,6 +337,12 @@ def _merge_enrichment(
                 [str(x) for x in parsed["boundSkills"]] + list(baseline.boundSkills)
             )
         )[:40]
+    if parsed.get("verifyCommands"):
+        # 模型校准过的命令（改写 / 新增）没有可信的试跑结果，合并后重新试跑一遍。
+        merged = merge_verify_commands(list(baseline.verifyCommands), parsed["verifyCommands"])
+        data["verifyCommands"] = [
+            c.model_dump() for c in trial_run(baseline.workDir, merged, timeout=_VERIFY_TRIAL_TIMEOUT)
+        ]
     sdk_ids: set[str] = set()
     if group.accepted:
         by_id = {m["defectId"]: m for m in data.get("defectCodeMatches") or []}

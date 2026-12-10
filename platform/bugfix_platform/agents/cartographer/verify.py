@@ -1,0 +1,389 @@
+"""改码后必须通过的检查命令（语法 / 编译 / lint）：程序发现 → 试跑 → 供模型校准。
+
+建图时在源仓上试跑一次；Agent-3 交付补丁前在隔离 worktree 上重跑一遍。
+两处共用 :func:`run_command`。build 不在内。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+from bugfix_contracts.code_knowledge import VerifyCommand, VerifyTrial, mutating_reason
+
+# npm 脚本名 → 检查类别。``build*`` / ``dev*`` / ``start`` / ``serve`` 不取。
+_SCRIPT_KINDS: dict[str, str] = {
+    "lint": "lint",
+    "type-check": "compile", "typecheck": "compile", "check-types": "compile",
+    "tsc": "compile", "compile": "compile",
+}
+# 名字本身说明「只修复 / 只处理暂存区 / 持续运行」的脚本不是检查。
+_NOT_A_CHECK = re.compile(r"(?:^|[:_-])(?:fix|staged|watch|serve|start|dev|build)(?:$|[:_-])")
+_FIX_FLAG = re.compile(r"\s--(?:fix|fix-dry-run)\b")
+_SKIP_DIRS = {
+    "node_modules", ".git", ".venv", "venv", "__pycache__",
+    "dist", "build", ".bugfix", ".codegraph",
+}
+_SOURCE_EXTS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue"}
+
+
+def _script_kind(name: str) -> Optional[str]:
+    if _NOT_A_CHECK.search(name):
+        return None
+    return _SCRIPT_KINDS.get(name.split(":")[0].strip().lower())
+
+
+def _deps(pkg: dict) -> dict:
+    out: dict = {}
+    for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies",
+                "autoDependencies"):
+        value = pkg.get(key)
+        if isinstance(value, dict):
+            out.update(value)
+    return out
+
+
+def _read_json(path: Path) -> Optional[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _installed(repo: Path, package: str) -> bool:
+    return (repo / "node_modules" / package / "package.json").is_file()
+
+
+def _walk_sources(repo: Path, limit: int = 20000):
+    """产出仓内源文件路径；依赖、产物与工具目录不进。"""
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(repo):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+        for name in filenames:
+            seen += 1
+            if seen > limit:
+                return
+            if Path(name).suffix in _SOURCE_EXTS or name.endswith(".py"):
+                yield Path(dirpath) / name
+
+
+def _rel(repo: Path, root: Path) -> str:
+    return repo.relative_to(root).as_posix() if repo != root else "."
+
+
+def _workspace_dirs(repo: Path, pkg: dict) -> list[Path]:
+    """yarn / npm / pnpm workspace 子包目录（含根包）。"""
+    dirs = [repo]
+    patterns = pkg.get("workspaces")
+    if isinstance(patterns, dict):
+        patterns = patterns.get("packages")
+    if not isinstance(patterns, list):
+        return dirs
+    for pattern in patterns:
+        if not isinstance(pattern, str) or "*" not in pattern:
+            continue
+        head, _, tail = pattern.partition("*")
+        parent = repo / head
+        if not parent.is_dir():
+            continue
+        for child in sorted(parent.iterdir()):
+            if child.is_dir() and (child / "package.json").is_file():
+                dirs.append(child)
+    return dirs
+
+
+_NPM_RUN = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn|bun)\s+run\s+([\w@/:.-]+)")
+
+
+def expand_scripts(command: str, cwd: Path, *, depth: int = 0) -> str:
+    """把命令里的 ``npm run <name>`` 换成 package.json 里该脚本的正文（递归到上限）。
+
+    脚本名可以骗过只看命令文本的检查（``npm run lint:fix && eslint src`` 里没有
+    ``--fix``），展开正文后再判一次才看得出它会改文件。
+    """
+    if depth > 4:
+        return command
+    pkg = _read_json(cwd / "package.json")
+    scripts = pkg.get("scripts") if pkg and isinstance(pkg.get("scripts"), dict) else {}
+    if not scripts:
+        return command
+
+    def replace(match: re.Match[str]) -> str:
+        body = scripts.get(match.group(1))
+        if not isinstance(body, str):
+            return match.group(0)
+        return f" {expand_scripts(body, cwd, depth=depth + 1)} "
+
+    return _NPM_RUN.sub(replace, command)
+
+
+def unsafe_reason(command: str, cwd: Path) -> Optional[str]:
+    """命令（含展开后的脚本正文）会改文件 / 装包 / 起服务 / 写 git 的理由；安全返回 None。"""
+    return mutating_reason(command) or mutating_reason(expand_scripts(command, cwd))
+
+
+def _package_commands(pkg_dir: Path, *, repo: Path, root: Path) -> list[VerifyCommand]:
+    """一个 package.json 所在目录能提供的检查命令。"""
+    pkg = _read_json(pkg_dir / "package.json")
+    if not pkg:
+        return []
+    repo_rel = _rel(repo, root)
+    cwd = pkg_dir.relative_to(repo).as_posix() or "."
+    out: list[VerifyCommand] = []
+    scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+
+    def add(kind: str, command: str, source: str, note: str = "") -> None:
+        where = repo_rel if cwd == "." else f"{repo_rel}/{cwd}"
+        out.append(VerifyCommand(
+            id=kind if where == "." else f"{kind}@{where}",
+            kind=kind, command=command,
+            repoPath=repo_rel, cwd=cwd, source=source, note=note,
+        ))
+
+    for name in sorted(scripts):
+        kind = _script_kind(name)
+        if kind is None:
+            continue
+        body = str(scripts[name]).strip()
+        if _FIX_FLAG.search(body):
+            # 带 --fix 的脚本不能经 npm run 调用（会把 --fix 一起跑掉）。脚本是
+            # 「<工具> <参数>」这种直接形态时改为直接调工具并去掉 --fix，其余不取。
+            stripped = _FIX_FLAG.sub("", body).strip()
+            tool, _, args = stripped.partition(" ")
+            if tool not in {"eslint", "tsc", "vue-tsc"} or not args:
+                continue
+            if unsafe_reason(f"{tool} {args}", pkg_dir):
+                continue
+            add(kind, f"{tool} {args}", source="script",
+                note=f"package.json script {name!r} declares --fix; run without it")
+        elif unsafe_reason(f"npm run {name}", pkg_dir):
+            # 正文里串了修复 / 改写 / git 写命令，名字看不出来；宁可不取，不在源仓上跑。
+            continue
+        else:
+            add(kind, f"npm run {name}", source="script")
+    return out
+
+
+_ESLINT_CONFIGS = (".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml",
+                   ".eslintrc.yaml", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs")
+_TSCONFIGS = ("tsconfig.json", "jsconfig.json")
+
+
+def _config_commands(pkg_dir: Path, *, repo: Path, root: Path, files: list[Path]) -> list[VerifyCommand]:
+    """没有可用脚本时，按磁盘配置与已装依赖推断编译 / lint 命令。"""
+    pkg = _read_json(pkg_dir / "package.json") or {}
+    deps = _deps(pkg)
+    repo_rel = _rel(repo, root)
+    cwd = pkg_dir.relative_to(repo).as_posix() or "."
+    has = lambda name: name in deps or _installed(pkg_dir, name)  # noqa: E731
+    out: list[VerifyCommand] = []
+
+    def add(kind: str, command: str, note: str = "") -> None:
+        where = repo_rel if cwd == "." else f"{repo_rel}/{cwd}"
+        out.append(VerifyCommand(
+            id=kind if where == "." else f"{kind}@{where}",
+            kind=kind, command=command, repoPath=repo_rel, cwd=cwd, source="config", note=note,
+        ))
+
+    if any((pkg_dir / name).is_file() for name in _TSCONFIGS) and (
+        has("typescript") or has("vue-tsc")
+    ):
+        add("compile", "vue-tsc --noEmit" if has("vue-tsc") else "tsc --noEmit")
+    if any((pkg_dir / name).is_file() for name in _ESLINT_CONFIGS) and has("eslint"):
+        targets = sorted({p.relative_to(pkg_dir).parts[0] for p in files
+                          if p.is_relative_to(pkg_dir) and p.suffix in _SOURCE_EXTS})
+        add("lint", "eslint " + " ".join(targets) if targets else "eslint .")
+    return out
+
+
+def _python_command(repo: Path, root: Path, files: list[Path]) -> Optional[VerifyCommand]:
+    """Python 仓：用当前解释器逐文件做字节码编译检查，``-B`` 不写 .pyc。"""
+    if not any(f.suffix == ".py" for f in files):
+        return None
+    return VerifyCommand(
+        id="compile", kind="compile", command=f'"{sys.executable}" -B -m compileall -q',
+        repoPath=_rel(repo, root), cwd=".", source="config", note="python bytecode compile",
+        files="**/*.py",
+    )
+
+
+def detect_verify_commands(work_dir: Path | str, repos: list[Path]) -> list[VerifyCommand]:
+    """程序侧发现：每个仓读 package.json 脚本与磁盘配置，产出候选检查命令。
+
+    只产出不修改文件的命令；build / dev / 起服务一律不取。
+    """
+    root = Path(work_dir)
+    out: list[VerifyCommand] = []
+    for repo in repos:
+        pkg = _read_json(repo / "package.json")
+        files = list(_walk_sources(repo))
+        if pkg:
+            for pkg_dir in _workspace_dirs(repo, pkg):
+                script_cmds = _package_commands(pkg_dir, repo=repo, root=root)
+                covered = {c.kind for c in script_cmds}
+                out.extend(script_cmds)
+                out.extend(c for c in _config_commands(pkg_dir, repo=repo, root=root, files=files)
+                           if c.kind not in covered)
+        py = _python_command(repo, root, files)
+        if py is not None and "compile" not in {c.kind for c in out if c.repoPath == py.repoPath}:
+            out.append(py)
+    return out
+
+
+def _command_dir(work_dir: Path | str, command: VerifyCommand) -> Path:
+    root = Path(work_dir)
+    base = root if command.repoPath in {".", ""} else root / command.repoPath
+    return base / command.cwd
+
+
+def _decode(data: bytes) -> str:
+    for encoding in ("utf-8", "gbk", "cp1252"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+# 命令首词 → 本地安装时所在的包（``node_modules/.bin`` 里的名字可能与包名不同）。
+_TOOL_PACKAGES = {"eslint": "eslint", "tsc": "typescript", "vue-tsc": "vue-tsc", "npm": None}
+
+
+def tool_available(command: str, cwd: Path) -> bool:
+    """命令首词（工具）在当前目录环境里能否找到。
+
+    Windows 的 cmd 找不到命令时只返回 exit 1，和 lint 真实报错的退出码相同，
+    事后无法从输出区分（提示还是 GBK 编码的本地化文本）。所以执行前先显式确认。
+    """
+    tool = command.split()[0].strip('"')
+    package = _TOOL_PACKAGES.get(tool)
+    if package is None:
+        return shutil.which(tool) is not None if tool != "npm" else shutil.which("npm") is not None
+    for directory in [cwd, *cwd.parents]:
+        if (directory / "node_modules" / ".bin" / f"{tool}.cmd").is_file() or (
+            directory / "node_modules" / ".bin" / tool
+        ).is_file():
+            return True
+    return shutil.which(tool) is not None
+
+
+def run_command(
+    command: str, cwd: Path, *, timeout: int = 300, env: Optional[dict[str, str]] = None,
+) -> tuple[VerifyTrial, int | None, str]:
+    """跑一条检查命令，返回 ``(结果, 退出码, 输出)``。
+
+    - exit 0 → passed
+    - 非 0 → failed（检查跑起来了，报了问题）
+    - 工具找不到 / 启动失败 / 超时 / 命令会改文件 → blocked（环境问题，不能算通过）
+    """
+    # 试跑跑在用户源仓上，Agent-3 的「改动前」一遍也是。命令或它串的脚本会写文件
+    # 就一次都不执行——名字像检查的脚本可以串修复命令，展开正文后再判一次。
+    reason = unsafe_reason(command, cwd)
+    if reason:
+        return "blocked", None, f"refused: command {reason}"
+    if not tool_available(command, cwd):
+        return "blocked", None, "tool not found"
+    merged = dict(os.environ)
+    merged.update(env or {})
+    try:
+        done = subprocess.run(
+            command, cwd=cwd, shell=True, capture_output=True, timeout=timeout, env=merged,
+        )
+    except subprocess.TimeoutExpired:
+        return "blocked", None, f"timed out after {timeout}s"
+    except OSError as err:
+        return "blocked", None, str(err)
+    text = _decode((done.stdout or b"") + (done.stderr or b""))
+    return ("passed" if done.returncode == 0 else "failed"), done.returncode, text
+
+
+def trial_run(
+    work_dir: Path | str, commands: list[VerifyCommand], *, timeout: int = 120,
+) -> list[VerifyCommand]:
+    """建图时在源仓上把每条命令试跑一遍，记录能否在当前环境执行。"""
+    out: list[VerifyCommand] = []
+    for command in commands:
+        cwd = _command_dir(work_dir, command)
+        if not cwd.is_dir():
+            out.append(command.model_copy(update={
+                "trial": "blocked", "note": _join(command.note, "cwd does not exist"),
+            }))
+            continue
+        expanded, problem = expand(command, cwd)
+        if problem:
+            out.append(command.model_copy(update={
+                "trial": "blocked", "note": _join(command.note, problem),
+            }))
+            continue
+        trial, _code, output = run_command(expanded, cwd, timeout=timeout, env={"CI": "1"})
+        note = command.note
+        if trial != "passed":
+            note = _join(note, f"trial {trial}: {_first_line(output)}")
+        out.append(command.model_copy(update={"trial": trial, "note": note}))
+    return out
+
+
+def expand(command: VerifyCommand, cwd: Path) -> tuple[str, Optional[str]]:
+    """执行前校验命令里的路径参数确实存在，返回 ``(实际命令, 不能执行的原因)``。
+
+    工具对不存在的目标会静默成功（实测 ``compileall`` 对缺失目录 exit 0），
+    那样的「通过」是假的。``files`` 非空时把匹配文件显式追加到命令末尾。
+    """
+    if not command.files:
+        return command.command, None
+    found = sorted(
+        p for p in cwd.glob(command.files)
+        if p.is_file() and not any(part in _SKIP_DIRS for part in p.relative_to(cwd).parts)
+    )
+    if not found:
+        return command.command, f"no file matches {command.files}"
+    listed = " ".join(f'"{p.relative_to(cwd).as_posix()}"' for p in found)
+    return command.command + " " + listed, None
+
+
+def _join(*parts: str) -> str:
+    return "; ".join(p for p in parts if p)
+
+
+def _first_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:200] if lines else ""
+
+
+def merge_verify_commands(
+    detected: list[VerifyCommand], model: list[dict[str, Any]] | None,
+) -> list[VerifyCommand]:
+    """用模型校准结果修正程序发现：同 id 替换 / 标 remove 的删除 / 新增补充。
+
+    模型给来的命令同样要过契约闸门：改文件、装包、build 的一律忽略，保留程序结果。
+    """
+    by_id = {c.id: c for c in detected}
+    for item in model or []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        key = item["id"]
+        if item.get("remove") is True:
+            by_id.pop(key, None)
+            continue
+        try:
+            candidate = VerifyCommand.model_validate({
+                "id": key,
+                "kind": item.get("kind"),
+                "command": item.get("command"),
+                "repoPath": item.get("repoPath") or (by_id[key].repoPath if key in by_id else "."),
+                "cwd": item.get("cwd") or (by_id[key].cwd if key in by_id else "."),
+                "source": "model",
+                "note": str(item.get("note") or ""),
+                "trial": None,
+            })
+        except ValueError:
+            continue
+        by_id[key] = candidate
+    return list(by_id.values())

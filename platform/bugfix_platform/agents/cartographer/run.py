@@ -30,6 +30,7 @@ from bugfix_contracts import (
 )
 from bugfix_contracts.code_knowledge import Architecture, CartographyProfile, SpecAtlas, SpecEntry
 from bugfix_platform.agents.cartographer.handoff import create_cartography_runner
+from bugfix_platform.agents.cartographer.verify import detect_verify_commands, trial_run
 from bugfix_platform.sdk.project_mcp import load_project_mcp
 from bugfix_platform.sdk.cartography import (
     CartographyRequest,
@@ -146,6 +147,8 @@ def run_cartographer(
         if profile == "unknown"
         else f"{mapped.summary} across {len(repo_roots)} repo root(s)"
     )
+    # 改码后必须通过的检查命令：程序先发现并在源仓上试跑一次，结果随地图交给模型校准。
+    repo_paths = [Path(work_dir) / rr.path for rr in repo_roots]
     baseline = validate_code_knowledge(
         {
             "schemaVersion": CODE_KNOWLEDGE_SCHEMA_VERSION,
@@ -172,6 +175,9 @@ def run_cartographer(
                 "codeGraph": code_graph,
                 "runtimeVerify": False,
             },
+            "verifyCommands": [
+                c.model_dump() for c in trial_run(work_dir, detect_verify_commands(work_dir, repo_paths))
+            ],
             "defectCodeMatches": [m.model_dump() for m in defect_code_matches],
         }
     )
