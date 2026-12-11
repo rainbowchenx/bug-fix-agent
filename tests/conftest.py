@@ -73,6 +73,15 @@ def _no_live_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_model_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """进程级记忆（凭据被拒、模型不能看图）不能在测试之间串。"""
+    from bugfix_platform.sdk import credentials, screenshots
+
+    monkeypatch.setattr(credentials, "_rejected", {})
+    monkeypatch.setattr(screenshots, "_text_only", set())
+
+
+@pytest.fixture(autouse=True)
 def _no_live_codegraph(monkeypatch: pytest.MonkeyPatch) -> None:
     """默认关掉真实 CodeGraph；`BUGFIX_TEST_CODEGRAPH=1` 时保留环境原样。"""
     if _KEEP_CODEGRAPH:

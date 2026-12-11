@@ -16,6 +16,7 @@ from bugfix_platform.agents.cartographer.verify import merge_verify_commands, tr
 # 模型校准后的命令重新试跑；超时按环境问题记，不拖垮建图。
 _VERIFY_TRIAL_TIMEOUT = 120
 from bugfix_platform.sdk.credentials import has_credentials
+from bugfix_platform.sdk.screenshots import drop_unread_clues
 from bugfix_platform.sdk.cartography import (
     CartographyMode, CartographyRequest, CartographyResult, CartographyRunner,
     _billing, annotate_investigation_coverage, cartography_mode_from_env,
@@ -165,6 +166,8 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
             ))
             matches.append(match.model_copy(update={"investigationRetryable": retryable}))
         result.knowledge.defectCodeMatches = matches
+        if response.note:
+            result.detail = "; ".join(part for part in (result.detail, response.note) if part)
         result.launched_ids = response.launched_ids
         result.accepted_ids = accepted_ids
         result.stop_reason = "artifact_error" if artifact_error else reason or status
@@ -244,7 +247,8 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
             on_unverified=diagnose_reference,
         )
         covered = annotate_investigation_coverage(
-            verified, prompt_ids=prompt_ids, investigated_ids=investigated_ids,
+            drop_unread_clues(verified, response.screenshots, response.screenshot_reads),
+            prompt_ids=prompt_ids, investigated_ids=investigated_ids,
         )
         accepted_ids = [match.defectId for match in covered if match.defectId in accepted_ids
                         and match.acceptanceStatus == "accepted" and (match.candidates or _has_investigation(match))]

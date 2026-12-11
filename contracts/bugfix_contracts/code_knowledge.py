@@ -113,6 +113,8 @@ class DefectCodeMatch(BaseModel):
     hypotheses: list[str] = Field(default_factory=list)
     ruledOut: list[str] = Field(default_factory=list)
     nextChecks: list[str] = Field(default_factory=list)
+    screenshotClues: list[str] = Field(default_factory=list)
+    """Agent-2 从票面截图读出的可见线索（界面文字、菜单路径、报错文案）。没读过截图的票程序会清空。"""
     investigationSource: Literal["model_reported", "tool_observed"] = "model_reported"
     acceptanceStatus: Optional[AcceptanceStatus] = None
     storageStatus: Optional[StorageStatus] = None

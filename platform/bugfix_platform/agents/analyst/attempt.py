@@ -142,6 +142,15 @@ class TicketCheckout:
     bases: dict[str, str] | None = None
 
 
+def _with_local_attachments(ticket: BatchTicket, source: Path, work_dir: Path) -> BatchTicket:
+    """截图在源仓的 ``.bugfix-runs/`` 下，批次 worktree 里没有，换成源仓里的绝对路径。"""
+    if not ticket.attachmentRefs or source.resolve() == work_dir.resolve():
+        return ticket
+    refs = [str(source / ref) if "://" not in ref and (source / ref).is_file() else ref
+            for ref in ticket.attachmentRefs]
+    return ticket.model_copy(update={"attachmentRefs": refs})
+
+
 def _repair_targets(entry: dict[str, Any], analyzed_root: Path, source: Path) -> tuple[Path, ...]:
     candidates: dict[str, Path] = {}
     for candidate in (entry.get("localization") or {}).get("candidates") or []:
@@ -195,6 +204,7 @@ def _run_matched_ticket(
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
+    source_root = Path(inputs.source_dir or inputs.work_dir)
     match_by_id, code_knowledge = inputs.matches, inputs.knowledge
     runner, injected = inputs.runner, inputs.injected
     want_fix, fixer, fix_skills = inputs.want_fix, inputs.fixer, inputs.fix_skills
@@ -290,7 +300,7 @@ def _run_matched_ticket(
                 work_dir=work_dir,
                 max_turns=min(8, analyze_max_turns) if ticket.pool == "needs_info" else analyze_max_turns,
                 turn_budget=turn_budget,
-                ticket=ticket,
+                ticket=_with_local_attachments(ticket, source_root, Path(work_dir)),
                 routed=routed,
                 injected_skills=tuple(injected),
                 cartography_profile=code_knowledge.cartographyProfile,
@@ -319,8 +329,8 @@ def _run_matched_ticket(
         usage = result.usage
         entry["analysisStatus"] = ("incomplete" if result.source == "sdk_fallback" else "completed" if result.source == "sdk" else "not_executed")
         read_refs={str(Path(p).resolve()) for p in result.read_paths}
-        entry["attachments"]=[{"ref":ref, "availability":"available" if (Path(work_dir)/ref).is_file() else "unknown",
-            "read":str((Path(work_dir)/ref).resolve()) in read_refs} for ref in ticket.attachmentRefs or []]
+        entry["attachments"]=[{"ref":ref, "availability":"available" if (source_root/ref).is_file() else "unknown",
+            "read":str((source_root/ref).resolve()) in read_refs} for ref in ticket.attachmentRefs or []]
         inputs.analyze_sources.append(result.source)
         analyze_session = result.session_id
         tool_history = result.tool_history

@@ -51,6 +51,7 @@
 | `gap` | `no_path_token_overlap` \| omit | 空候选且票面词与路径无交集时填写；不是分析失败 |
 | `investigationDisposition` | `handoff` \| `waiting_feedback` \| omit | 有可交接的起点或已查边界时用 `handoff`。必需的票面事实缺失时用 `waiting_feedback`，同时在 `openQuestions` 写明要补什么。 |
 | `investigationRetryable` | boolean \| omit | 由运行时记录。超时后尚未完成、漏票或保存失败时允许在相同输入下自动补跑。 |
+| `screenshotClues[]` | string[] | 从票面截图读出的可见线索，形如 `"<截图路径>: <看到了什么>"`（界面文字、菜单路径、报错文案、与预期的差异）。本票截图一张都没读过时，程序清空模型报的线索。Agent-3 会拿到这些线索，但仍要自己读原图核对。 |
 
 `source`: `codegraph` \| `grep` \| `heuristic` \| `claude_md`
 

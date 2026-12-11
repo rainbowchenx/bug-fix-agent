@@ -25,6 +25,7 @@ from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
@@ -255,7 +256,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         req.work_dir,
         source_digest=req.source_digest,
         graph_root=req.codegraph.mcp_default_root() if req.codegraph else None,
-        full_read_paths=[*(str(skill.skill_md) for skill in req.injected_skills), *(req.ticket.attachmentRefs or [])],
+        full_read_paths=[*(str(skill.skill_md) for skill in req.injected_skills), *_offered_screenshots(req)],
         upstream_references=list(upstream.values()),
         upstream_searches=req.upstream_searches,
         prefer_codegraph=bool(req.codegraph and req.codegraph.ready),
@@ -530,6 +531,11 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         recorder.error(err)
         from bugfix_platform.sdk.runtime_profile import modality_error
         if modality_error(str(err)):
+            if _offered_screenshots(req) and mark_text_only():
+                recorder.close()
+                retried = run_claude_analyze(req)
+                retried.detail = "; ".join(part for part in (retried.detail, SCREENSHOTS_SKIPPED) if part)
+                return retried
             return finish(_blocked_analyze(req, "model modality configuration mismatch; image not analyzed; " + str(err)))
         schema_unsupported = native_schema and _unsupported_schema(err)
         optional_failed = project.full_access and session_id is None and optional_startup_failure(err)
@@ -1021,7 +1027,13 @@ Do not use edit tools in this phase. The shell is read-only verification: existe
 commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,
 never install packages, never reach the network, never delete or elevate.
 Start with the defect description and current acceptance target from Agent-1,
-then use Agent-2's upstreamInvestigation and any previousAttempt. If this evidence
+then use Agent-2's upstreamInvestigation and any previousAttempt. If the prompt lists
+screenshots, Read each one first: they come from the ticket and often hold the most direct
+clues. Note only what is visible (on-screen text, page or menu path, error or toast text,
+field values, how the screen differs from the acceptance target) and use it to localize.
+upstreamInvestigation.screenshotClues are Agent-2's readings of the same images; confirm
+them against the image. In localization.notes, state which screenshot showed what and how it
+narrowed the search. Do not describe a screenshot you did not read. If this evidence
 is sufficient, return the analysis without searching or reading code again.
 Otherwise, identify the smallest unanswered question that could change the root cause or repair.
 Use Agent-2's observedScopes, searchedScopes and nextChecks to narrow this question. Preserve
@@ -1211,6 +1223,13 @@ def _ticket_source_context(ticket: BatchTicket) -> dict[str, Any] | None:
     return context
 
 
+SCREENSHOTS_SKIPPED = "screenshots skipped: model does not accept images"
+
+
+def _offered_screenshots(req: AnalyzeRequest) -> list[str]:
+    return ticket_screenshots(req.work_dir, req.ticket.attachmentRefs) if images_allowed() else []
+
+
 def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None = None) -> str:
     t = req.ticket
     observed = t.observed
@@ -1283,6 +1302,7 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"CURRENT ACCEPTANCE TARGET: {t.expected}\n"
         f"steps: {t.steps}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"
+        f"screenshots: {json.dumps(_offered_screenshots(req), ensure_ascii=False)}\n"
         f"expectQuality: {t.expectQuality}\n"
         f"injectedSkills: {json.dumps([s.name for s in req.injected_skills], ensure_ascii=False)}\n"
         f"cartographyProfile: {req.cartography_profile}\n"

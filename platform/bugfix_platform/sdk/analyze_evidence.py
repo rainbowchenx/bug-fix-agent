@@ -77,6 +77,8 @@ def select_investigation(
     for key in ("ruledOut", "nextChecks", "openQuestions", "hypotheses"):
         if values := investigation.get(key):
             packet[key] = [str(value)[:400] for value in values[:_LIMIT]]
+    if values := investigation.get("screenshotClues"):
+        packet["screenshotClues"] = [str(value)[:400] for value in values[:6]]
     for key in ("searchedScopes", "observedScopes"):
         if values := investigation.get(key):
             packet[key] = list(dict.fromkeys(values))

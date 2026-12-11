@@ -99,3 +99,12 @@ def test_pending_review_code_observation_cannot_edit():
 
 def test_open_questions_cannot_edit():
     assert validate_edit_decision(_ctx(), _decision(openQuestions=["which device model"]))
+
+
+def test_screenshot_claim_needs_at_least_one_read_attachment():
+    shots = {"revision": {"revisionId": "r1", "defectId": "D1", "attachments": ["a.png", "https://irdms/b.png"]}}
+    decision = _decision(mechanism="screenshot shows the empty list")
+    assert validate_edit_decision(_ctx(**shots, unreadAttachments=["https://irdms/b.png"]), decision) == []
+    assert "unread attachment cannot support visual claim" in validate_edit_decision(
+        _ctx(**shots, unreadAttachments=["a.png", "https://irdms/b.png"]), decision
+    )

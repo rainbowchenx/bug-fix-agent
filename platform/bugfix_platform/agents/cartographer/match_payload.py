@@ -228,9 +228,10 @@ def normalize_sdk_match(
         gap = None
         rejected_fields.append("gap")
 
-    list_fields = ("searchedScopes", "hypotheses", "ruledOut", "openQuestions", "nextChecks")
+    list_fields = ("searchedScopes", "hypotheses", "ruledOut", "openQuestions", "nextChecks", "screenshotClues")
     optional = ("facts", "candidates", "confidence", *list_fields)
-    for key in optional:
+    # 只有带截图的票才会有 screenshotClues，缺省不记诊断。
+    for key in (key for key in optional if key != "screenshotClues"):
         if item.get(key) is None:
             _issue(issues, f"{raw_ref}.{key}", "null_field" if key in item else "missing_field", "record")
     text_lists = {key: _string_list(item[key], f"{raw_ref}.{key}", issues)

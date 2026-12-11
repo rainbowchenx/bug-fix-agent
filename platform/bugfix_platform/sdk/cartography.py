@@ -17,6 +17,8 @@ from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.sdk.runtime_profile import modality_error
+from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, screenshot_ref, ticket_screenshots
 from bugfix_platform.sdk.shell import (
     SHELL_TOOL_PATTERN, SHELL_TOOLS, is_shell_tool, shell_command, shell_command_allowed,
 )
@@ -312,6 +314,9 @@ class CartographyResponse:
     repair_status: str | None = None
     launched_ids: list[str] = field(default_factory=list)
     searches: list[AnalysisSearchRecord] = field(default_factory=list)
+    screenshots: dict[str, list[str]] = field(default_factory=dict)
+    screenshot_reads: set[str] = field(default_factory=set)
+    note: str | None = None
 
 
 def query_cartography(
@@ -328,6 +333,9 @@ def query_cartography(
 
     prompt_pairs = select_prompt_tickets(req)
     prompt_ids = [ticket.defectId for ticket, _ in prompt_pairs]
+    shots = offered_screenshots(req, prompt_pairs)
+    note = SCREENSHOTS_SKIPPED if not shots and available_screenshots(req, prompt_pairs) else None
+    screenshot_reads: set[str] = set()
     prompt = _build_prompt(req, prompt_pairs=prompt_pairs)
     model = model_from_env(req.model)
     system_prompt = _MAP_SYSTEM_PROMPT if req.map_only else _SYSTEM_PROMPT
@@ -357,6 +365,8 @@ def query_cartography(
     )
     if req.map_only:
         max_turns = map_max_turns(req.max_turns)
+    elif max_turns is not None:
+        max_turns += screenshot_turns(shots)
     # 首轮少给 CARTOGRAPHY_SALVAGE_TURNS：撞上限后还要能追加一轮只输出 JSON 的会话。
     first_pass_turns = max_turns
     if max_turns is not None and max_turns > CARTOGRAPHY_SALVAGE_TURNS:
@@ -462,6 +472,8 @@ def query_cartography(
             params = getattr(block, "input", None) or (block.get("input") if isinstance(block, dict) else {}) or {}
             if name == "Read":
                 ref = params.get("file_path")
+                if ref and shots:
+                    screenshot_reads.add(screenshot_ref(req.work_dir, ref))
                 if ref:
                     path = Path(ref)
                     if not path.is_absolute():
@@ -528,6 +540,12 @@ def query_cartography(
             anyio.run(_run_with_deadline, prompt, _make_options())
     except Exception as err:  # noqa: BLE001
         trace.error(err)
+        if shots and modality_error(str(err)) and mark_text_only():
+            # 一组票共用一个会话：不重跑的话整组回退启发式。只记住一次，不会循环。
+            trace.close()
+            retried = query_cartography(req, create_recorder=create_recorder, record_repair=record_repair)
+            retried.note = retried.note or SCREENSHOTS_SKIPPED
+            return retried
         if isinstance(err, TimeoutError):
             terminal = "timeout"
             budget_stop = True
@@ -551,7 +569,7 @@ def query_cartography(
             return CartographyResponse(
                 None, terminal, budget_stop, turns, cost, sorted(skill_reads), observed_paths,
                 error=f"sdk cartography failed: {err}", recorder=recorder, artifact_error=artifact_error,
-                launched_ids=launched_ids,
+                launched_ids=launched_ids, screenshots=shots, screenshot_reads=screenshot_reads, note=note,
             )
 
     if recorder is not None:
@@ -680,6 +698,7 @@ def query_cartography(
         repair_parsed=repair_parsed, repair_ref=repair_ref, repair_ids=missing,
         repair_status=repair_status, launched_ids=launched_ids,
         searches=list(searches.records.values()),
+        screenshots=shots, screenshot_reads=screenshot_reads, note=note,
     )
 
 
@@ -776,13 +795,19 @@ How to work:
    fact and how it would narrow the search in openQuestions. A candidate may be empty.
    Route tables, shells, hosts and entryPoints are secondary leads unless source evidence locates the defect in them. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
+   A ticket's screenshots list holds images from the ticket. Read each one before searching
+   for that ticket. Note only what is visible: on-screen text and labels, the page or menu
+   path, error or toast messages, field values, and how the screen differs from the expected
+   result. Use that visible text as search keys (UI strings, i18n keys, route names). Put each
+   finding in screenshotClues as "<screenshot path>: <what it shows>". Do not describe a
+   screenshot you did not read.
 4) Leave a turn to emit JSON. Incomplete is OK; set partial=true.
 
 Return one JSON object (optionally in a ```json fence) with any of:
 secondaryHints, techStack{languages,frameworks,notes},
 architecture{summary,entryPoints,modules[{id,path,role,shared,notes}]},
 conventions{fromRules}, boundSkills,
-defectCodeMatches[{defectId,candidates[{repoPath,path,symbol,why,source}],confidence,investigationDisposition,searchedScopes,facts,hypotheses,ruledOut,openQuestions,nextChecks}],
+defectCodeMatches[{defectId,candidates[{repoPath,path,symbol,why,source}],confidence,investigationDisposition,searchedScopes,facts,hypotheses,ruledOut,openQuestions,nextChecks,screenshotClues}],
 partial.
 Do not change cartographyProfile. Do not add keys that are not listed above: an
 entry that does not fit that shape is dropped before delivery, losing the whole
@@ -906,12 +931,33 @@ def select_prompt_tickets(
     return (genuine + ambiguous + heuristic_hits)[:MAX_PROMPT_TICKETS]
 
 
+SCREENSHOTS_SKIPPED = "screenshots skipped: model does not accept images"
+
+
+def available_screenshots(req: CartographyRequest, pairs: list[tuple[Any, Any]]) -> dict[str, list[str]]:
+    """本组每票可读的截图；地图会话不看票。"""
+    if req.map_only:
+        return {}
+    found = {t.defectId: ticket_screenshots(req.work_dir, t.attachmentRefs) for t, _ in pairs}
+    return {defect_id: refs for defect_id, refs in found.items() if refs}
+
+
+def offered_screenshots(req: CartographyRequest, pairs: list[tuple[Any, Any]]) -> dict[str, list[str]]:
+    return available_screenshots(req, pairs) if images_allowed() else {}
+
+
+def screenshot_turns(shots: dict[str, list[str]]) -> int:
+    """每张给出去的截图多一轮：读图占一个工具轮次，不能挤掉读码的预算。"""
+    return sum(len(refs) for refs in shots.values())
+
+
 def _build_prompt(
     req: CartographyRequest,
     *,
     prompt_pairs: list[tuple[Any, Any]] | None = None,
 ) -> str:
     pairs = prompt_pairs if prompt_pairs is not None else select_prompt_tickets(req)
+    shots = offered_screenshots(req, pairs)
     entries = list(req.baseline.architecture.entryPoints)
     pool_tickets = []
     pool_matches = []
@@ -932,6 +978,7 @@ def _build_prompt(
                 "intentRationale": rationale[:400] or None,
                 # 启发式 medium 路径命中 ≠ 可信定位；提示模型必须确认或清空。
                 "heuristicUnverified": unverified,
+                **({"screenshots": shots[t.defectId]} if t.defectId in shots else {}),
             }
         )
         if match is not None:
@@ -943,6 +990,8 @@ def _build_prompt(
                 payload["confidence"] = "low"
             pool_matches.append(payload)
     budget = resolve_cartography_max_turns(req.max_turns, ticket_count=len(pairs))
+    if budget is not None:
+        budget += screenshot_turns(shots)
     if budget is not None and budget > CARTOGRAPHY_SALVAGE_TURNS:
         # 首轮实际可用的轮数；其余预留给只输出 JSON 的补救会话。
         budget -= CARTOGRAPHY_SALVAGE_TURNS
@@ -1002,7 +1051,9 @@ def _build_prompt(
         f"turnBudget: {budget} "
         f"(base={_env_positive_int('BUGFIX_CARTOGRAPHY_BASE_TURNS', DEFAULT_CARTOGRAPHY_BASE_TURNS)}"
         f" + perTicket={_env_positive_int('BUGFIX_CARTOGRAPHY_TURNS_PER_TICKET', DEFAULT_CARTOGRAPHY_TURNS_PER_TICKET)}"
-        f" × promptTickets={len(pairs)}; {CARTOGRAPHY_SALVAGE_TURNS} turns reserved for a final output-only pass)\n"
+        f" × promptTickets={len(pairs)}"
+        f"{f' + screenshots={screenshot_turns(shots)}' if shots else ''}"
+        f"; {CARTOGRAPHY_SALVAGE_TURNS} turns reserved for a final output-only pass)\n"
         f"injectedSkills: {json.dumps([s.name for s in req.injected_skills], ensure_ascii=False)}\n"
         f"matchPoolTickets: {json.dumps(pool_tickets, ensure_ascii=False)}\n"
         f"baseline: {json.dumps(baseline, ensure_ascii=False)}\n"

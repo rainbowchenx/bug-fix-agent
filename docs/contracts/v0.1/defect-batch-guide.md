@@ -144,6 +144,7 @@ raw-defects  ──►  defect-batch.json  ──► 后续步骤
 - 下载失败的项**保持 URL**，所以同一票里可能两种形态并存。只有相对路径能读；URL 一律视为未取得的证据，不要描述它的内容。
 - 读取时拼 `<work_dir>/<ref>`；下游 `bugfix-platform run --work-dir` 必须指向同一个目录，否则截图会被记成不可用。
 - 截图的角色不固定：可能是复现过程、错误的 UI、报错、正确 UI 的对照或设计稿，只能确定它是帮助定位的材料。Agent-1 复核时必须读，但不把对图片的解读写进批次；后续步骤按 `attachmentRefs` 自行读原图。
+- 下游怎么用：每票最多 3 张本地截图交给模型。Agent-2 定位前先读图，把界面文字、菜单路径、报错文案当搜索线索，记进 `code-knowledge.defectCodeMatches[].screenshotClues`；Agent-3 分析时同样先读原图，在 `localization.notes` 写明用到了哪张图的什么线索。模型不支持图像时，第一次报错后去图重跑，本次运行内后续会话不再给图，详情里记 `screenshots skipped: model does not accept images`。
 
 ### 4.6 `sourceDocument` 与 `inputQuality`
 

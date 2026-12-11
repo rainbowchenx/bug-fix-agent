@@ -183,6 +183,12 @@ Windows 上 `persist` 优先用 Git for Windows 的 Bash 执行 Nexas 文件脚�
 
 设置 `"trace_mode": "detailed"` 后，任务日志实时显示模型可见正文、工具调用及结果预览、Agent2 补查和 Agent3 补救。宿主日志容量有限，达到上限后可在 `artifact_dir/logs/` 查看逐会话 JSONL。详细轨迹包含请求、未截断的模型可见正文和工具返回，以及结构化结果，可能含业务源码或附件数据。结果面板显示 Markdown 报告，超长时可从产物目录打开完整的 `analysis-report.md`。任务结束时还会打印本次的 token 用量与成本（`tok in=… out=… cache_read=… cost=$…`）。
 
+## 票面截图
+
+Agent-1 `fetch-attachments` 下载到 `<work_dir>/.bugfix-runs/attachments/` 的截图会交给模型，每票最多 3 张。Agent-2 定位前先读图，把界面文字、菜单路径、报错文案当搜索线索，写进 `code-knowledge.json` 的 `screenshotClues`；Agent-3 分析时也会读原图，在 `localization.notes` 里写明用到的线索。`--apply-fix` 在 worktree 里分析时，截图仍从源仓读取。
+
+默认先尝试带图。模型或网关报"不支持图像"时，当次会话去图重跑一次，本次运行内后续会话不再给图，任务详情记 `screenshots skipped: model does not accept images`。已知模型不支持图像时，设 `BUGFIX_MODEL_MODALITIES=text` 直接跳过，省掉第一次失败的调用。改码会话不读截图。
+
 ## 模型配置
 
 平台「模型管理」里绑定的模型会被自动使用。

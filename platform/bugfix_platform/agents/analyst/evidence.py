@@ -53,7 +53,9 @@ def validate_edit_decision(context: TaskContext, decision: EditDecision) -> list
             errors.append(f"invalid evidence {ref}")
         if ev.validity == "pending_review":
             errors.append(f"unverified evidence {ref}")
-    if context.unreadAttachments and "screenshot" in (decision.mechanism or "").lower():
+    attachments = context.revision.attachments if context.revision else []
+    nothing_read = bool(context.unreadAttachments) and set(attachments) <= set(context.unreadAttachments)
+    if nothing_read and "screenshot" in (decision.mechanism or "").lower():
         errors.append("unread attachment cannot support visual claim")
     return errors
 
