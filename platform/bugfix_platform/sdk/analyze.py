@@ -31,6 +31,7 @@ from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze
 from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.transport import transport_error_detail, with_transport_options
 from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
 
 AnalyzeMode = Literal["heuristic", "sdk"]
@@ -352,6 +353,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         if req.codegraph and req.codegraph.ready and not output_only and (hooks := tools.graph_hooks()):
             kwargs.setdefault("hooks", {}).setdefault("PostToolUse", []).extend(hooks)
         kwargs.update(recorder.sdk_options(ClaudeAgentOptions))
+        with_transport_options(kwargs, ClaudeAgentOptions)
         resume_id = resume if resume is not None else req.resume_session_id
         if resume_id and allow_resume:
             kwargs["resume"] = resume_id
@@ -553,9 +555,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             except Exception as err2:  # noqa: BLE001
                 recorder.error(err2)
                 if not budget_stop:
-                    return finish(_blocked_analyze(req, f"sdk analyze failed: {err2}"))
+                    return finish(_blocked_analyze(req, f"sdk analyze failed: {transport_error_detail(str(err2)) or err2}"))
         elif not budget_stop:
-            return finish(_blocked_analyze(req, f"sdk analyze failed: {err}"))
+            return finish(_blocked_analyze(req, f"sdk analyze failed: {transport_error_detail(str(err)) or err}"))
 
     if schema_exhausted:
         native_schema = False

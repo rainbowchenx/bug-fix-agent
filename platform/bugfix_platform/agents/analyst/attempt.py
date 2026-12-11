@@ -1551,6 +1551,22 @@ def _attempt_from_entry(
     )
 
 
+def _actionability(entry: Mapping[str, Any], decision: Optional[EditDecision]) -> dict[str, Any]:
+    """报告里的 actionability：真实阻塞原因优先于证据门槛的通用抱怨。
+
+    SDK 崩溃 / 契约拒收这类「分析根本没跑完」的情况，证据门槛必然报
+    ``open questions unresolved`` / ``missing evidenceRefs`` —— 那是症状不是原因，
+    会把基础设施故障伪装成证据不足。``blockers.detail`` 才是真因。
+    """
+    reason = decision.reason if decision else "analysis not executed"
+    blockers = entry.get("blockers")
+    detail = blockers.get("detail") if isinstance(blockers, Mapping) else None
+    if isinstance(detail, str) and detail.strip():
+        reason = detail if reason in ("", "analysis not executed") else f"{detail}; {reason}"
+    allowed = bool(decision and decision.allowed) and entry.get("outcome") != "other_blocked"
+    return {"allowed": allowed, "reason": reason}
+
+
 def _persist_ticket_entry(
     out_dir: Optional[str],
     entry: dict[str, Any],
@@ -1566,8 +1582,7 @@ def _persist_ticket_entry(
     preserve_filled_form: bool = False,
 ) -> dict[str, Any]:
     decision=attempt.editDecision
-    entry = {**entry, "attemptId": attempt.attemptId,
-        "actionability":{"allowed":bool(decision and decision.allowed), "reason":decision.reason if decision else "analysis not executed"}}
+    entry = {**entry, "attemptId": attempt.attemptId, "actionability": _actionability(entry, decision)}
     if entry.get("outcome") == "other_blocked":
         entry["analysisStatus"]="incomplete"
     coerced = _coerce_ticket_entry(entry)

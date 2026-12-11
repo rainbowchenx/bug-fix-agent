@@ -25,6 +25,7 @@ from bugfix_platform.sdk.shell import (
 from bugfix_platform.sdk.skill_inject import InjectedSkill, cartography_skills_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
+from bugfix_platform.sdk.transport import transport_error_detail, with_transport_options
 from bugfix_platform.sdk.source_search import SearchObservations
 
 CartographyMode = Literal["heuristic", "sdk"]
@@ -395,6 +396,7 @@ def query_cartography(
         }
         kwargs.update(project.sdk_options(req.work_dir, cg))
         kwargs.update(trace.sdk_options(ClaudeAgentOptions))
+        with_transport_options(kwargs, ClaudeAgentOptions)
         if resume:
             kwargs["resume"] = resume
         # 平台注入 OPENAI_*、SDK 只认 ANTHROPIC_*，在 spawn 时按次覆盖。
@@ -568,7 +570,7 @@ def query_cartography(
             trace.close()
             return CartographyResponse(
                 None, terminal, budget_stop, turns, cost, sorted(skill_reads), observed_paths,
-                error=f"sdk cartography failed: {err}", recorder=recorder, artifact_error=artifact_error,
+                error=f"sdk cartography failed: {transport_error_detail(str(err)) or err}", recorder=recorder, artifact_error=artifact_error,
                 launched_ids=launched_ids, screenshots=shots, screenshot_reads=screenshot_reads, note=note,
             )
 

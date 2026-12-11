@@ -21,6 +21,7 @@ from bugfix_platform.sdk.shell import SHELL_TOOLS, shell_enabled, shell_gate_hoo
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
+from bugfix_platform.sdk.transport import with_transport_options
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
@@ -236,6 +237,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             options_kwargs["max_turns"] = offered
         if analysis_session:
             options_kwargs.update(resume=analysis_session, fork_session=True)
+        with_transport_options(options_kwargs, ClaudeAgentOptions)
         return ClaudeAgentOptions(**sdk_options_env(options_kwargs))
 
     detail = None
@@ -292,6 +294,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                 # 纯文本再吐一次 ``pass`` 等于这一轮白花。
                 if native_schema:
                     recovery_kwargs["output_format"] = {"type": "json_schema", "schema": _REVIEW_SCHEMA}
+                with_transport_options(recovery_kwargs, ClaudeAgentOptions)
                 options = ClaudeAgentOptions(**sdk_options_env(recovery_kwargs))
                 anyio.run(
                     _run, "Return the final repair report as plain JSON with semanticReviewStatus, "
