@@ -213,6 +213,9 @@ def run_analyst(
             "workDir": work_dir,
             "batchWorktree": str(batch.root) if batch else None,
             "batchBranch": batch.branch if batch else None,
+            "batchWorktrees": batch.inventory() if batch else [],
+            "batchWorktreeCleanup": batch.cleanup_commands() if batch else [],
+            "batchWorktreeNote": _WORKTREE_NOTE if batch else None,
             "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "openMr": open_mr,
             "applyFix": want_fix,
@@ -225,6 +228,13 @@ def run_analyst(
         if out_dir and not already_locked:
             _write_markdown_report(out_dir, report)
         return validate_analysis_report(report)
+
+
+_WORKTREE_NOTE = (
+    "Patches live in the batch worktree; the source repositories were not modified. "
+    "The platform does not remove the worktree automatically so the patch can be reviewed; "
+    "run the cleanup commands yourself once you are done."
+)
 
 
 def _branch_name(defect_batch: DefectBatch, wanted: Optional[set[str]]) -> Optional[str]:

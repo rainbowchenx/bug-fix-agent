@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from tempfile import gettempdir
+from typing import Any
 from uuid import uuid4
 
 from bugfix_contracts.code_knowledge import RepoRoot
@@ -27,8 +28,11 @@ class BatchStateError(RuntimeError):
 
 
 def _git(path: Path, *args: str, check: bool = True, stdin: bytes | None = None) -> str:
+    # ``core.longpaths`` 用 ``-c`` 逐次传，不写进用户仓的 config：平台不该改别人的
+    # 仓配置，而 Windows 上 checkout 深路径时 git 自己就会撞 MAX_PATH。
     result = subprocess.run(
-        ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull, "-C", str(path), *args],
+        ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull,
+         "-c", "core.longpaths=true", "-C", str(path), *args],
         input=stdin, capture_output=True, check=False,
     )
     if result.returncode:
@@ -54,10 +58,53 @@ def _gitlinks(path: Path, head: str) -> dict[Path, str]:
     }
 
 
+_ROOT_ENV = "BUGFIX_WORKTREE_ROOT"
+
+
 def _checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
+    """批次 worktree 的落点：尽量短，且不写进源仓。
+
+    旧路径 ``<temp>/bugfix-batches/<32 位 hex>/worktree`` 在 Windows 上有 100+ 字符
+    固定开销：electron 仓里一条 121 字符的目录拼出来正好 248 字符，顶在 Windows
+    目录上限（MAX_PATH 260 − 12）上，``git worktree add`` 直接 ``Filename too long``。
+    所以目录名只取 batchId 前 8 位，并允许 ``BUGFIX_WORKTREE_ROOT`` 指到更短的根
+    （如 ``C:\\bt``）。
+    """
+    short = batch_id[:8]
+    if manifest and not manifest.is_relative_to(source):
+        return manifest.parent / "batches" / short / "worktree"
+    override = (os.environ.get(_ROOT_ENV) or "").strip()
+    base = Path(override).expanduser() if override else Path(gettempdir()).resolve() / "bt"
+    if not base.is_absolute():
+        base = Path(gettempdir()).resolve() / "bt"
+    return base / short / "worktree"
+
+
+def _legacy_checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
+    """升级前的落点，只用于 resume 兼容：新路径找不到时回退。"""
     if manifest and not manifest.is_relative_to(source):
         return manifest.parent / "batches" / batch_id / "worktree"
     return Path(gettempdir()).resolve() / "bugfix-batches" / batch_id / "worktree"
+
+
+def _resume_root(source: Path, manifest: Path | None, batch_id: str, recorded: Any) -> Path:
+    """resume 时优先用 manifest 里记下的 root，其次新路径，最后旧路径。
+
+    三个候选都要过 ``check_ready()``（仓是源仓的 worktree、分支一致、无未提交改动），
+    所以猜错只会报错，不会改到别的目录。
+    """
+    candidates: list[Path] = []
+    if isinstance(recorded, str) and recorded.strip():
+        recorded_path = Path(recorded.strip())
+        if not recorded_path.is_absolute():
+            raise ValueError("invalid batch worktree identity")
+        candidates.append(recorded_path)
+    candidates.append(_checkout_root(source, manifest, batch_id))
+    candidates.append(_legacy_checkout_root(source, manifest, batch_id))
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
 
 
 _BRANCH_SLUG = re.compile(r"[^A-Za-z0-9]+")
@@ -130,11 +177,11 @@ class BatchWorktree:
                 raise ValueError("batch worktree belongs to a different source directory")
             branch = data["branch"]
             batch_id = data["batchId"]
-            if len(batch_id) != 32 or not all(c in "0123456789abcdef" for c in batch_id):
+            if not 8 <= len(batch_id) <= 32 or not all(c in "0123456789abcdef" for c in batch_id):
                 raise ValueError("invalid batch worktree identity")
             if not branch.startswith("bugfix/") or branch != data["branch"].strip():
                 raise ValueError("invalid batch worktree identity")
-            batch = cls(source, _checkout_root(source, manifest, batch_id),
+            batch = cls(source, _resume_root(source, manifest, batch_id, data.get("root")),
                         branch, tuple(Path(repo) for repo in data["repos"]))
             batch.check_ready()
             return batch
@@ -186,37 +233,62 @@ class BatchWorktree:
 
         batch_id = existing.root.parent.name if existing else uuid4().hex
         # batchId 只用于 worktree 路径；分支名按批次命名，见 batch_branch()。
-        base_branch = branch_name or f"bugfix/batch-{batch_id}"
+        # 新批次把 batchId 前 8 位带进分支名：同日重跑不撞名，残留分支也能一眼认出来。
+        # 已有批次必须沿用 existing.branch —— heads() 用同一个分支名校验每一个仓，
+        # 重新分配会让批次里出现两个分支名，check_ready() 直接 ownership check failed。
+        base_branch = f"{branch_name}-{batch_id[:8]}" if branch_name else f"bugfix/batch-{batch_id[:8]}"
         branch = existing.branch if existing else _unique_branch(tuple(source / repo for repo in locations), base_branch)
         root = existing.root if existing else _checkout_root(source, manifest, batch_id)
         all_repos = dict.fromkeys([*(existing.repos if existing else ()), *locations])
         # Parent repos must be processed before their submodules.
         batch = cls(source, root, branch, tuple(sorted(all_repos, key=lambda path: len(path.parts))))
-        created: list[Path] = []
+        # 只记录「本次真正发起过 worktree add 的仓」。前置检查保证了两件事，所以清理
+        # 可以放心撤销：分支在 add 之前不存在（branch -D 只会删我们自己建的），
+        # 目标目录在 add 之前是空的或不存在（worktree remove --force 不会删掉别人的
+        # 内容）。别人的 worktree / 分支（含上一批的 repair commit）一律不碰。
+        attempted: list[Path] = []
         created_parents: list[Path] = []
         try:
             for relative, head in added.items():
+                repo = source / relative
                 destination = root / relative
+                if _git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", check=False).strip():
+                    raise BatchStateError(
+                        f"Branch {branch} already exists in {repo}; refusing to reuse or delete it. "
+                        f"Inspect it first, then remove it yourself "
+                        f"(git -C \"{repo}\" branch -D {branch}) or rerun with a different batch."
+                    )
+                # 父仓 checkout 会为 submodule 预留一个空目录，那是合法落点；只有目录
+                # 里已经有东西（或不是目录）才拒绝。
+                if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+                    raise BatchStateError(
+                        f"Worktree destination is not empty: {destination}; refusing to overwrite it."
+                    )
                 parent = destination.parent
                 while not parent.exists():
                     created_parents.append(parent)
                     parent = parent.parent
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                _git(source / relative, "worktree", "add", "--no-track", "-b", branch, str(destination), head)
-                created.append(relative)
+                attempted.append(relative)
+                _git(repo, "worktree", "add", "--no-track", "-b", branch, str(destination), head)
             batch.check_ready()
             if manifest:
                 manifest.parent.mkdir(parents=True, exist_ok=True)
                 temp = manifest.with_suffix(".tmp")
                 temp.write_text(json.dumps({
-                    "source": str(source), "batchId": batch_id, "branch": branch,
+                    "source": str(source), "batchId": batch_id, "branch": branch, "root": str(root),
                     "repos": [repo.as_posix() for repo in batch.repos],
                 }), encoding="utf-8")
                 temp.replace(manifest)
         except BaseException:
-            for relative in reversed(created):
-                _git(source / relative, "worktree", "remove", "--force", str(root / relative), check=False)
-                _git(source / relative, "branch", "-D", branch, check=False)
+            for relative in reversed(attempted):
+                repo = source / relative
+                _git(repo, "worktree", "remove", "--force", str(root / relative), check=False)
+                _git(repo, "branch", "-D", branch, check=False)
+                # add 中途失败可能留下目录已消失的注册项；prune 只丢「目录已不在」的
+                # 注册，不动还在的 worktree。
+                if not (root / relative).exists():
+                    _git(repo, "worktree", "prune", check=False)
             for parent in created_parents:
                 try:
                     parent.rmdir()
@@ -350,3 +422,23 @@ class BatchWorktree:
             return []
         roots = {repo.parts[0] for repo in self.repos}
         return [path for path in self.root.iterdir() if path.name not in roots]
+
+    def inventory(self) -> list[dict[str, Any]]:
+        """每个源仓的 worktree 占用（只读），供报告输出。"""
+        out: list[dict[str, Any]] = []
+        for relative in self.repos:
+            repo = self.source / relative
+            text = _git(repo, "worktree", "list", "--porcelain", check=False)
+            out.append({
+                "repo": relative.as_posix(),
+                "worktrees": [line for line in text.splitlines() if line.strip()],
+            })
+        return out
+
+    def cleanup_commands(self) -> list[str]:
+        """清理命令清单（只读提示）。平台不会自动清理：补丁还要 review。"""
+        commands = [f'git -C "{self.source / relative}" worktree remove --force "{self.root / relative}"'
+                    for relative in self.repos]
+        commands += [f'git -C "{self.source / relative}" worktree prune' for relative in self.repos]
+        commands += [f'git -C "{self.source / relative}" branch -D {self.branch}' for relative in self.repos]
+        return commands

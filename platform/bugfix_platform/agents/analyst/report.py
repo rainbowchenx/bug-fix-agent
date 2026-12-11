@@ -29,6 +29,15 @@ def render_report(report: dict[str, Any]) -> str:
     ]
     if report.get("batchWorktree"):
         lines.extend([f"batchBranch: {report['batchBranch']}", f"batchWorktree: {report['batchWorktree']}", ""])
+        if note := report.get("batchWorktreeNote"):
+            lines.extend([f"batchWorktreeNote: {note}", ""])
+        for entry in report.get("batchWorktrees") or []:
+            lines.append(f"worktree list [{entry.get('repo')}]:")
+            lines.extend(f"  {line}" for line in entry.get("worktrees") or [])
+        if commands := report.get("batchWorktreeCleanup"):
+            lines.extend(["", "cleanup (run yourself when the patch has been reviewed):"])
+            lines.extend(f"  {command}" for command in commands)
+        lines.append("")
     lines.extend([f"tickets: {len(tickets)}", ""])
     for item in tickets:
         did = item.get("defectId") or ""

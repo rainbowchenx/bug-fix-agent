@@ -213,6 +213,9 @@ class AnalysisReport(BaseModel):
     skillDiscovery: list[dict[str, Any]] = Field(default_factory=list)
     batchWorktree: Optional[str] = None
     batchBranch: Optional[str] = None
+    batchWorktrees: list[dict[str, Any]] = Field(default_factory=list)
+    batchWorktreeCleanup: list[str] = Field(default_factory=list)
+    batchWorktreeNote: Optional[str] = None
     schemaVersion: Literal["0.4.0"]
     productLine: str = Field(min_length=1)
     workDir: str = Field(min_length=1)
