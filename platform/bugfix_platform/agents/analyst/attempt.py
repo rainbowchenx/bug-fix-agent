@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from uuid import uuid4
 
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
-from bugfix_platform.agents.analyst.batch_worktree import BatchStateError, BatchWorktree
+from bugfix_platform.agents.analyst.batch_worktree import BatchJoinError, BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
@@ -596,6 +596,10 @@ def _run_matched_ticket(
                     )
                     entry["deliveryError"] = reason
                     decision = decision.model_copy(update={"allowed": False, "reason": reason})
+        except BatchJoinError as err:
+            edit_ready = False
+            entry["deliveryError"] = str(err)
+            decision = decision.model_copy(update={"allowed": False, "reason": str(err)})
         except BatchStateError:
             raise
         except (OSError, ValueError, RuntimeError) as err:
@@ -677,6 +681,8 @@ def _run_matched_ticket(
             ev.evidenceId for ev in ctx.evidence if ev.source == "agent2" and ev.validity == "valid"
         })
         entry["analysisUsage"] = usage.model_dump()
+    if cost := _ticket_cost_payload(usage):
+        attempt = attempt.model_copy(update={"cost": cost})
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
         attempt = attempt.model_copy(update={"analysisToolHistory": tool_history})
     return _persist_ticket_entry(
@@ -1183,6 +1189,14 @@ def _run_fix_loop(
     entry["localization"] = loc
     if repair_usage is not None:
         entry["repairUsage"] = repair_usage.model_dump()
+    from bugfix_contracts.analysis_report import AnalysisUsage
+
+    analysis_usage = (
+        AnalysisUsage.model_validate(entry["analysisUsage"])
+        if entry.get("analysisUsage") else None
+    )
+    if cost := _ticket_cost_payload(analysis_usage, repair_usage):
+        attempt = attempt.model_copy(update={"cost": cost})
     if attempt.resolution == "patch_produced" and attempt.patchSet and attempt.patchSet.patches:
         entry["outcome"] = "patch_ready"
         files = [p.path for p in attempt.patchSet.patches]
@@ -1234,7 +1248,8 @@ def _deliver_batch_ticket(
         return attempt, entry
 
     if attempt.patchDelivery == "candidate" and entry.get("outcome") == "patch_ready":
-        if entry["verifyStatus"] in {"passed", "skipped"}:
+        # 仅 verifyStatus=passed 可自动提交；skipped/blocked/failed 一律保留诊断补丁。
+        if entry["verifyStatus"] == "passed":
             # 模型只提供技术描述；标题格式与末尾票号由程序统一写入，
             # 不接受模型自己拼的票号（实测出现过写错的）。
             message = normalize_commit_message(
@@ -1249,9 +1264,13 @@ def _deliver_batch_ticket(
                 entry["patch"]["commitMessage"] = message
                 return attempt.model_copy(update={"repairShas": repairs}), entry
         else:
+            status = entry["verifyStatus"]
             entry["deliveryError"] = (
                 "Verification of the final candidate was blocked by the environment"
-                if entry["verifyStatus"] == "blocked" else "Verification of the final candidate failed"
+                if status == "blocked"
+                else "No applicable verification ran for the final candidate"
+                if status == "skipped"
+                else "Verification of the final candidate failed"
             )
     entry.setdefault("deliveryError", "Candidate did not pass the delivery gates")
     entry["diagnosticPatch"] = {
@@ -1376,33 +1395,29 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     applicable = [
         c for c in current if c.get("result") in {"passed", "failed", "blocked"}
     ]
-    # 平台自己的检查跑不起来（缺依赖 / 缺解析器）不是补丁的问题：记进报告让用户
-    # 自己补环境，但不挡交付。模型声明却没跑成的验证仍然按 blocked 处理。
-    unexecuted = [
-        c for c in applicable if c.get("result") == "blocked" and c.get("coverage") in PLATFORM_COVERAGES
-    ]
-    if unexecuted:
+    # 适用检查全部参与门禁：blocked 记进 steps，并按汇总表挡自动提交。
+    blocked = [c for c in applicable if c.get("result") == "blocked"]
+    if blocked:
         verify["steps"] = [
             *verify["steps"],
             *(
                 f"check not executed ({c['coverage']}): {c.get('note') or 'environment missing'}"
-                for c in unexecuted
+                for c in blocked
             ),
         ]
         entry["suggestedVerify"] = verify
-    gating = [c for c in applicable if c not in unexecuted]
-    if not gating:
-        entry["verifyStatus"] = "passed" if any(c.get("result") == "passed" for c in applicable) else "skipped"
-    elif any(c.get("result") == "failed" for c in gating):
+    if not applicable:
+        entry["verifyStatus"] = "skipped"
+    elif any(c.get("result") == "failed" for c in applicable):
         entry["verifyStatus"] = "failed"
-    elif any(c.get("result") == "blocked" for c in gating):
+    elif blocked:
         entry["verifyStatus"] = "blocked"
     else:
         entry["verifyStatus"] = "passed"
     return entry
 
 
-# 平台自己的检查用这些 coverage 标记；它们跑不起来时只记录、不挡交付。
+# 平台自己的检查用这些 coverage 标记（语法 / 编译 / lint）。
 PLATFORM_COVERAGES = frozenset({"syntax", "compile", "lint"})
 
 
@@ -1517,6 +1532,18 @@ def _sideline_entry(ticket: Any) -> dict[str, Any]:
     }
 
 
+def _ticket_cost_payload(
+    analysis_usage: SdkUsage | None,
+    repair_usage: SdkUsage | None = None,
+) -> dict[str, Any] | None:
+    from bugfix_platform.sdk.billing import usage_cost_payload
+
+    combined = analysis_usage
+    if repair_usage is not None:
+        combined = repair_usage if combined is None else combined.plus(repair_usage)
+    return usage_cost_payload(combined)
+
+
 def _attempt_from_entry(
     entry: dict[str, Any],
     *,
@@ -1617,13 +1644,24 @@ def _persist_ticket_entry(
         return coerced
     except (AttemptStoreBusy, OSError, SnapshotConflict) as err:
         failed = dict(entry)
+        prior = failed.get("blockers")
+        prior_detail = prior.get("detail") if isinstance(prior, Mapping) else None
+        if isinstance(prior_detail, str) and prior_detail.strip():
+            blocker_detail = f"{prior_detail.strip()}; persist failed: {err}"
+        else:
+            blocker_detail = f"persist failed: {err}"
         failed["outcome"] = "other_blocked"
         failed["proposedFix"] = None
         failed["patch"] = None
+        failed["repairShas"] = None
+        failed["diagnosticPatch"] = None
+        failed["deliveryError"] = None
         failed["blockers"] = {
             "kind": "other_blocked",
-            "detail": f"persist failed: {err}",
+            "detail": blocker_detail,
         }
+        failed["analysisStatus"] = "incomplete"
+        failed["actionability"] = _actionability(failed, decision)
         return _coerce_ticket_entry(failed)
 
 

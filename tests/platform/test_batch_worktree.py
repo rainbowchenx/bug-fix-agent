@@ -9,11 +9,21 @@ from pathlib import Path
 import pytest
 
 from bugfix_contracts import CodeKnowledge, DefectBatch
+from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.agents.analyst import run_analyst
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.sdk.analyze import AnalyzeResult
 from bugfix_platform.sdk.fix import FixResult
 from tests.platform.test_repair_entry import _batch, _declare_commands, _emit_bash, _knowledge, _native_bash
+
+
+def _pass_platform_checks(monkeypatch) -> None:
+    """这些用例测的是 worktree/交付链路，不是语法解析器；强制平台检查通过。"""
+
+    def fake(*_args, **_kwargs):
+        return [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)]
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", fake)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -40,6 +50,7 @@ def init_repo(repo: Path, path: str, content: str) -> None:
 ])
 def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeypatch, profile, layout):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    _pass_platform_checks(monkeypatch)
     body = "function preview() { return 'BASE'; }\n"
     source = tmp_path / "source"
     if layout == "siblings":
@@ -194,7 +205,8 @@ def test_tracked_dirty_source_is_preserved_and_reported(tmp_path, monkeypatch):
     assert "state = 1" in path.read_text(encoding="utf-8")
 
 
-def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path):
+def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, monkeypatch):
+    _pass_platform_checks(monkeypatch)
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 
     source = tmp_path / "src"
@@ -278,7 +290,8 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path):
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()
 
 
-def test_line_endings_alone_do_not_block_repair(tmp_path):
+def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
+    _pass_platform_checks(monkeypatch)
     source = tmp_path / "src"
     repo = source / "app"
     repo.mkdir(parents=True)
@@ -451,6 +464,83 @@ def test_batch_branch_names_the_batch_not_the_first_ticket():
     # 单票与空产品线都要可用
     assert batch_branch("", 1, now=when) == "bugfix/batch-1tickets-20261202"
     assert batch_branch("line", 0, now=when).endswith("-1tickets-20261202")
+
+
+def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
+    """新仓已有批次分支时当前票 plan_only，下一票只碰健康仓仍继续。"""
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    monkeypatch.setattr(
+        "bugfix_platform.agents.analyst.attempt.validate_edit_decision",
+        lambda _ctx, _decision: [],
+    )
+    source = tmp_path / "src"
+    init_repo(source / "healthy", "route.ts", "export const route = 404;\n")
+    init_repo(source / "blocked", "route.ts", "export const route = 500;\n")
+    data = _batch().model_dump()
+    data["tickets"] = [{**data["tickets"][0], "defectId": f"D{i}"} for i in range(1, 4)]
+    data["funnel"].update(total=3, strict=3)
+    knowledge = _knowledge(source).model_dump()
+    knowledge["repoRoots"] = [{"path": name} for name in ("healthy", "blocked")]
+    knowledge["defectCodeMatches"] = [
+        {"defectId": ticket, "candidates": [{"repoPath": repo, "path": "route.ts"}]}
+        for ticket, repo in (("D1", "healthy"), ("D2", "blocked"), ("D3", "healthy"))
+    ]
+    artifact = tmp_path / "art"
+    fixes = []
+
+    def analyze(req):
+        target = "healthy" if req.ticket.defectId != "D2" else "blocked"
+        return AnalyzeResult(ok=True, source="sdk", session_id=f"s-{req.ticket.defectId}", payload={
+            **req.routed,
+            "outcome": "plan_only",
+            "rootCause": {"summary": "wrong route"},
+            "proposedFix": {"summary": "fix route", "targetFiles": [f"{target}/route.ts"]},
+            "localization": {"candidates": [
+                {"repoPath": target, "path": "route.ts", "snippet": "export const route = 404;",
+                 "why": "route state", "source": "grep"},
+            ]},
+        })
+
+    def fix(req):
+        fixes.append(req.ticket.defectId)
+        tree = Path(req.worktree_path)
+        if req.ticket.defectId == "D1":
+            (tree / "healthy" / "route.ts").write_text("export const route = 200;\n", encoding="utf-8")
+        elif req.ticket.defectId == "D3":
+            (tree / "healthy" / "route.ts").write_text("export const route = 201;\n", encoding="utf-8")
+        return FixResult(ok=True, source="sdk", payload={
+            "commitMessage": f"fix: {req.ticket.defectId}",
+            "semanticReviewStatus": "passed", "semanticReview": "ok",
+        })
+
+    foreign_holder: dict[str, str] = {}
+
+    def analyze_with_foreign(req):
+        if req.ticket.defectId == "D2":
+            manifest = artifact / ".bugfix" / "batch-worktree.json"
+            branch = json.loads(manifest.read_text(encoding="utf-8"))["branch"]
+            git(source / "blocked", "branch", branch)
+            git(source / "blocked", "checkout", branch)
+            (source / "blocked" / "foreign.ts").write_text("x\n", encoding="utf-8")
+            git(source / "blocked", "add", "--all")
+            git(source / "blocked", "commit", "-m", "foreign")
+            foreign_holder["sha"] = git(source / "blocked", "rev-parse", f"refs/heads/{branch}")
+            git(source / "blocked", "checkout", "-")
+        return analyze(req)
+
+    report = run_analyst(
+        work_dir=source, defect_batch=DefectBatch.model_validate(data),
+        code_knowledge=CodeKnowledge.model_validate(knowledge),
+        analyze_fn=analyze_with_foreign, fix_fn=fix, apply_fix=True, artifact_dir=artifact,
+    )
+    _first, blocked, _third = report.tickets
+    batch_branch = report.batchBranch
+    assert blocked.outcome == "plan_only" and blocked.repairShas is None
+    join_reason = blocked.deliveryError or (blocked.actionability or {}).get("reason", "")
+    assert "already exists" in join_reason
+    assert git(source / "blocked", "rev-parse", f"refs/heads/{batch_branch}") == foreign_holder["sha"]
+    assert fixes == ["D1", "D3"]
 
 
 def test_branch_collision_appends_sequence(tmp_path):

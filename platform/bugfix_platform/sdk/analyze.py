@@ -49,6 +49,9 @@ DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
 # 提示拦下），第 2 轮 StructuredOutput 若被 schema 拒收，还要留第 3 轮修正。
 # 2026-12-08 实测 4 次补救全部在 2 轮内耗尽。首轮按 ``offered + 1`` 扣完后必须还留得出这么多。
 SALVAGE_RESERVE_TURNS = 3
+# 已有完整候选时，只修格式/引用表示：独立上限，不占分析预算（见 P1-1）。
+FORMAT_REPAIR_MAX_ATTEMPTS = 3
+FORMAT_REPAIR_TURNS = 3
 
 
 @dataclass
@@ -94,6 +97,7 @@ class AnalyzeResult:
     read_paths: list[str] = field(default_factory=list)
     usage: AnalysisUsage | None = None
     tool_history: AnalysisToolHistory | None = None
+    format_repair_usage: Optional[dict[str, Any]] = None
 
 
 AnalyzeRunner = Callable[[AnalyzeRequest], AnalyzeResult]
@@ -305,9 +309,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         turns: Optional[int] = None,
         allow_resume: bool = True,
         output_only: bool = False,
+        charge_budget: bool = True,
     ) -> tuple[Any, str | None, int]:
         requested = turns if turns is not None else max_turns
-        if turns is None:
+        if not charge_budget:
+            # 格式纠错独立上限：不调用 offer/charge，分析余额为零时仍可修完整候选。
+            offered = max(1, min(requested, FORMAT_REPAIR_TURNS))
+        elif turns is None:
             # 首轮最坏按 ``offered + 1`` 扣（CLI 多算一个终止轮），扣完必须还剩
             # ``SALVAGE_RESERVE_TURNS + 1`` 轮 —— 而 ``offer()`` 自己还要再留 1 轮给
             # 补救轮自己的终止轮，所以这里要减 ``SALVAGE_RESERVE_TURNS + 2``。
@@ -361,18 +369,18 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         # 同时补 cli_path（包里不带 356 MB 的 claude.exe）。
         kwargs = sdk_options_env(kwargs)
         try:
-            return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
+            return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered, charge_budget
         except TypeError:
             if "resume" not in kwargs:
                 raise
             option_notes.append("resume unsupported, starting new session")
             kwargs.pop("resume", None)
             try:
-                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
+                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered, charge_budget
             except TypeError:
                 # 老版本 SDK 不认 cli_path；去掉后走它自己的 CLI 查找。
                 kwargs.pop("cli_path", None)
-                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered
+                return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered, charge_budget
 
     texts: list[str] = []
     result_text = ""
@@ -471,9 +479,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         recorder.close()
         return result
 
-    async def _messages(prompt_text: str, query_options: tuple[Any, str | None, int]):
+    async def _messages(prompt_text: str, query_options: tuple[Any, str | None, int, bool]):
         nonlocal tool_history
-        opts, resumed_session, offered = query_options
+        opts, resumed_session, offered, charge_budget = query_options
         reported = None
         startup = True
         tools.begin_query(resumed_session, tool_history)
@@ -500,10 +508,16 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             raise
         finally:
             tools.finish_query()
-            budget.charge(offered, reported)
+            if charge_budget:
+                budget.charge(offered, reported)
 
-    async def _drive(prompt_text: str, opts: tuple[Any, str | None, int], phase: str = "analysis") -> None:
+    async def _drive(
+        prompt_text: str,
+        opts: tuple[Any, str | None, int, bool],
+        phase: str = "analysis",
+    ) -> None:
         nonlocal result_text, structured, session_id, budget_stop, schema_exhausted
+        charge_budget = opts[3]
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
         terminal_error: str | None = None
         async for message in _messages(prompt_text, opts):
@@ -515,7 +529,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             session_id = getattr(message, "session_id", None) or session_id
             structured = message.structured_output
             result_text = message.result or ""
-            if budget_exhausted(message):
+            if charge_budget and budget_exhausted(message):
                 budget_stop = True
                 continue
             if getattr(message, "subtype", None) == "error_max_structured_output_retries":
@@ -563,12 +577,117 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         native_schema = False
         option_notes.append("native JSON schema retries exhausted; using text JSON")
     save_responses()
+
+    from bugfix_contracts.analysis_report import FormatRepairUsage
+    from bugfix_platform.sdk.analyze_validate import (
+        feedback_prompt,
+        repair_weakened,
+        validate_analysis_candidate,
+    )
+
+    def _raw_candidate() -> dict[str, Any] | None:
+        for raw in (structured, *reversed(texts + [result_text])):
+            if candidate := parse_json_payload(raw):
+                return candidate
+        return None
+
+    def _validate(candidate: dict[str, Any]):
+        return validate_analysis_candidate(
+            req.ticket,
+            candidate,
+            routed=req.routed,
+            upstream_ids=upstream.keys(),
+            work_dir=req.work_dir,
+            architecture=req.architecture,
+            apply_fix=req.apply_fix,
+            upstream=upstream,
+        )
+
     reject_notes: list[str] = []
     parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
-    # salvage 不再只在 budget_stop 时触发：模型正常回合里输出一份「JSON 合法但
-    # 不合契约」的分析（典型是 duplicate claimId）同样值得再问一次 —— 那是一次
-    # 已经付过费的会话，直接判死太浪费。
-    if parsed is None and session_id and budget.can_start:
+    format_repair = FormatRepairUsage()
+    last_errors: list[Any] = []
+    last_candidate = _raw_candidate()
+
+    # 已有完整 JSON 候选但引用/契约不合格：定向纠错，不占分析预算。
+    # 无 JSON（真没输出）才走旧 salvage，仍计入分析预算。
+    validation = _validate(last_candidate) if last_candidate is not None else None
+    if validation is not None and validation.valid:
+        merged = validation.payload or {}
+    elif last_candidate is not None and session_id:
+        option_notes.append("directed format repair")
+        previous = last_candidate
+        last_errors = list(validation.errors) if validation is not None else []
+        identical_errors = 0
+        analysis_turns_before = tools.usage.turns
+        for attempt in range(1, FORMAT_REPAIR_MAX_ATTEMPTS + 1):
+            if not last_errors and validation is not None and not validation.valid:
+                last_errors = list(validation.errors)
+            if not last_errors:
+                break
+            prompt_text = feedback_prompt(previous, last_errors)
+            repair_opts = _make_options(
+                resume=session_id,
+                turns=FORMAT_REPAIR_TURNS,
+                output_only=True,
+                charge_budget=False,
+            )
+            try:
+                anyio.run(
+                    _drive,
+                    prompt_text,
+                    repair_opts,
+                    f"analysis format repair {attempt}",
+                )
+            except Exception as err:  # noqa: BLE001
+                recorder.error(err)
+                reject_notes.append(f"format repair failed: {err}")
+                break
+            format_repair.attempts = attempt
+            # 纠错轮次按本次 offer 计数（同会话累计账单不会增加 analysisUsage.turns）。
+            format_repair.turns += repair_opts[2]
+            repaired = _raw_candidate()
+            if repaired is None:
+                identical_errors += 1
+                if identical_errors >= 2:
+                    break
+                continue
+            if problems := repair_weakened(previous, repaired):
+                reject_notes.append("format repair rejected: " + "; ".join(problems[:2]))
+                break
+            validation = _validate(repaired)
+            previous = repaired
+            last_candidate = repaired
+            if validation.valid:
+                format_repair.recovered = True
+                parsed = validation.raw
+                merged = validation.payload or {}
+                option_notes.append(f"format repaired after {attempt} attempt(s)")
+                break
+            new_errors = list(validation.errors)
+            if [err.path for err in new_errors] == [err.path for err in last_errors] and [
+                err.actual for err in new_errors
+            ] == [err.actual for err in last_errors]:
+                identical_errors += 1
+            else:
+                identical_errors = 0
+            last_errors = new_errors
+            if identical_errors >= 2:
+                break
+        # 纠错轮次从 analysisUsage.turns 剥离，单独记入 formatRepairUsage。
+        tools.usage.turns = analysis_turns_before
+        if not format_repair.recovered:
+            merged = None
+            parsed = None
+            if last_errors:
+                reject_notes.extend(
+                    f"{err.path}: {err.message}" for err in last_errors[:2]
+                )
+    else:
+        merged = None
+
+    # 没有任何可纠错的 JSON 候选时，保留旧 salvage（仍占分析预算）。
+    if parsed is None and merged is None and session_id and budget.can_start and last_candidate is None:
         salvage_texts: list[str] = []
 
         async def _salvage() -> None:
@@ -601,64 +720,41 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         )
         reject_notes = retry_notes or reject_notes
         if parsed is not None:
-            # 首次输出违规、salvage 才拿到合规内容 —— 记下来，好统计这类频率。
             option_notes.append("salvaged after first response was unusable")
+            validation = _validate(parsed)
+            if validation.valid:
+                merged = validation.payload or {}
+            else:
+                parsed = None
+                reject_notes.extend(f"{err.path}: {err.message}" for err in validation.errors[:2])
 
-    if parsed is None:
+    if merged is None and parsed is not None:
+        validation = _validate(parsed)
+        if validation.valid:
+            merged = validation.payload or {}
+        else:
+            parsed = None
+            reject_notes.extend(f"{err.path}: {err.message}" for err in validation.errors[:2])
+
+    if merged is None:
         detail = "sdk returned no parseable JSON analysis"
         if schema_exhausted:
             detail += " after native schema retries and format recovery"
         if reject_notes:
-            # 说清楚到底是「没给 JSON」还是「给了但违反契约」。
             unique = list(dict.fromkeys(reject_notes))
             detail = "sdk analysis unusable: " + "; ".join(unique[:2])
+        if format_repair.attempts:
+            detail = (
+                f"contract_rejected after {format_repair.attempts} format repair attempt(s); "
+                + detail
+            )
         if not budget.can_start:
             detail += "; ticket SDK turn budget exhausted"
-        return finish(_blocked_analyze(req, detail))
+        blocked = finish(_blocked_analyze(req, detail))
+        blocked.format_repair_usage = format_repair.model_dump()
+        blocked.payload["formatRepairUsage"] = format_repair.model_dump()
+        return blocked
 
-    # ``questions`` 契约是 ``list[Question] | None``，schema 也放行 null：
-    # 模型没有未决问题时返回 null 是合规的，不能当成"缺字段"打回。
-    # 只有 ``claims`` 必须真的是数组（它在契约里就是 list，无 None 分支）。
-    def _quality_ok(node: Any) -> bool:
-        if not isinstance(node, dict):
-            return False
-        if not isinstance(node.get("claims"), list):
-            return False
-        return node.get("questions") is None or isinstance(node.get("questions"), list)
-
-    root_shape = (parsed or {}).get("rootCause") or {}
-    if not _quality_ok(root_shape):
-        initial = parsed
-        option_notes.append("quality fields missing; bounded format repair")
-        try:
-            if budget.can_start:
-                anyio.run(_drive,
-                    "Return the same analysis with rootCause.claims and rootCause.questions arrays. "
-                    "Do not invent certainty. Classify unresolved blockers and preserve user target. "
-                    + json.dumps(parsed, ensure_ascii=False),
-                    _make_options(resume=session_id, turns=2, output_only=True), "analysis format repair")
-                parsed = _parse_session_json(structured, texts + [result_text], upstream_ids=upstream.keys()) or initial
-        except Exception as err:
-            recorder.error(err)
-        root_shape = (parsed or {}).get("rootCause") or {}
-        if not _quality_ok(root_shape):
-            return finish(_blocked_analyze(req, "analysis incomplete: missing structured claims/questions after format repair"))
-
-    try:
-        merged = _merge_with_routed(
-            req.routed,
-            parsed,
-            work_dir=req.work_dir,
-            architecture=req.architecture,
-            apply_fix=req.apply_fix,
-            upstream=upstream,
-        )
-    except (ValueError, TypeError, AttributeError) as err:
-        return finish(_blocked_analyze(req, f"invalid analysis fields during merge: {err}"))
-    # 结构由 CLI --json-schema 在生成阶段保证；这里只做程序侧填充后的最终核对，
-    # 留痕便于发现「schema 放行但契约仍拒绝」的偏差，不再回灌模型。
-    if remaining := _contract_violations(req, merged):
-        return finish(_blocked_analyze(req, "contract violations: " + "; ".join(remaining[:2])))
     for candidate in (merged.get("localization") or {}).get("candidates") or []:
         if tools.is_graph_quote(candidate):
             candidate.update(source="codegraph", snippetSource="verified_codegraph")
@@ -667,9 +763,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         detail_bits.append("partial=true; reason=max_turns")
     detail_bits.extend(option_notes)
     detail = "; ".join(detail_bits) or None
-    return finish(AnalyzeResult(
+    result = AnalyzeResult(
         ok=True, payload=merged, source="sdk", detail=detail, session_id=session_id,
-    ))
+        format_repair_usage=format_repair.model_dump() if format_repair.attempts else None,
+    )
+    if format_repair.attempts:
+        result.payload["formatRepairUsage"] = format_repair.model_dump()
+    return finish(result)
 
 
 def analyze_schema_enabled() -> bool:
@@ -804,6 +904,12 @@ def _parse_session_json(
 
 
 def _normalize_payload(data: dict[str, Any], upstream_ids: Collection[str] = ()) -> dict[str, Any]:
+    from bugfix_platform.sdk.analyze_refs import coerce_string_lists, normalize_analysis_refs
+
+    # 先收齐引用字段的表示差异（裸字符串 / 无歧义逗号串），再做证据资格判定与
+    # normalize_root。否则 ``evidenceRefs: "candidate:1"`` 会被当成字符序列逐字校验，
+    # ``relatedClaimIds: "C5,C7"`` 会被当成单个不存在的 claim ID。
+    data = normalize_analysis_refs(coerce_string_lists(dict(data)), upstream_ids=upstream_ids)
     out: dict[str, Any] = {}
     if "outcome" in data and isinstance(data["outcome"], str):
         out["outcome"] = data["outcome"]
@@ -817,8 +923,14 @@ def _normalize_payload(data: dict[str, Any], upstream_ids: Collection[str] = ())
         claims=[]
         for original in root.get("claims") or []:
             claim=dict(original)
-            if claim.get("status") == "supported" and not all(str(ref).split(":",1)[0] in allowed_refs or str(ref) in allowed_refs for ref in claim.get("evidenceRefs") or []):
+            refs = claim.get("evidenceRefs") or []
+            if isinstance(refs, str):
+                refs = [refs] if refs.strip() else []
+            if claim.get("status") == "supported" and not all(
+                str(ref).split(":", 1)[0] in allowed_refs or str(ref) in allowed_refs for ref in refs
+            ):
                 claim["status"]="unverified"
+            claim["evidenceRefs"] = list(refs)
             claims.append(claim)
         if "claims" in root:
             root["claims"]=claims

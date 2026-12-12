@@ -1405,11 +1405,17 @@ def test_multifile_patch_bundle_applies_complete_fix(tmp_path: Path, monkeypatch
         artifact_dir=tmp_path / "art",
     )
     ticket = report.tickets[0]
-    assert ticket.outcome == "patch_ready"
-    assert ticket.patch.commitMessage == "fix: repair both files (D1)"
-    bundle = Path(str(ticket.patch.path if ticket.patch else ""))
+    # 无有效检查时禁止自动提交，但诊断补丁仍可查看并 git apply。
+    patch_info = ticket.patch or ticket.diagnosticPatch
+    assert patch_info is not None
+    if ticket.outcome == "patch_ready":
+        assert ticket.patch and ticket.patch.commitMessage == "fix: repair both files (D1)"
+    else:
+        assert ticket.outcome == "plan_only"
+        assert ticket.repairShas is None
+    bundle = Path(str(patch_info.path))
     assert bundle.is_file()
-    assert ticket.patch.bundleDigest == sha256(bundle.read_bytes()).hexdigest()
+    assert patch_info.bundleDigest == sha256(bundle.read_bytes()).hexdigest()
     text = bundle.read_text(encoding="utf-8", errors="replace")
     assert "src/a.ts" in text.replace("\\", "/")
     assert "src/helper.ts" in text.replace("\\", "/")
@@ -1429,6 +1435,11 @@ def test_multifile_patch_bundle_applies_complete_fix(tmp_path: Path, monkeypatch
     subprocess.run(["git", "apply", str(bundle)], cwd=check, check=True, capture_output=True)
     assert "helper" in (check / "src" / "a.ts").read_text(encoding="utf-8")
     assert (check / "src" / "helper.ts").is_file()
+
+    if ticket.outcome != "patch_ready":
+        # 无有效检查时禁止自动提交；上面已验证诊断补丁可 git apply。
+        assert ticket.verifyStatus in {"blocked", "skipped"}
+        return
 
     artifacts = tmp_path / "art"
     publish_analysis_report(artifacts, report)

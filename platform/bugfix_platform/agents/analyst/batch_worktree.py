@@ -27,6 +27,10 @@ class BatchStateError(RuntimeError):
     """The next ticket cannot safely reuse this checkout."""
 
 
+class BatchJoinError(RuntimeError):
+    """A new repository could not join the batch; the existing checkout is unchanged."""
+
+
 def _git(path: Path, *args: str, check: bool = True, stdin: bytes | None = None) -> str:
     # ``core.longpaths`` 用 ``-c`` 逐次传，不写进用户仓的 config：平台不该改别人的
     # 仓配置，而 Windows 上 checkout 深路径时 git 自己就会撞 MAX_PATH。
@@ -61,6 +65,28 @@ def _gitlinks(path: Path, head: str) -> dict[Path, str]:
 _ROOT_ENV = "BUGFIX_WORKTREE_ROOT"
 
 
+def _inside_source_tree(path: Path, source: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(source.resolve())
+    except ValueError:
+        return False
+
+
+def _worktree_base(source: Path) -> Path | None:
+    override = (os.environ.get(_ROOT_ENV) or "").strip()
+    if not override:
+        return None
+    base = Path(override).expanduser()
+    if not base.is_absolute():
+        return None
+    base = base.resolve()
+    if _inside_source_tree(base, source):
+        raise ValueError(
+            f"{_ROOT_ENV} must not point inside the source work tree: {base}"
+        )
+    return base
+
+
 def _checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
     """批次 worktree 的落点：尽量短，且不写进源仓。
 
@@ -69,15 +95,16 @@ def _checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
     目录上限（MAX_PATH 260 − 12）上，``git worktree add`` 直接 ``Filename too long``。
     所以目录名只取 batchId 前 8 位，并允许 ``BUGFIX_WORKTREE_ROOT`` 指到更短的根
     （如 ``C:\\bt``）。
+
+    新建批次时 ``BUGFIX_WORKTREE_ROOT`` 优先于外置产物旁的 ``batches/`` 落点；resume
+    走 ``_resume_root()`` 读 manifest，不经过这里。
     """
     short = batch_id[:8]
+    if base := _worktree_base(source):
+        return base / short / "worktree"
     if manifest and not manifest.is_relative_to(source):
         return manifest.parent / "batches" / short / "worktree"
-    override = (os.environ.get(_ROOT_ENV) or "").strip()
-    base = Path(override).expanduser() if override else Path(gettempdir()).resolve() / "bt"
-    if not base.is_absolute():
-        base = Path(gettempdir()).resolve() / "bt"
-    return base / short / "worktree"
+    return Path(gettempdir()).resolve() / "bt" / short / "worktree"
 
 
 def _legacy_checkout_root(source: Path, manifest: Path | None, batch_id: str) -> Path:
@@ -146,6 +173,45 @@ def batch_branch(product_line: str, tickets: int, *, now: datetime | None = None
     return "bugfix/" + "-".join(parts)
 
 
+def _branch_head(repo: Path, branch: str) -> str:
+    return _git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", check=False).strip()
+
+
+def _delete_branch_if(repo: Path, branch: str, expected: str) -> bool:
+    """Remove a branch only when it still points at the baseline we used for add."""
+    current = _branch_head(repo, branch)
+    if not current:
+        return True
+    if current != expected:
+        return False
+    _git(repo, "branch", "-D", branch, check=False)
+    return True
+
+
+def _source_heads(source: Path, repos: tuple[Path, ...]) -> dict[str, str]:
+    return {
+        relative.as_posix(): _git(source / relative, "rev-parse", "HEAD").strip()
+        for relative in repos
+    }
+
+
+def _join_recoverable(
+    *,
+    existing: BatchWorktree,
+    existing_heads: dict[str, str],
+    pre_source_heads: dict[str, str],
+) -> bool:
+    try:
+        if existing.check_ready() != existing_heads:
+            return False
+    except RuntimeError:
+        return False
+    for key, sha in pre_source_heads.items():
+        if _git(existing.source / Path(key), "rev-parse", "HEAD").strip() != sha:
+            return False
+    return True
+
+
 def _unique_branch(repos: tuple[Path, ...], base: str) -> str:
     """Choose a branch name that's available in every selected repository."""
     for index in range(1, 1000):
@@ -202,7 +268,13 @@ class BatchWorktree:
             # Normal platform runs discover Git repositories before reaching Agent3.
             return None
 
-        existing_heads = existing.check_ready() if existing else {}
+        if existing:
+            try:
+                existing_heads = existing.check_ready()
+            except RuntimeError as err:
+                raise BatchStateError(str(err)) from err
+        else:
+            existing_heads = {}
         locations: dict[Path, str] = {}
 
         def wanted(relative: Path) -> bool:
@@ -248,16 +320,27 @@ class BatchWorktree:
         # 内容）。别人的 worktree / 分支（含上一批的 repair commit）一律不碰。
         attempted: list[Path] = []
         created_parents: list[Path] = []
+        join_heads = dict(locations)
+        pre_source_heads = _source_heads(source, tuple(Path(p) for p in join_heads))
+        branch_conflict = (
+            "Branch {branch} already exists in {repo}; refusing to reuse or delete it. "
+            "Inspect it first, then remove it yourself "
+            '(git -C "{repo}" branch -D {branch}) or rerun with a different batch.'
+        )
         try:
             for relative, head in added.items():
                 repo = source / relative
                 destination = root / relative
-                if _git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", check=False).strip():
-                    raise BatchStateError(
-                        f"Branch {branch} already exists in {repo}; refusing to reuse or delete it. "
-                        f"Inspect it first, then remove it yourself "
-                        f"(git -C \"{repo}\" branch -D {branch}) or rerun with a different batch."
-                    )
+                if _branch_head(repo, branch):
+                    msg = branch_conflict.format(branch=branch, repo=repo)
+                    if existing is not None and relative.as_posix() not in existing_heads:
+                        if _join_recoverable(
+                            existing=existing,
+                            existing_heads=existing_heads,
+                            pre_source_heads=pre_source_heads,
+                        ):
+                            raise BatchJoinError(msg)
+                    raise BatchStateError(msg)
                 # 父仓 checkout 会为 submodule 预留一个空目录，那是合法落点；只有目录
                 # 里已经有东西（或不是目录）才拒绝。
                 if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -280,11 +363,14 @@ class BatchWorktree:
                     "repos": [repo.as_posix() for repo in batch.repos],
                 }), encoding="utf-8")
                 temp.replace(manifest)
-        except BaseException:
+        except BaseException as err:
+            rollback_ok = True
             for relative in reversed(attempted):
                 repo = source / relative
+                head = join_heads[relative]
                 _git(repo, "worktree", "remove", "--force", str(root / relative), check=False)
-                _git(repo, "branch", "-D", branch, check=False)
+                if not _delete_branch_if(repo, branch, head):
+                    rollback_ok = False
                 # add 中途失败可能留下目录已消失的注册项；prune 只丢「目录已不在」的
                 # 注册，不动还在的 worktree。
                 if not (root / relative).exists():
@@ -294,6 +380,18 @@ class BatchWorktree:
                     parent.rmdir()
                 except OSError:
                     pass
+            if (
+                existing is not None
+                and attempted
+                and rollback_ok
+                and not isinstance(err, BatchStateError)
+                and _join_recoverable(
+                    existing=existing,
+                    existing_heads=existing_heads,
+                    pre_source_heads=pre_source_heads,
+                )
+            ):
+                raise BatchJoinError(str(err)) from err
             raise
         return batch
 
@@ -437,8 +535,8 @@ class BatchWorktree:
 
     def cleanup_commands(self) -> list[str]:
         """清理命令清单（只读提示）。平台不会自动清理：补丁还要 review。"""
-        commands = [f'git -C "{self.source / relative}" worktree remove --force "{self.root / relative}"'
-                    for relative in self.repos]
-        commands += [f'git -C "{self.source / relative}" worktree prune' for relative in self.repos]
-        commands += [f'git -C "{self.source / relative}" branch -D {self.branch}' for relative in self.repos]
-        return commands
+        ordered = sorted(self.repos, key=lambda repo: len(repo.parts), reverse=True)
+        return [
+            f'git -C "{self.source / relative}" worktree remove "{self.root / relative}"'
+            for relative in ordered
+        ]

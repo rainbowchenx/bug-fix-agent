@@ -38,7 +38,7 @@
 | `note` | string | 试跑结论、脚本改写的说明 |
 | `files` | string | 非空时执行前把仓内匹配该 glob 的文件显式追加到命令末尾。显式列文件是因为工具对不存在的目录会静默成功 |
 
-判定口径：Agent-3 对改动前 / 改动后各跑一遍，**只有新增的问题才算失败**；比较前去掉行列号，并把输出里源仓 / worktree 各自的仓根路径换成同一占位符（eslint 等打印绝对路径），存量 lint 报错不挡交付。失败结果作为复核意见回传给模型重修（与语义复核共用最多 3 轮改码），仍不过则补丁降为诊断补丁、`verifyStatus=failed`。检查跑不起来记为 `blocked`，写进 `suggestedVerify.commands` 和 `suggestedVerify.steps`，不挡交付。
+判定口径：Agent-3 对改动前 / 改动后各跑一遍，**只有新增的问题才算失败**；比较前去掉行列号，并把输出里源仓 / worktree 各自的仓根路径换成同一占位符（eslint 等打印绝对路径）。两侧都有效执行时，存量 lint 报错可记为通过（备注说明）。失败结果作为复核意见回传给模型重修（与语义复核共用最多 3 轮改码），仍不过则补丁降为诊断补丁、`verifyStatus=failed`。检查跑不起来（缺工具、缺配置、启动失败、超时、非零且无诊断）记为 `blocked`，写进 `suggestedVerify.commands` 和 `suggestedVerify.steps`，**挡自动提交**。子进程 PATH 只临时加入项目 `node_modules/.bin`，不改系统环境、不联网装包。自动提交仅当 `verifyStatus=passed`（至少一项有效检查，且所有适用检查通过或仅有可确认的存量问题）；`blocked` / `skipped` / `failed` 一律保留诊断补丁、不写 `repairShas`。
 
 ### defectCodeMatches[]
 

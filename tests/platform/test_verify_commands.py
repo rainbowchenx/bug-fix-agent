@@ -148,7 +148,7 @@ def test_trial_run_reports_passed_failed_and_blocked(tmp_path: Path):
     repo = _repo(tmp_path, scripts={}, dev={})
     commands = [
         VerifyCommand(id="ok", kind="syntax", command=f'"{sys.executable}" -c "print(1)"'),
-        VerifyCommand(id="bad", kind="lint", command=f'"{sys.executable}" -c "raise SystemExit(2)"'),
+        VerifyCommand(id="bad", kind="lint", command=f'"{sys.executable}" -c "print(\\"file.js:1:1: error bad\\"); raise SystemExit(2)"'),
         VerifyCommand(id="missing", kind="compile", command="bugfix-no-such-tool --version"),
         VerifyCommand(id="timeout", kind="compile", command=f'"{sys.executable}" -c "import time; time.sleep(5)"'),
     ]
@@ -228,3 +228,42 @@ def run_cartographer_baseline(work_dir: Path, repo: Path) -> CodeKnowledge:
         "verifyCommands": [c.model_dump() for c in detect_verify_commands(work_dir, [repo])],
     })
 
+
+def test_run_command_puts_local_bin_on_subprocess_path(tmp_path):
+    """全局 PATH 没有 eslint 时，仍应走到仓库 node_modules/.bin 里的 stub。"""
+    import os
+    from pathlib import Path
+    from bugfix_platform.agents.cartographer.verify import run_command
+
+    repo = tmp_path / "app"
+    bin_dir = repo / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    marker = repo / "eslint-ran.txt"
+    if os.name == "nt":
+        stub = bin_dir / "eslint.cmd"
+        stub.write_text(f"@echo off\r\necho ran> \"{marker}\"\r\nexit /b 0\r\n", encoding="ascii")
+    else:
+        stub = bin_dir / "eslint"
+        stub.write_text(f"#!/bin/sh\necho ran > '{marker}'\n", encoding="utf-8")
+        stub.chmod(0o755)
+    # 清掉可能命中的全局 eslint
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
+    env["PATH"] = str(tmp_path / "empty-path")
+    (tmp_path / "empty-path").mkdir()
+    # process_env 会把 .bin 插到 PATH 前面；这里通过 run_command 的默认行为验证。
+    status, code, _ = run_command("eslint src", repo, repo_root=repo, env={"CI": "1"})
+    # 覆盖 PATH 时仍要能找到本地 stub：run_command 自己拼 PATH。
+    assert status == "passed" and code == 0
+    assert marker.is_file()
+
+
+def test_identical_startup_failure_is_blocked_not_preexisting(tmp_path):
+    from bugfix_contracts.code_knowledge import VerifyCommand
+    from bugfix_platform.agents.analyst.verify import command_check
+
+    source = tmp_path / "src"
+    checkout = tmp_path / "wt"
+    source.mkdir(); checkout.mkdir()
+    cmd = VerifyCommand(id="lint", kind="lint", command="bugfix-no-such-linter src")
+    run = command_check(cmd, checkout, source, tmp_path / "scratch")
+    assert run.result == "blocked"

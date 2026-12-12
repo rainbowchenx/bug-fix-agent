@@ -6,8 +6,10 @@ JS / TS / Vue 基础语法检查。worktree 里没有 node_modules，检查期�
 
 判定口径（与存量问题对比）：
 
-- 改动前跑一次、改动后跑一次，**只有新增的问题才算失败**；存量 lint 报错不挡交付。
-- 检查跑不起来（缺工具、缺解析器、超时）记为 ``blocked``，写进报告，不挡交付。
+- 改动前跑一次、改动后跑一次，**只有新增的问题才算失败**；两侧都有效执行时，
+  存量 lint 报错可以记为通过（备注说明）。
+- 检查跑不起来（缺工具、缺解析器、启动失败、超时、非零且无诊断）记为
+  ``blocked``，**挡自动提交**。
 """
 
 from __future__ import annotations
@@ -214,6 +216,21 @@ def _added_problems(before: str, after: str) -> list[str]:
     return out
 
 
+def _recognizable_diagnostics(output: str) -> bool:
+    """输出里是否有可比较的诊断行（而不是空输出或纯启动失败）。"""
+    return bool(_problems(output or ""))
+
+
+def _executed(outcome: tuple[str, int | None, str]) -> bool:
+    """两侧都真正跑起来了才允许做存量比较。"""
+    status, _code, text = outcome
+    if status == "blocked":
+        return False
+    if status == "failed" and not _recognizable_diagnostics(text):
+        return False
+    return True
+
+
 def command_check(
     command: VerifyCommand, checkout: Path, source: Path, scratch: Path, *,
     timeout: int = 300,
@@ -221,9 +238,9 @@ def command_check(
     """在 worktree 上跑一条仓级检查命令，与源仓（改动前）的结果对比。
 
     - 改动后通过 → passed
-    - 改动前就失败、改动后没有新增问题 → 视为存量问题，不挡交付（备注说明）
+    - 两侧都有效执行、改动前就失败、改动后没有新增问题 → 存量通过（备注说明）
     - 改动后出现改动前没有的问题 → failed
-    - 两次里任一次跑不起来 → blocked
+    - 任一次未有效执行（缺工具/配置/启动失败/超时/无诊断的非零）→ blocked，挡自动提交
     """
     scratch.mkdir(parents=True, exist_ok=True)
     log = scratch / "check.log"
@@ -231,25 +248,30 @@ def command_check(
     after: tuple[str, int | None, str] | None = None
     for label, root in (("before", source), ("after", checkout)):
         cwd = _command_root(root, command)
+        repo_root = root if command.repoPath in {"", "."} else root / command.repoPath
         expanded, problem = (None, f"cwd does not exist") if not cwd.is_dir() else expand(command, cwd)
         if problem or expanded is None:
             outcome = ("blocked", None, problem or "cwd does not exist")
         else:
-            outcome = run_command(expanded, cwd, timeout=timeout, env={"CI": "1"})
+            outcome = run_command(
+                expanded, cwd, timeout=timeout, env={"CI": "1"}, repo_root=repo_root,
+            )
         if label == "before":
             before = outcome
         else:
             after = outcome
     assert after is not None and before is not None
+    executed = _executed(before) and _executed(after)
     added = _added_problems(
         _without_root(before[2], _command_root(source, command)),
         _without_root(after[2], _command_root(checkout, command)),
-    ) if "blocked" not in (before[0], after[0]) else []
-    if "blocked" in (before[0], after[0]):
+    ) if executed else []
+    if not executed:
         result = "blocked"
         note = "check could not be executed: " + "; ".join(
-            f"{label}: {_first_line(outcome[2]) or outcome[0]}" for label, outcome in (("before", before), ("after", after))
-            if outcome[0] == "blocked"
+            f"{label}: {_first_line(outcome[2]) or outcome[0]}"
+            for label, outcome in (("before", before), ("after", after))
+            if not _executed(outcome)
         )
     elif after[0] == "passed":
         result, note = "passed", ""

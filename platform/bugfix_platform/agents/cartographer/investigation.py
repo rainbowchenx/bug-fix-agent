@@ -100,16 +100,18 @@ def _integration_digest(req: CartographyRequest) -> str:
 
 
 def _aggregate_billing(records: list[dict]) -> dict:
+    from bugfix_platform.sdk.billing import aggregate_group_costs
+
     sdk_rows = [row for row in records if row.get("sdkLaunched")]
     costs = [r.get("cost") for r in sdk_rows]
     turns = [r.get("turns") for r in sdk_rows]
-    if sdk_rows and any(c is None for c in costs):
-        return {"aggregate": "unknown"}
-    payload = {"aggregate": "sum" if sdk_rows else "none"}
-    if sdk_rows and all(isinstance(c, (int, float)) for c in costs):
-        payload["cost"] = float(sum(costs))
+    payload = aggregate_group_costs(costs) if sdk_rows else {"aggregate": "none"}
     if sdk_rows and all(isinstance(t, int) for t in turns):
         payload["turns"] = int(sum(turns))
+    elif sdk_rows:
+        known_turns = [t for t in turns if isinstance(t, int)]
+        if known_turns:
+            payload["turns"] = int(sum(known_turns))
     return payload
 
 

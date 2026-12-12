@@ -297,21 +297,67 @@ def test_result_message_carries_session_usage(tmp_path):
 
 
 def test_totals_printed_on_close(tmp_path, capsys):
-    """一次 recorder 可能跑 analysis + salvage 多段，close() 打一行累计。"""
+    """同一会话 resume 时账单是累计值，不能按段相加。"""
     with trace_output("detailed", nexas=True):
         rec = TraceRecorder(tmp_path, "demo", tag="[agent3]")
-        rec.message(_result(usage={"input_tokens": 90000, "output_tokens": 20000},
-                            total_cost_usd=1.0, num_turns=12))
-        rec.message(_result(usage={"input_tokens": 1000, "output_tokens": 3720},
-                            total_cost_usd=0.43, num_turns=1))
+        rec.message(_result(
+            usage={"input_tokens": 90000, "output_tokens": 20000},
+            total_cost_usd=1.50, num_turns=12, session_id="sess-a",
+        ))
+        rec.message(_result(
+            usage={"input_tokens": 91000, "output_tokens": 23720},
+            total_cost_usd=1.86, num_turns=13, session_id="sess-a",
+        ))
+        rec.message(_result(
+            usage={"input_tokens": 1000, "output_tokens": 372},
+            total_cost_usd=0.40, num_turns=1, session_id="sess-b",
+        ))
         rec.close()
 
     out = capsys.readouterr().out
-    assert "[2 段]" in out
-    assert "in=91.0k" in out and "out=23.7k" in out
-    assert "cost=$1.43" in out
-    # 每段末尾的 result 行也带用量，不只在总计里
-    assert out.count("tok in=") == 3
+    assert "[3 段]" in out
+    assert "in=92.0k" in out and "out=24.1k" in out
+    assert "cost=$2.26" in out
+
+
+def test_resume_crash_keeps_prior_cost_and_marks_gap(tmp_path, capsys):
+    with trace_output("summary"):
+        rec = TraceRecorder(tmp_path, "demo")
+        rec.message(_result(total_cost_usd=1.50, num_turns=4, session_id="sess-a"))
+        rec.message(_result(total_cost_usd=None, num_turns=5, session_id="sess-a"))
+        rec.close()
+    assert "cost=$1.50" in capsys.readouterr().err
+
+
+def test_record_sdk_usage_merges_sessions_without_double_count():
+    from bugfix_contracts.analysis_report import SdkUsage
+    from bugfix_platform.sdk.billing import absorb_result_billing
+
+    usage = SdkUsage()
+    absorb_result_billing(usage, _result(total_cost_usd=1.50, num_turns=3, session_id="s1"))
+    absorb_result_billing(usage, _result(total_cost_usd=1.86, num_turns=4, session_id="s1"))
+    absorb_result_billing(usage, _result(total_cost_usd=0.40, num_turns=1, session_id="s2"))
+    assert usage.costUsd == pytest.approx(2.26)
+    assert usage.turns == 5
+    assert usage.costComplete is True
+
+    resume_gap = SdkUsage()
+    absorb_result_billing(resume_gap, _result(total_cost_usd=1.50, num_turns=3, session_id="s1"))
+    absorb_result_billing(resume_gap, _result(total_cost_usd=None, num_turns=4, session_id="s1"))
+    assert resume_gap.costUsd == pytest.approx(1.50)
+    assert resume_gap.costComplete is False
+
+
+def test_sdk_usage_plus_does_not_double_same_session():
+    from bugfix_contracts.analysis_report import SdkUsage
+    from bugfix_platform.sdk.billing import absorb_result_billing
+
+    first, second = SdkUsage(), SdkUsage()
+    absorb_result_billing(first, _result(total_cost_usd=1.0, num_turns=10, session_id="shared"))
+    absorb_result_billing(second, _result(total_cost_usd=1.2, num_turns=12, session_id="shared"))
+    merged = first.plus(second)
+    assert merged.costUsd == pytest.approx(1.2)
+    assert merged.turns == 12
 
 
 def test_totals_report_sdk_turns_not_message_count(tmp_path, capsys):

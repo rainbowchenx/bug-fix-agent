@@ -35,7 +35,11 @@ def render_report(report: dict[str, Any]) -> str:
             lines.append(f"worktree list [{entry.get('repo')}]:")
             lines.extend(f"  {line}" for line in entry.get("worktrees") or [])
         if commands := report.get("batchWorktreeCleanup"):
-            lines.extend(["", "cleanup (run yourself when the patch has been reviewed):"])
+            lines.extend([
+                "",
+                "cleanup (run yourself when the patch has been reviewed; child repo → parent; "
+                "removing a worktree does not restore the original working tree; repair branch kept):",
+            ])
             lines.extend(f"  {command}" for command in commands)
         lines.append("")
     lines.extend([f"tickets: {len(tickets)}", ""])
@@ -52,11 +56,16 @@ def render_report(report: dict[str, Any]) -> str:
             lines.append(f"  diagnosticPatch: {diagnostic['path']}")
         lines.append(f"  analysis: {item.get('analysisStatus', 'not_executed')}; actionability: {item.get('actionability') or {}}")
         if usage := item.get("analysisUsage"):
+            cost_bit = ""
+            if usage.get("costUsd") is not None:
+                cost_bit = f" cost=${usage['costUsd']:.2f}"
+                if usage.get("costComplete") is False:
+                    cost_bit += " (partial bill)"
             lines.append(
                 f"  analysisUsage: turns={usage['turns']} ({usage['turnReports']}/{usage['sdkCalls']} SDK calls); "
                 f"tokens in={usage['inputTokens']} out={usage['outputTokens']} "
                 f"cache_read={usage['cacheReadTokens']} cache_write={usage['cacheWriteTokens']} "
-                f"({usage['usageReports']}/{usage['sdkCalls']} SDK calls); "
+                f"({usage['usageReports']}/{usage['sdkCalls']} SDK calls);{cost_bit} "
                 f"Read requests={usage['readRequests']} blocked={usage['readBlocked']} executed={usage['readCalls']} "
                 f"lines={usage['readResultLines']} bytes={usage['readResultBytes']}"
             )

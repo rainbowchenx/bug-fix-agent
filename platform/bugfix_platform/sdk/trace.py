@@ -136,15 +136,13 @@ def record_sdk_usage(usage: SdkUsage, message: Any) -> None:
     usage.sdkResults += 1
     if type(turns := getattr(message, "num_turns", None)) is int and turns >= 0:
         usage.turnReports += 1
-        usage.turns += turns
     raw = getattr(message, "usage", None)
     totals = usage_totals(raw)
     if totals:
         usage.usageReports += 1
-    usage.inputTokens += totals.get("input", 0)
-    usage.outputTokens += totals.get("output", 0)
-    usage.cacheReadTokens += totals.get("cache_read", 0)
-    usage.cacheWriteTokens += totals.get("cache_write", 0)
+    from bugfix_platform.sdk.billing import absorb_result_billing
+
+    absorb_result_billing(usage, message, totals=totals or None)
 
 
 def _format_totals(totals: dict[str, int], cost: Any = None) -> str:
@@ -202,7 +200,11 @@ class TraceRecorder:
         # 累计用量：一个 recorder 可能跑多段（analysis + salvage + repair），
         # 每段结束都有 ResultMessage，这里累加，close() 时打一行总计。
         self._usage: dict[str, int] = {}
+        self._billing_sessions: dict[str, float] = {}
+        self._session_token_totals: dict[str, dict[str, int]] = {}
+        self._session_turns: dict[str, int] = {}
         self._cost = 0.0
+        self._cost_complete = True
         self._sessions = 0
         # SDK 的 num_turns 数的是 API 往返次数；self._turn 数的是消息条数
         # （一条 AssistantMessage 只带一个块），两者差一倍，对外只报前者。
@@ -241,7 +243,7 @@ class TraceRecorder:
         """会话总量：一次 recorder 可能跑 analysis + salvage + repair 多段。"""
         if not self._sessions:
             return
-        if not self._usage and not self._cost:
+        if not self._usage and not self._cost and not self._billing_sessions:
             return
         summary = _format_totals(self._usage, self._cost)
         if not summary:
@@ -481,14 +483,38 @@ class TraceRecorder:
             usage = getattr(block, "usage", None)
             cost = getattr(block, "total_cost_usd", None)
             turns = getattr(block, "num_turns", None)
+            sid = getattr(block, "session_id", None)
             totals = usage_totals(usage)
             self._sessions += 1
             if isinstance(turns, int) and turns > 0:
-                self._sdk_turns += turns
-            for key, value in totals.items():
-                self._usage[key] = self._usage.get(key, 0) + value
+                if isinstance(sid, str) and sid:
+                    self._session_turns[sid] = turns
+                    self._sdk_turns = sum(self._session_turns.values())
+                else:
+                    self._sdk_turns += turns
+            if totals:
+                if isinstance(sid, str) and sid:
+                    self._session_token_totals[sid] = dict(totals)
+                else:
+                    for key, value in totals.items():
+                        self._usage[key] = self._usage.get(key, 0) + value
+            if self._session_token_totals:
+                rolled = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+                for session_totals in self._session_token_totals.values():
+                    for key, value in session_totals.items():
+                        rolled[key] = rolled.get(key, 0) + value
+                self._usage = rolled
             if isinstance(cost, (int, float)):
-                self._cost += cost
+                if isinstance(sid, str) and sid:
+                    self._billing_sessions[sid] = float(cost)
+                    self._cost = sum(self._billing_sessions.values())
+                else:
+                    self._cost += cost
+                    self._cost_complete = False
+            elif isinstance(sid, str) and sid and sid in self._billing_sessions:
+                self._cost_complete = False
+            elif cost is None:
+                self._cost_complete = False
             fields = {
                 "text": result_text, "structuredOutput": structured,
                 "sessionId": getattr(block, "session_id", None),

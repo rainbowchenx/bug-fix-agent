@@ -66,9 +66,16 @@ def test_snapshot_digest_matches_older_candidate_and_usage_layout():
     payload = build_snapshot_from_entry({**_entry(), "analysisUsage": {"turns": 2}}).model_dump()
     ticket = payload["ticketReport"]
     ticket.pop("repairUsage")
+    if ticket.get("formatRepairUsage") is None:
+        ticket.pop("formatRepairUsage")
     ticket["localization"]["candidates"][0].pop("evidenceId")
     for key in ("duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed"):
         ticket["analysisUsage"].pop(key)
+    for key in (
+        "costUsd", "costComplete", "costMissingSegments",
+        "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
+    ):
+        ticket["analysisUsage"].pop(key, None)
     for key in ("baselineShas", "repairShas", "diagnosticPatch", "deliveryError"):
         if ticket[key] is None:
             ticket.pop(key)

@@ -256,7 +256,60 @@ def _decode(data: bytes) -> str:
 _TOOL_PACKAGES = {"eslint": "eslint", "tsc": "typescript", "vue-tsc": "vue-tsc", "npm": None}
 
 
-def tool_available(command: str, cwd: Path) -> bool:
+def _bin_dirs(cwd: Path, repo_root: Path | None = None) -> list[Path]:
+    """从命令 cwd 向上到仓根（含），收集存在的 ``node_modules/.bin``。"""
+    stop = (repo_root or cwd).resolve()
+    found: list[Path] = []
+    current = cwd.resolve()
+    while True:
+        candidate = current / "node_modules" / ".bin"
+        if candidate.is_dir():
+            found.append(candidate)
+        if current == stop or current.parent == current:
+            break
+        if repo_root is not None and not current.is_relative_to(stop) and current != stop:
+            break
+        current = current.parent
+    return found
+
+
+def process_env(
+    cwd: Path,
+    *,
+    repo_root: Path | None = None,
+    extra: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """给检查子进程用的环境：把项目本地 ``.bin`` 插到 PATH 前面，不改系统环境。"""
+    merged = dict(os.environ)
+    bins = [str(path) for path in _bin_dirs(cwd, repo_root)]
+    if bins:
+        merged["PATH"] = os.pathsep.join([*bins, merged.get("PATH", "")])
+    merged.update(extra or {})
+    return merged
+
+
+_STARTUP_FAILURE = re.compile(
+    r"(?:not recognized as an internal or external command|"
+    r"不是内部或外部命令|"
+    r"command not found|"
+    r"No such file or directory|"
+    r"无法将“[^”]+”项识别为|"
+    r"is not recognized)",
+    re.I,
+)
+
+
+def startup_failure(output: str, exit_code: int | None) -> bool:
+    """非零退出且输出像「命令没启动」而不是 lint 诊断。"""
+    if exit_code in (None, 0):
+        return False
+    text = (output or "").strip()
+    if not text:
+        return True
+    return bool(_STARTUP_FAILURE.search(text))
+
+
+def tool_available(command: str, cwd: Path, *, repo_root: Path | None = None) -> bool:
     """命令首词（工具）在当前目录环境里能否找到。
 
     Windows 的 cmd 找不到命令时只返回 exit 1，和 lint 真实报错的退出码相同，
@@ -266,21 +319,28 @@ def tool_available(command: str, cwd: Path) -> bool:
     package = _TOOL_PACKAGES.get(tool)
     if package is None:
         return shutil.which(tool) is not None if tool != "npm" else shutil.which("npm") is not None
-    for directory in [cwd, *cwd.parents]:
+    stop = (repo_root or cwd).resolve()
+    for directory in [cwd.resolve(), *cwd.resolve().parents]:
         if (directory / "node_modules" / ".bin" / f"{tool}.cmd").is_file() or (
             directory / "node_modules" / ".bin" / tool
         ).is_file():
             return True
+        if directory == stop:
+            break
     return shutil.which(tool) is not None
 
-
 def run_command(
-    command: str, cwd: Path, *, timeout: int = 300, env: Optional[dict[str, str]] = None,
+    command: str,
+    cwd: Path,
+    *,
+    timeout: int = 300,
+    env: Optional[dict[str, str]] = None,
+    repo_root: Path | None = None,
 ) -> tuple[VerifyTrial, int | None, str]:
     """跑一条检查命令，返回 ``(结果, 退出码, 输出)``。
 
     - exit 0 → passed
-    - 非 0 → failed（检查跑起来了，报了问题）
+    - 非 0 且有可识别诊断 → failed（检查跑起来了，报了问题）
     - 工具找不到 / 启动失败 / 超时 / 命令会改文件 → blocked（环境问题，不能算通过）
     """
     # 试跑跑在用户源仓上，Agent-3 的「改动前」一遍也是。命令或它串的脚本会写文件
@@ -288,10 +348,9 @@ def run_command(
     reason = unsafe_reason(command, cwd)
     if reason:
         return "blocked", None, f"refused: command {reason}"
-    if not tool_available(command, cwd):
+    if not tool_available(command, cwd, repo_root=repo_root):
         return "blocked", None, "tool not found"
-    merged = dict(os.environ)
-    merged.update(env or {})
+    merged = process_env(cwd, repo_root=repo_root, extra=env)
     try:
         done = subprocess.run(
             command, cwd=cwd, shell=True, capture_output=True, timeout=timeout, env=merged,
@@ -301,7 +360,11 @@ def run_command(
     except OSError as err:
         return "blocked", None, str(err)
     text = _decode((done.stdout or b"") + (done.stderr or b""))
-    return ("passed" if done.returncode == 0 else "failed"), done.returncode, text
+    if done.returncode == 0:
+        return "passed", done.returncode, text
+    if startup_failure(text, done.returncode):
+        return "blocked", done.returncode, text
+    return "failed", done.returncode, text
 
 
 def trial_run(
@@ -322,7 +385,10 @@ def trial_run(
                 "trial": "blocked", "note": _join(command.note, problem),
             }))
             continue
-        trial, _code, output = run_command(expanded, cwd, timeout=timeout, env={"CI": "1"})
+        repo_root = Path(work_dir) if command.repoPath in {"", "."} else Path(work_dir) / command.repoPath
+        trial, _code, output = run_command(
+            expanded, cwd, timeout=timeout, env={"CI": "1"}, repo_root=repo_root,
+        )
         note = command.note
         if trial != "passed":
             note = _join(note, f"trial {trial}: {_first_line(output)}")

@@ -14,10 +14,15 @@ from tests.platform.test_batch_worktree import git, init_repo
 @pytest.mark.parametrize("feedback_format", ["json", "md", "named"])
 def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format):
     import claude_agent_sdk
+    from bugfix_contracts.repair import VerificationRun
 
     monkeypatch.setattr(env, "load_env_file", lambda: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(
+        "bugfix_platform.agents.analyst.attempt.platform_checks",
+        lambda *_a, **_k: [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)],
+    )
     work = _mini_repo(tmp_path)
     source = work / "src" / "preview-player.ts"
     original = "function preview() { return; }\n"
@@ -240,11 +245,16 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
     from types import SimpleNamespace
 
     import claude_agent_sdk
+    from bugfix_contracts.repair import VerificationRun
     from bugfix_platform.agents.analyst.attempt_store import load_attempt
 
     monkeypatch.setattr(env, "load_env_file", lambda: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    monkeypatch.setattr(
+        "bugfix_platform.agents.analyst.attempt.platform_checks",
+        lambda *_a, **_k: [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)],
+    )
     work = _mini_repo(tmp_path)
     paths = [f"src/stage-{i}.ts" for i in range(1, 6)]
     lines = [f"export const previewStage{i} = {i};" for i in range(1, 6)]

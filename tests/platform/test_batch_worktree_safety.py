@@ -119,7 +119,7 @@ def test_preexisting_branch_is_refused_and_never_deleted(tmp_path, monkeypatch):
     foreign_sha = git(source / "b", "rev-parse", "HEAD")
     git(source / "b", "checkout", "-")
 
-    with pytest.raises(bw.BatchStateError) as err:
+    with pytest.raises(bw.BatchJoinError) as err:
         bw.BatchWorktree.open(source, None, roots("a", "b"), create=True, resume=False,
                               branch_name="bugfix/t", targets=(Path("b"),), existing=batch)
 
@@ -256,9 +256,10 @@ def test_inventory_and_cleanup_commands_are_read_only(tmp_path, monkeypatch):
     assert any(path.resolve() == batch.root.resolve() for path in listed)
 
     commands = batch.cleanup_commands()
-    assert any("worktree remove --force" in command for command in commands)
-    assert any("worktree prune" in command for command in commands)
-    assert any(f"branch -D {batch.branch}" in command for command in commands)
+    assert any("worktree remove" in command for command in commands)
+    assert not any("--force" in command for command in commands)
+    assert not any("worktree prune" in command for command in commands)
+    assert not any("branch -D" in command for command in commands)
 
     # 只读：执行 inventory / cleanup_commands 之后什么都没变。
     assert batch.check_ready()
@@ -315,6 +316,178 @@ def test_resume_root_prefers_recorded_then_new_then_legacy(tmp_path, monkeypatch
     # manifest 记下的 root 最优先。
     recorded.mkdir(parents=True)
     assert bw._resume_root(source, None, batch_id, str(recorded)) == recorded
+
+
+def test_new_batch_prefers_env_root_over_external_artifacts(tmp_path, monkeypatch):
+    """长 TEMP + 外置产物同时存在时，显式短根仍应接新批次；深路径能检出且源仓 config 不变。"""
+    long_temp = tmp_path / ("a" * 20) / "nested" / "temp"
+    long_temp.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bw, "gettempdir", lambda: str(long_temp))
+    short_root = tmp_path / "bt"
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(short_root))
+    source = tmp_path / "src"
+    deep_file = Path(DEEP) / "worker.js"
+    electron = source / "electron"
+    (electron / deep_file).parent.mkdir(parents=True, exist_ok=True)
+    (electron / deep_file).write_text("export const worker = 1;\n", encoding="utf-8")
+    git(electron, "init")
+    git(electron, "config", "user.name", "Fixture")
+    git(electron, "config", "user.email", "fixture@example.test")
+    git(electron, "add", "--all")
+    git(electron, "commit", "-m", "deep layout")
+    art = tmp_path / "out"
+    before = git(source / "electron", "config", "--local", "--list")
+
+    batch = bw.BatchWorktree.open(
+        source, art, roots("electron"), create=True, resume=False, branch_name="bugfix/t",
+    )
+    assert batch is not None
+    assert batch.root.is_relative_to(short_root.resolve())
+    # 相对「长 TEMP + 旧 32 位 batch 目录」必须更短；绝对 248 取决于本机 TEMP 前缀长度。
+    legacy_deep = long_temp / "bugfix-batches" / ("f" * 32) / "worktree" / "electron" / DEEP
+    assert len(str(batch.root / "electron" / DEEP)) < len(str(legacy_deep))
+    assert (batch.root / "electron" / deep_file).is_file()
+    assert git(source / "electron", "config", "--local", "--list") == before
+
+    manifest = art / ".bugfix" / "batch-worktree.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert Path(data["root"]).resolve() == batch.root.resolve()
+
+    resumed = bw.BatchWorktree.open(source, art, roots("electron"), create=False, resume=True)
+    assert resumed is not None and resumed.root == batch.root
+
+
+def test_legacy_manifest_root_still_resumes_after_short_root_upgrade(tmp_path, monkeypatch):
+    """旧清单记在长路径下的 root，resume 仍优先用 manifest 里的路径。"""
+    monkeypatch.setattr(bw, "gettempdir", lambda: str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    source = tmp_path / "src"
+    init_repo(source)
+    batch_id = "abcdef1234567890"
+    legacy_root = bw._legacy_checkout_root(source, None, batch_id)
+    legacy_root.mkdir(parents=True)
+    git(source, "worktree", "add", "--no-track", "-b", "bugfix/t-abcdef12", str(legacy_root), "HEAD")
+    art = tmp_path / "art"
+    art.mkdir(parents=True)
+    manifest = art / ".bugfix" / "batch-worktree.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({
+        "source": str(source),
+        "batchId": batch_id,
+        "branch": "bugfix/t-abcdef12",
+        "root": str(legacy_root),
+        "repos": ["."],
+    }), encoding="utf-8")
+
+    resumed = bw.BatchWorktree.open(source, art, roots("."), create=False, resume=True)
+    assert resumed is not None
+    assert resumed.root == legacy_root
+    assert resumed.check_ready()
+
+
+def test_env_root_inside_source_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "src" / "nested"))
+    source = tmp_path / "src"
+    init_repo(source)
+    with pytest.raises(ValueError, match="BUGFIX_WORKTREE_ROOT"):
+        bw.BatchWorktree.open(source, None, roots("."), create=True, resume=False, branch_name="bugfix/t")
+
+
+def test_join_failure_cleans_residue_and_retry_succeeds(tmp_path, monkeypatch):
+    """新仓 add 在建分支后失败 → 清掉本次残留，已有仓不变，再次加入成功。"""
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    source = tmp_path / "src"
+    init_repo(source / "a")
+    init_repo(source / "b", "b.ts")
+    heads = {name: git(source / name, "rev-parse", "HEAD") for name in ("a", "b")}
+
+    batch = bw.BatchWorktree.open(
+        source, None, roots("a", "b"), create=True, resume=False,
+        branch_name="bugfix/t", targets=(Path("a"),),
+    )
+    assert batch is not None
+    wt_before = {name: worktrees(source / name) for name in ("a", "b")}
+
+    real_git = bw._git
+    calls = {"b": 0}
+
+    def flaky(path: Path, *args: str, check: bool = True, stdin: bytes | None = None) -> str:
+        if args[:2] == ("worktree", "add") and Path(path).name == "b":
+            calls["b"] += 1
+            if calls["b"] == 1:
+                real_git(path, "branch", args[args.index("-b") + 1], "HEAD", check=False)
+                raise RuntimeError("fatal: cannot create directory at 'x': Filename too long")
+        return real_git(path, *args, check=check, stdin=stdin)
+
+    monkeypatch.setattr(bw, "_git", flaky)
+    with pytest.raises(bw.BatchJoinError):
+        bw.BatchWorktree.open(
+            source, None, roots("a", "b"), create=True, resume=False,
+            branch_name="bugfix/t", targets=(Path("b"),), existing=batch,
+        )
+
+    monkeypatch.undo()
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    for name in ("a", "b"):
+        assert git(source / name, "rev-parse", "HEAD") == heads[name]
+        assert worktrees(source / name) == wt_before[name]
+        assert not branch_exists(source / name, batch.branch) or name == "a"
+    assert batch.check_ready()
+
+    joined = bw.BatchWorktree.open(
+        source, None, roots("a", "b"), create=True, resume=False,
+        branch_name="bugfix/t", targets=(Path("b"),), existing=batch,
+    )
+    assert joined is not None and joined.check_ready()
+    assert set(joined.repos) == {Path("a"), Path("b")}
+
+
+def test_preexisting_branch_on_new_repo_is_join_error_not_fatal(tmp_path, monkeypatch):
+    """新仓已有同名分支（独立提交）→ BatchJoinError，原分支 SHA 不变，批次仍可 check_ready。"""
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    source = tmp_path / "src"
+    init_repo(source / "a")
+    init_repo(source / "b", "b.ts")
+    batch = bw.BatchWorktree.open(
+        source, None, roots("a", "b"), create=True, resume=False,
+        branch_name="bugfix/t", targets=(Path("a"),),
+    )
+    branch = batch.branch
+    git(source / "b", "branch", branch)
+    git(source / "b", "checkout", branch)
+    (source / "b" / "extra.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    git(source / "b", "add", "--all")
+    git(source / "b", "commit", "-m", "foreign")
+    foreign = git(source / "b", "rev-parse", f"refs/heads/{branch}")
+    git(source / "b", "checkout", "-")
+
+    with pytest.raises(bw.BatchJoinError, match="already exists"):
+        bw.BatchWorktree.open(
+            source, None, roots("a", "b"), create=True, resume=False,
+            branch_name="bugfix/t", targets=(Path("b"),), existing=batch,
+        )
+    assert git(source / "b", "rev-parse", f"refs/heads/{branch}") == foreign
+    assert batch.check_ready()
+
+
+def test_dirty_existing_batch_worktree_stops_with_batch_state_error(tmp_path, monkeypatch):
+    """已有批次 worktree 脏了 → BatchStateError，不能当成可继续的 join 失败。"""
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    source = tmp_path / "src"
+    init_repo(source / "a")
+    init_repo(source / "b", "b.ts")
+    batch = bw.BatchWorktree.open(
+        source, None, roots("a", "b"), create=True, resume=False,
+        branch_name="bugfix/t", targets=(Path("a"),),
+    )
+    (batch.root / "a" / "dirty.ts").write_text("x\n", encoding="utf-8")
+
+    with pytest.raises(bw.BatchStateError):
+        bw.BatchWorktree.open(
+            source, None, roots("a", "b"), create=True, resume=False,
+            branch_name="bugfix/t", targets=(Path("b"),), existing=batch,
+        )
 
 
 def test_resume_rejects_a_relative_recorded_root(tmp_path, monkeypatch):

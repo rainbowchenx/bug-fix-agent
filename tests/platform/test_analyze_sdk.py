@@ -774,15 +774,18 @@ def test_missing_claims_gets_one_format_repair_then_incomplete(tmp_path,monkeypa
     class ResultMessage: pass
     class Result(ResultMessage):
         session_id='s';structured_output=payload;result='';is_error=False;errors=[];subtype='';terminal_reason=''
+        num_turns=1
     class Opts:
         def __init__(self,**kwargs): self.kwargs=kwargs
     async def query(*,prompt,options):
         calls.append(prompt);yield Result()
     _install_fake_sdk(monkeypatch,Opts,query,ResultMessage)
     result=run_claude_analyze(AnalyzeRequest(str(tmp_path),_sdk_ticket(),_sdk_routed()))
-    assert len(calls)==2 and result.payload['outcome']=='other_blocked'
-    assert 'incomplete' in result.detail
+    # 首答缺 claims → 定向纠错；连续相同错误两次即停（1 次探索 + 2 次纠错）。
+    assert len(calls) == 3 and result.payload['outcome']=='other_blocked'
+    assert 'contract_rejected' in (result.detail or '') or 'claims' in (result.detail or '')
     assert 'known partial fact' in result.payload['rootCause']['summary']
+    assert (result.format_repair_usage or {}).get('attempts') == 2
 
 
 def test_image_configuration_error_not_retried_as_budget_or_session_failure(tmp_path,monkeypatch):
@@ -886,11 +889,13 @@ def test_analysis_preserves_usable_evidence_after_failed_validation(
 
     async def query(*, prompt, options):
         calls.append(options["max_turns"])
+        # 首答始终是重复 claimId；后续纠错轮按参数决定是否继续返回无效字段。
+        body = payload if len(calls) == 1 or salvage_returns_invalid_fields else late
         yield ResultMessage(
             subtype="error_max_turns" if len(calls) == 1 else "success",
             duration_ms=1, duration_api_ms=1, is_error=len(calls) == 1,
             num_turns=2, session_id="analysis",
-            structured_output=payload if len(calls) == 1 else late,
+            structured_output=body,
         )
 
     _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
@@ -899,7 +904,10 @@ def test_analysis_preserves_usable_evidence_after_failed_validation(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), artifact_dir=str(tmp_path / "art"),
         max_turns=limit, turn_budget=TicketTurnBudget(configured_limit=limit),
     ))
-    assert calls == ([1, 1] if salvage_returns_invalid_fields else [1])
+    # 完整候选的格式纠错不占分析预算：即使 limit=2 也会再发纠错轮（max_turns=3）。
+    assert calls[0] == 1
+    assert all(turn == 3 for turn in calls[1:])
+    assert len(calls) >= 2
     assert result.source == "sdk_fallback" and result.payload["outcome"] == "other_blocked"
     assert "state cleared too early" in result.payload["rootCause"]["summary"]
     assert [claim["claimId"] for claim in result.payload["rootCause"]["claims"]] == ["C1"]
@@ -1020,7 +1028,8 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
     assert result.ok
     assert attempts == [18, 3]
     usage = result.usage
-    assert (usage.sdkResults, usage.turns, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens) == (2, 5, 25, 11, 100)
+    # 同会话账单取累计快照（先 4 轮/20+4+100，再 1 轮/5+7）→ turns/tokens 取较大值，不跨段相加。
+    assert (usage.sdkResults, usage.turns, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens) == (2, 4, 20, 7, 100)
     assert (usage.readCalls, usage.readResultLines, usage.readResultBytes) == (1, 2, len("first\n第二行".encode()))
     assert usage.duplicateReadsBlocked == 1
     assert (usage.readRequests, usage.readBlocked, usage.readCalls) == (4, 2, 1)

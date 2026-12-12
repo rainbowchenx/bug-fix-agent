@@ -284,7 +284,10 @@ def test_unexecutable_check_does_not_trigger_a_retry(tmp_path: Path, monkeypatch
         tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False, requests=requests,
     )
     assert len(requests) == 1
-    assert ticket.outcome == "patch_ready"
+    # 环境阻塞不触发改码重试，也不自动提交。
+    assert ticket.outcome == "plan_only"
+    assert ticket.repairShas is None
+    assert ticket.verifyStatus == "blocked"
 
 
 def test_delivery_goes_through_when_the_edit_parses(tmp_path: Path, monkeypatch):
@@ -293,10 +296,11 @@ def test_delivery_goes_through_when_the_edit_parses(tmp_path: Path, monkeypatch)
     assert ticket.verifyStatus == "passed"
 
 
-def test_unexecutable_check_is_recorded_and_does_not_block_delivery(tmp_path: Path, monkeypatch):
-    """仓里没有解析器：检查跑不起来，如实记进报告，但不挡交付。"""
+def test_unexecutable_check_is_recorded_and_blocks_delivery(tmp_path: Path, monkeypatch):
+    """仓里没有解析器：检查跑不起来，如实记进报告，并挡自动提交。"""
     ticket = _delivery(tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False)
-    assert ticket.outcome == "patch_ready" and ticket.repairShas
+    assert ticket.outcome == "plan_only" and ticket.repairShas is None
+    assert ticket.diagnosticPatch is not None
     blocked = [c for c in ticket.suggestedVerify.commands if c["result"] == "blocked"]
     assert blocked and blocked[0]["coverage"] == "syntax"
     assert any("not executed" in step and "parser not found" in step for step in ticket.suggestedVerify.steps)

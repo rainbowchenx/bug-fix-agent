@@ -127,9 +127,54 @@ class SdkUsage(BaseModel):
     outputTokens: int = 0
     cacheReadTokens: int = 0
     cacheWriteTokens: int = 0
+    costUsd: Optional[float] = None
+    costComplete: bool = True
+    costMissingSegments: int = 0
+    billingSessionCosts: dict[str, float] = Field(default_factory=dict)
+    billingSessionTurns: dict[str, int] = Field(default_factory=dict)
+    billingSessionTokens: dict[str, dict[str, int]] = Field(default_factory=dict)
 
     def plus(self, other: Self) -> Self:
-        return type(self)(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})
+        costs = dict(self.billingSessionCosts)
+        for sid, value in other.billingSessionCosts.items():
+            costs[sid] = max(costs.get(sid, 0.0), float(value))
+        turns = dict(self.billingSessionTurns)
+        for sid, value in other.billingSessionTurns.items():
+            turns[sid] = max(turns.get(sid, 0), int(value))
+        tokens = dict(self.billingSessionTokens)
+        for sid, value in other.billingSessionTokens.items():
+            tokens[sid] = dict(value)
+        counted = {
+            key: int(getattr(self, key) or 0) + int(getattr(other, key) or 0)
+            for key in self.model_dump()
+            if key not in {
+                "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
+                "costUsd", "turns", "inputTokens", "outputTokens", "cacheReadTokens",
+                "cacheWriteTokens", "costComplete",
+            } and isinstance(getattr(self, key), int)
+        }
+        merged = type(self)(
+            **counted,
+            billingSessionCosts=costs,
+            billingSessionTurns=turns,
+            billingSessionTokens=tokens,
+            costComplete=self.costComplete and other.costComplete,
+        )
+        if costs:
+            merged.costUsd = float(sum(costs.values()))
+        totals = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+        for session_totals in tokens.values():
+            for token_key, amount in session_totals.items():
+                totals[token_key] = totals.get(token_key, 0) + int(amount)
+        if turns:
+            merged.turns = int(sum(turns.values()))
+        merged.inputTokens = totals["input"]
+        merged.outputTokens = totals["output"]
+        merged.cacheReadTokens = totals["cache_read"]
+        merged.cacheWriteTokens = totals["cache_write"]
+        if merged.costMissingSegments:
+            merged.costComplete = False
+        return merged
 
 
 class AnalysisUsage(SdkUsage):
@@ -151,6 +196,15 @@ class AnalysisUsage(SdkUsage):
     reusedReferences: int = 0
     upstreamReferencesUsed: int = 0
 
+
+class FormatRepairUsage(BaseModel):
+    """完整候选的格式/引用纠错用量；不计入 analysisUsage.turns。"""
+
+    attempts: int = 0
+    turns: int = 0
+    recovered: bool = False
+
+
 class TicketReport(BaseModel):
     routeDecision: Optional[RouteDecision] = None
     @model_validator(mode="after")
@@ -167,6 +221,7 @@ class TicketReport(BaseModel):
     analysisStatus: Literal["completed", "incomplete", "not_executed"] = "not_executed"
     analysisUsage: Optional[AnalysisUsage] = None
     repairUsage: Optional[SdkUsage] = None
+    formatRepairUsage: Optional[FormatRepairUsage] = None
     sdkTurnBudgetUsed: Optional[int] = None
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)

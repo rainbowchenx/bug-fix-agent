@@ -432,11 +432,18 @@ def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, mo
     ("verification", True), ("environment", True), ("commit", False),
 ])
 def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode, omit_tool_ids):
+    from bugfix_contracts.repair import VerificationRun
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
     from bugfix_platform.agents.analyst.feedback_document import _meta
     from bugfix_platform.agents.analyst.report_store import load_or_rebuild_analysis_report
     from bugfix_platform.agents.analyst.sessions import load_latest_attempt
     from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+
+    # 本用例测的是失败票重试，不是语法解析器；强制平台检查通过，避免 P0-2 挡交付。
+    monkeypatch.setattr(
+        "bugfix_platform.agents.analyst.attempt.platform_checks",
+        lambda *_a, **_k: [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)],
+    )
     from bugfix_platform.sdk.analyze import AnalyzeResult, heuristic_analyze
     from bugfix_platform.sdk.fix import FixResult
     from tests.platform.test_batch_worktree import git, init_repo

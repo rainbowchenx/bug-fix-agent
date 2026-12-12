@@ -232,8 +232,10 @@ def run_analyst(
 
 _WORKTREE_NOTE = (
     "Patches live in the batch worktree; the source repositories were not modified. "
-    "The platform does not remove the worktree automatically so the patch can be reviewed; "
-    "run the cleanup commands yourself once you are done."
+    "The platform does not remove the worktree automatically so the patch can be reviewed. "
+    "Removing a worktree does not restore your original working tree checkout. "
+    "When you are done, run the listed cleanup commands yourself from child repository to "
+    "parent (non-forced git worktree remove). The repair branch is kept by default."
 )
 
 

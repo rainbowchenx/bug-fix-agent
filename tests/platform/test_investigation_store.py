@@ -527,7 +527,9 @@ def test_sdk_success_repairs_only_missing_or_ambiguous_tickets(tmp_path, monkeyp
     progress = json.loads((artifacts / "agent2" / "progress.json").read_text(encoding="utf-8"))
     # 补救会话的账单是累计的，直接作为该会话的总花费；不再是 unknown。
     # 地图、调查两个会话各 1 轮 + 补救 1 轮。
-    assert progress["billing"] == {"aggregate": "sum", "cost": 0.01, "turns": 4}
+    assert progress["billing"] == {
+        "aggregate": "sum", "cost": 0.01, "turns": 4, "costComplete": True,
+    }
 
 
 @pytest.mark.parametrize("limit", ["turns", "deadline", "cost", "no_session", "one_retry"])

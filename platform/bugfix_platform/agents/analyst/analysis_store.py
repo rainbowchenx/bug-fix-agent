@@ -27,7 +27,10 @@ class SnapshotConflict(ValueError):
 def snapshot_digest(payload: dict[str, Any]) -> str:
     body = {k: v for k, v in payload.items() if k != "digest"}
     if isinstance(ticket := body.get("ticketReport"), dict):
-        added_optional = {"baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage", "routeDecision"}
+        added_optional = {
+            "baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage",
+            "formatRepairUsage", "routeDecision",
+        }
         ticket = {
             key: value for key, value in ticket.items() if key not in added_optional or value is not None
         }
@@ -41,7 +44,28 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
             added_counts = {
                 "duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed",
             }
-            ticket["analysisUsage"] = {key: value for key, value in usage.items() if key not in added_counts or value}
+            billing_noise = {
+                "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
+                "costUsd", "costMissingSegments",
+            }
+            ticket["analysisUsage"] = {
+                key: value
+                for key, value in usage.items()
+                if (key not in added_counts or value)
+                and (key not in billing_noise or value)
+                and (key != "costComplete" or value is False)
+            }
+        if isinstance(usage := ticket.get("repairUsage"), dict):
+            billing_noise = {
+                "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
+                "costUsd", "costMissingSegments",
+            }
+            ticket["repairUsage"] = {
+                key: value
+                for key, value in usage.items()
+                if (key not in billing_noise or value)
+                and (key != "costComplete" or value is False)
+            }
         if isinstance(loc := ticket.get("localization"), dict) and isinstance(loc.get("candidates"), list):
             ticket["localization"] = {**loc, "candidates": [
                 {key: value for key, value in candidate.items() if key != "evidenceId" or value is not None}
