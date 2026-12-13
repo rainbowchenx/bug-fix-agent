@@ -5,7 +5,9 @@ import json
 import re
 import sys
 from contextlib import ExitStack
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -15,10 +17,11 @@ from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
 from bugfix_platform.agents.analyst.batch_worktree import BatchJoinError, BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.context import build_task_context
+from bugfix_platform.agents.analyst.disposition import NO_EDIT, disposition_gap
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
 from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_ticket, semantic_review
-from bugfix_platform.agents.analyst.report import render_report, resume_failure_reason
+from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.agents.analyst.verify import platform_checks
@@ -45,14 +48,14 @@ from bugfix_contracts.repair import (
 )
 from bugfix_platform.sdk.analyze import (
     AnalyzeRequest, AnalyzeRunner, extract_source_fragment, recover_analysis_fields,
-    resolve_analyze_max_turns,
+    analysis_budget,
 )
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, select_investigation, upstream_reference_ids,
 )
 from bugfix_platform.sdk.cartography import profile_reading_playbook
 from bugfix_platform.sdk.codegraph import CodeGraphStatus, ensure_codegraph
-from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner
+from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner, target_review_gap
 from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill
 from bugfix_platform.sdk.skill_session import SkillShellChecks
@@ -227,7 +230,7 @@ def _run_matched_ticket(
     }
     analyze_session: Optional[str] = None
     usage = None
-    turn_budget = TicketTurnBudget(configured_limit=inputs.agent3_max_turns)
+    turn_budget = analysis_budget(inputs.agent3_max_turns)
     tool_history = None
     resume_session = sess_map.get(ticket.defectId)
     previous_payload = None
@@ -275,90 +278,20 @@ def _run_matched_ticket(
             tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
-    waiting_for_feedback = bool(
+    # Keep real title-only reports and attachments available for investigation.
+    # A template with no signal cannot be repaired from a guessed symptom.
+    empty_signal = not (
+        ticket.attachmentRefs or revision
+        or any((value or "").strip().casefold() not in {"", "-", "--", "无", "暂无", "待补充", "问题待补充", "n/a", "null"}
+               for value in (ticket.title, ticket.observed, ticket.expected, ticket.steps,
+                             ticket.sourceDocument.description if ticket.sourceDocument else None))
+    )
+    waiting_for_feedback = empty_signal or bool(
         match and match.investigationDisposition == "waiting_feedback"
         and match.investigationStatus == "complete" and match.storageStatus == "saved" and match.openQuestions
         and not (revision and (revision.questionAnswers or revision.feedbackText.strip()
                                or revision.observed or revision.expected or revision.steps or revision.attachments))
     )
-    if waiting_for_feedback:
-        questions = [question for question in packet.get("openQuestions", []) if question.strip()]
-        entry.update({
-            "outcome": "needs_ticket_info", "proposedFix": None, "patch": None,
-            "rootCause": {
-                "summary": "Investigation requires additional ticket information",
-                "ruledOut": packet.get("ruledOut", []), "openQuestions": questions,
-                "questions": [{"id": f"agent2-fact-{i}", "kind": "blocking", "reason": question,
-                               "requestedEvidence": question} for i, question in enumerate(questions, 1)],
-            },
-            "blockers": {"kind": "needs_ticket_info", "detail": " ".join(questions)},
-        })
-    elif inputs.remaining is None or inputs.remaining > 0:
-        analyze_max_turns = inputs.agent3_max_turns or resolve_analyze_max_turns()
-        result = runner(
-            AnalyzeRequest(
-                work_dir=work_dir,
-                max_turns=min(8, analyze_max_turns) if ticket.pool == "needs_info" else analyze_max_turns,
-                turn_budget=turn_budget,
-                ticket=_with_local_attachments(ticket, source_root, Path(work_dir)),
-                routed=routed,
-                injected_skills=tuple(injected),
-                cartography_profile=code_knowledge.cartographyProfile,
-                architecture=code_knowledge.architecture.model_dump(),
-                reading_playbook=profile_reading_playbook(
-                    code_knowledge.cartographyProfile
-                ),
-                apply_fix=want_fix,
-                spec_atlas=spec_atlas,
-                codegraph=cg_status,
-                project_mcp=inputs.project_mcp,
-                repair_skill=inputs.repair_skill,
-                investigation=investigation,
-                investigation_packet=packet,
-                upstream_searches=upstream_searches,
-                resume_session_id=resume_session,
-                source_digest=snapshot.contentDigest,
-                tool_history=tool_history,
-                previous_attempt=previous_payload,
-                artifact_dir=out_dir,
-                shell_checks=shell_checks,
-            )
-        )
-        inputs.skill_reads.update(result.skill_reads)
-        entry.update(result.payload)
-        usage = result.usage
-        entry["analysisStatus"] = ("incomplete" if result.source == "sdk_fallback" else "completed" if result.source == "sdk" else "not_executed")
-        read_refs={str(Path(p).resolve()) for p in result.read_paths}
-        entry["attachments"]=[{"ref":ref, "availability":"available" if (source_root/ref).is_file() else "unknown",
-            "read":str((source_root/ref).resolve()) in read_refs} for ref in ticket.attachmentRefs or []]
-        inputs.analyze_sources.append(result.source)
-        analyze_session = result.session_id
-        tool_history = result.tool_history
-        _note = " ".join(str(result.detail or "").split())
-        if _note:
-            print(
-                f"[agent3] analyze={result.source}; {_note[:200]}", file=sys.stderr
-            )
-        loc = dict(entry.get("localization") or {})
-        note_bits = [x for x in [loc.get("notes"), f"analyze={result.source}"] if x]
-        if result.detail:
-            note_bits.append(result.detail)
-        loc["notes"] = "; ".join(note_bits)
-        entry["localization"] = loc
-        if inputs.remaining is not None:
-            inputs.remaining -= 1
-    entry = _persist_candidate_snippets(Path(work_dir), entry)
-
-    if not want_fix and entry.get("outcome") == "patch_ready":
-        entry["outcome"] = "plan_only"
-        entry["patch"] = None
-        if not (entry.get("proposedFix") or {}).get("summary"):
-            entry["proposedFix"] = {
-                "summary": "See rootCause; patch gated off by applyFix=false",
-                "steps": [],
-                "targetFiles": [],
-            }
-        entry["blockers"] = None
 
     def _bind_current(entry_obj: dict[str, Any], *, drifted_flag: bool):
         from bugfix_platform.agents.analyst.claims import bind_claims, evidence_aliases
@@ -377,7 +310,10 @@ def _run_matched_ticket(
                 evidenceId=evidence_id, category="code_observation", source="agent2",
                 summary=ref["claim"], path=ref["path"], repoId=ref["repoPath"],
                 revision=ref["revision"], persistentRef=f"code-knowledge.json#{evidence_id}",
-                validity="historical" if drifted_flag else "valid",
+                validity="historical" if drifted_flag else (
+                    "pending_review" if entry_obj.get("outcome") in NO_EDIT
+                    and not _substantive_quote(ref["snippet"]) else "valid"
+                ),
             )
             for evidence_id, ref in upstream.items() if evidence_id in cited
         )
@@ -397,6 +333,125 @@ def _run_matched_ticket(
         ctx_obj = ctx_obj.model_copy(update={"claims": entry_obj["rootCause"].get("claims", [])})
         aliases, _ = evidence_aliases(ctx_obj.evidence, cands, ticket.defectId)
         return ctx_obj, aliases
+
+    budget_stopped = False
+    if waiting_for_feedback:
+        questions = [question for question in packet.get("openQuestions", []) if question.strip()]
+        if empty_signal or not questions:
+            questions = ["缺少可识别的故障现象和预期行为，无法确定修复目标。"]
+        entry.update({
+            "outcome": "needs_ticket_info", "proposedFix": None, "patch": None,
+            "rootCause": {
+                "summary": "Investigation requires additional ticket information",
+                "ruledOut": packet.get("ruledOut", []), "openQuestions": questions,
+                "questions": [{"id": f"agent2-fact-{i}", "kind": "blocking", "reason": question,
+                               "requestedEvidence": question} for i, question in enumerate(questions, 1)],
+            },
+            "blockers": {"kind": "needs_ticket_info", "detail": " ".join(questions), "missingInfo": questions},
+        })
+    elif inputs.remaining is None or inputs.remaining > 0:
+        analyze_max_turns = turn_budget.remaining
+        request = AnalyzeRequest(
+            work_dir=work_dir,
+            max_turns=min(8, analyze_max_turns) if ticket.pool == "needs_info" else analyze_max_turns,
+            turn_budget=turn_budget,
+            ticket=_with_local_attachments(ticket, source_root, Path(work_dir)),
+            routed=routed,
+            injected_skills=tuple(injected),
+            cartography_profile=code_knowledge.cartographyProfile,
+            architecture=code_knowledge.architecture.model_dump(),
+            reading_playbook=profile_reading_playbook(
+                code_knowledge.cartographyProfile
+            ),
+            apply_fix=want_fix,
+            spec_atlas=spec_atlas,
+            codegraph=cg_status,
+            project_mcp=inputs.project_mcp,
+            repair_skill=inputs.repair_skill,
+            investigation=investigation,
+            investigation_packet=packet,
+            upstream_searches=upstream_searches,
+            resume_session_id=resume_session,
+            source_digest=snapshot.contentDigest,
+            tool_history=tool_history,
+            previous_attempt=previous_payload,
+            artifact_dir=out_dir,
+            shell_checks=shell_checks,
+        )
+        read_refs = set()
+        for probe in range(2):
+            try:
+                result = runner(request)
+            except Exception as err:
+                if not probe or isinstance(err, BatchStateError):
+                    raise
+                entry["analysisStatus"] = "incomplete"
+                entry["blockers"] = {"kind": "other_blocked", "detail": f"补查失败，保留先前调查。{err}"}
+                break
+            inputs.skill_reads.update(result.skill_reads)
+            budget_stopped = result.budget_stopped
+            if result.usage is not None:
+                usage = result.usage if usage is None else usage.plus(result.usage)
+            analyze_session = result.session_id or analyze_session
+            tool_history = result.tool_history or tool_history
+            read_refs.update(str(Path(p).resolve()) for p in result.read_paths)
+            prior_format = entry.get("formatRepairUsage") or {}
+            if probe and (not result.ok or result.source != "sdk"):
+                # Preserve the first pass's locations and claims as diagnostic evidence.
+                entry["analysisStatus"] = "incomplete"
+                entry["blockers"] = {"kind": "other_blocked", "detail": result.detail or "补查未完成"}
+                break
+            entry = {"defectId": ticket.defectId, "ticket": slice_ticket(ticket), **routed, **result.payload}
+            if prior_format:
+                latest = result.format_repair_usage or {}
+                entry["formatRepairUsage"] = {
+                    **prior_format, **latest,
+                    **{k: prior_format.get(k, 0) + latest.get(k, 0) for k in ("attempts", "turns")},
+                }
+            entry["analysisStatus"] = (
+                "incomplete" if not result.ok or result.source == "sdk_fallback"
+                else "completed" if result.source == "sdk" else "not_executed"
+            )
+            if result.detail:
+                print(f"[agent3] analyze={result.source}; {' '.join(result.detail.split())[:200]}", file=sys.stderr)
+            loc = dict(entry.get("localization") or {})
+            loc["notes"] = "; ".join(filter(None, [loc.get("notes"), f"analyze={result.source}", result.detail]))
+            entry["localization"] = loc
+            if (probe or entry.get("outcome") not in NO_EDIT or entry["analysisStatus"] != "completed"
+                    or budget_stopped or not turn_budget.can_start):
+                break
+            if snapshot.contentDigest and workspace_digest(Path(work_dir)) != snapshot.contentDigest:
+                break
+            # Bind a copy so candidate aliases are resolved only once in the final record.
+            candidate = deepcopy(entry)
+            checked, _ = _bind_current(candidate, drifted_flag=False)
+            gap = disposition_gap(candidate, checked, ticket, Path(work_dir))
+            if not gap:
+                break
+            request = replace(
+                request, max_turns=turn_budget.offer(4), resume_session_id=analyze_session,
+                tool_history=tool_history, disposition_recheck=gap,
+            )
+        entry["attachments"] = [
+            {"ref": ref, "availability": "available" if (source_root / ref).is_file() else "unknown",
+             "read": str((source_root / ref).resolve()) in read_refs}
+            for ref in ticket.attachmentRefs or []
+        ]
+        inputs.analyze_sources.append(result.source)
+        if inputs.remaining is not None:
+            inputs.remaining -= 1
+    entry = _persist_candidate_snippets(Path(work_dir), entry)
+
+    if not want_fix and entry.get("outcome") == "patch_ready":
+        entry["outcome"] = "plan_only"
+        entry["patch"] = None
+        if not (entry.get("proposedFix") or {}).get("summary"):
+            entry["proposedFix"] = {
+                "summary": "See rootCause; patch gated off by applyFix=false",
+                "steps": [],
+                "targetFiles": [],
+            }
+        entry["blockers"] = None
 
     drifted = bool(
         snapshot.contentDigest
@@ -442,7 +497,9 @@ def _run_matched_ticket(
         root = dict(entry.get("rootCause") or {})
         root["questions"] = [q.model_dump() for q in conv.openQuestions]
         entry["rootCause"] = root
-        if not waiting_for_feedback and conv.needsClosingPass and previous_payload and not drifted and turn_budget.can_start:
+        if (conv.needsClosingPass and previous_payload and not waiting_for_feedback
+                and entry.get("outcome") not in {"needs_ticket_info", "needs_design_input"}
+                and not drifted and turn_budget.can_start and entry.get("analysisStatus") != "incomplete"):
             close = runner(
                 AnalyzeRequest(
                     work_dir=work_dir,
@@ -478,10 +535,19 @@ def _run_matched_ticket(
             )
             if close.usage is not None:
                 usage = close.usage if usage is None else usage.plus(close.usage)
+            if close.format_repair_usage:
+                first = entry.get("formatRepairUsage") or {}
+                entry["formatRepairUsage"] = {
+                    **close.format_repair_usage,
+                    **{key: first.get(key, 0) + close.format_repair_usage[key] for key in ("attempts", "turns")},
+                }
             if close.session_id:
                 analyze_session, tool_history = close.session_id, close.tool_history
             close_root = close.payload.get("rootCause") if isinstance(close.payload.get("rootCause"), dict) else {}
-            for key in ("proposedFix", "localization", "outcome"):
+            budget_stopped = close.budget_stopped
+            if close.source == "sdk_fallback":
+                entry["analysisStatus"] = "incomplete"
+            for key in ("proposedFix", "localization", "outcome", "blockers"):
                 if key in close.payload:
                     entry[key] = close.payload[key]
             if close_root:
@@ -538,6 +604,24 @@ def _run_matched_ticket(
                 "analysisIncomplete": bool(conv.analysisIncomplete or conv.needsClosingPass),
             }
         )
+    if entry.get("outcome") in NO_EDIT:
+        entry.update(patch=None, proposedFix=None)
+        if drifted or budget_stopped or turn_budget.cost_exhausted or entry.get("analysisStatus") != "completed":
+            blocker = entry.get("blockers") or {}
+            detail = blocker.get("detail") if blocker.get("kind") == "other_blocked" else None
+            gap = detail or "分析未完整结束或源码已变化，无法确认无需改码"
+            entry["analysisStatus"] = "incomplete"
+            fallback = "other_blocked"
+        else:
+            gap = disposition_gap(entry, ctx, ticket, Path(work_dir))
+            fallback = "unlocalized"
+        if gap:
+            entry.update(outcome=fallback, blockers={"kind": fallback, "detail": gap}, confidence="low")
+            root = entry["rootCause"]
+            root["summary"] = "尚未证实的判断，仅供排查。" + (root.get("summary") or "")
+            for claim in root.get("claims") or []:
+                if claim["role"] == "conclusion":
+                    claim["status"] = "unverified"
     decision = _decision_from_entry(entry, ctx)
     gate_errors = validate_edit_decision(ctx, decision)
     if drifted:
@@ -545,6 +629,12 @@ def _run_matched_ticket(
     if warning := placeholder_warning(decision):
         loc = entry.setdefault("localization", {})
         loc["notes"] = "; ".join(filter(None, [loc.get("notes"), warning]))
+    if entry.get("outcome") in {"needs_ticket_info", "needs_design_input"}:
+        gate_errors = [*gate_errors, "missing required business information"]
+    if entry.get("outcome") not in {"plan_only", "patch_ready"}:
+        gate_errors = [*gate_errors, "no actionable local edit"]
+    if turn_budget.cost_exhausted:
+        gate_errors = [*gate_errors, "max_budget_usd"]
     if gate_errors:
         decision = EditDecision.model_validate(
             {
@@ -681,7 +771,8 @@ def _run_matched_ticket(
             ev.evidenceId for ev in ctx.evidence if ev.source == "agent2" and ev.validity == "valid"
         })
         entry["analysisUsage"] = usage.model_dump()
-    if cost := _ticket_cost_payload(usage):
+    repair_usage = SdkUsage.model_validate(entry["repairUsage"]) if entry.get("repairUsage") else None
+    if cost := _ticket_cost_payload(usage, repair_usage):
         attempt = attempt.model_copy(update={"cost": cost})
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
         attempt = attempt.model_copy(update={"analysisToolHistory": tool_history})
@@ -712,6 +803,8 @@ _OUTCOME_RESOLUTION = {
     "needs_ticket_info": "needs_information",
     "needs_test_env": "needs_environment",
     "needs_design_input": "needs_business_decision",
+    "outside_workspace": "external_component",
+    "no_change_needed": "analysis_only",
     "not_code": "external_component",
     "config_or_dependency": "external_component",
     "unlocalized": "unlocalized",
@@ -725,6 +818,11 @@ def _ticket_with_revision(ticket: BatchTicket, revision: Optional[InputRevision]
     for field in ("observed", "expected", "steps"):
         if field in revision.model_fields_set:
             updates[field] = getattr(revision, field)
+    if revision.expected and revision.expected != ticket.expected:
+        updates["expectQuality"] = "explicit"
+        updates["inputQuality"] = ticket.inputQuality.model_copy(
+            update={"expectedOrigin": "explicit", "expectedRelevance": "consistent"}
+        )
     if revision.feedbackText:
         updates["observed"] = "\n".join(x for x in [updates.get("observed", ticket.observed), "User feedback: " + revision.feedbackText] if x)
     if "attachments" in revision.model_fields_set:
@@ -820,10 +918,12 @@ def _verify_current_code(
         extracted = str(cand.get("snippetSource") or "").strip().lower() == "extracted"
         why = str(cand.get("why") or "").strip()
         matched = None if extracted else _matched_quote(cited, body)
-        confirmed = matched is not None
+        confirmed = matched is not None and (entry.get("outcome") not in NO_EDIT or _substantive_quote(matched))
         if confirmed:
             cand["snippet"] = matched
-        causal = confirmed or bool(why and len(why) >= 16 and why in body)
+        causal = confirmed or bool(
+            entry.get("outcome") not in NO_EDIT and why and len(why) >= 16 and why in body
+        )
         extra.append(
             Evidence(
                 evidenceId=eid,
@@ -848,6 +948,12 @@ def _verify_current_code(
 
 
 _GREP_LINE_PREFIX = re.compile(r"^[ \t]*\d+:")
+
+
+def _substantive_quote(text: str) -> bool:
+    # A delimiter or a lone identifier proves location, not behavior.
+    token = text.strip()
+    return any(ch.isalnum() for ch in token) and not (token.isascii() and token.isidentifier())
 
 
 def _matched_quote(cited: str, body: str) -> str | None:
@@ -996,6 +1102,13 @@ def _run_fix_loop(
         state["n"] += 1
         analysis = dict(entry)
         analysis["currentTarget"] = context.currentTarget
+        if knowledge is not None:
+            analysis["techStack"] = knowledge.techStack.model_dump()
+            analysis["projectChecks"] = [
+                {k: getattr(command, k) for k in ("repoPath", "cwd", "command", "kind", "trial")}
+                for command in knowledge.verifyCommands
+                if not targets or any(path.is_relative_to(Path(command.repoPath) / command.cwd) for path in targets)
+            ]
         analysis["inputRevision"] = context.revision.model_dump() if context.revision else None
         if upstream:
             locations = {item.get("evidenceId") for item in (entry.get("localization") or {}).get("candidates", [])}
@@ -1014,7 +1127,40 @@ def _run_fix_loop(
                 wt, out_dir, ticket.defectId, attempt_id,
                 fingerprint=batch.candidate_digest if batch else lambda: _check_workspace_digest(wt),
             )
+        # The SDK may request the final diff for one tools-disabled report correction.
+        # Review and delivery must use that same archived patch.
+        @cache
+        def collect_edit() -> dict[str, Any]:
+            nonlocal last_edit_has_patch, last_collected
+            archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
+            collected = collect_patch(
+                snapshot,
+                wt,
+                archive_dir=archive_root,
+                namespace=f"{ticket.defectId}/{attempt_id}/{state['n']}",
+                baseline=Path(snapshot.freezeRoot) if batch else None,
+                paths=set(batch.changes()) if batch else None,
+            )
+            collected = _bind_previous_patch(
+                collected,
+                previous,
+                snapshot,
+                Path(work_dir),
+                revision,
+                out_dir=out_dir,
+            )
+            last_edit_has_patch = bool(collected.patches)
+            if last_edit_has_patch:
+                last_collected = collected
+            diffs: list[str] = []
+            for item in collected.patches:
+                path = Path(item.archivePath)
+                if path.is_file():
+                    diffs.append(path.read_text(encoding="utf-8", errors="replace"))
+            return {"diff": "\n".join(diffs), "patchSet": collected}
+
         request = FixRequest(
+            review_diff=lambda: collect_edit()["diff"],
             work_dir=work_dir,
             ticket=ticket,
             # 改码不设轮次上限，也不消耗逐票分析预算：待改文件数由方案决定
@@ -1045,34 +1191,11 @@ def _run_fix_loop(
         last_payload["_ok"] = result.ok
         if result.usage is not None:
             repair_usage = result.usage if repair_usage is None else repair_usage.plus(result.usage)
-        archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
-        collected = collect_patch(
-            snapshot,
-            wt,
-            archive_dir=archive_root,
-            namespace=f"{ticket.defectId}/{attempt_id}/{state['n']}",
-            baseline=Path(snapshot.freezeRoot) if batch else None,
-            paths=set(batch.changes()) if batch else None,
-        )
-        collected = _bind_previous_patch(
-            collected,
-            previous,
-            snapshot,
-            Path(work_dir),
-            revision,
-            out_dir=out_dir,
-        )
-        last_edit_has_patch = bool(collected.patches)
-        if last_edit_has_patch:
-            last_collected = collected
-        diffs: list[str] = []
-        for item in collected.patches:
-            path = Path(item.archivePath)
-            if path.is_file():
-                diffs.append(path.read_text(encoding="utf-8", errors="replace"))
-        return {"diff": "\n".join(diffs), "patchSet": collected}
+        return collect_edit()
 
     def review(_diff: str, _ctx: TaskContext, _decision: EditDecision) -> dict[str, str]:
+        if not last_payload.get("_ok"):
+            return {"status": "not_executed", "text": str(last_payload.get("_detail") or "SDK fix failed")}
         if batch and targets:
             owners = {
                 max((repo for repo in batch.repos if path.is_relative_to(repo)),
@@ -1089,8 +1212,6 @@ def _run_fix_loop(
             }
             if changed and not associated.intersection(Path(path) for path in changed):
                 return {"status": "failed", "text": "Patch does not touch a proposed or evidenced file"}
-        if batch and not last_payload.get("_ok"):
-            return {"status": "failed", "text": str(last_payload.get("_detail") or "SDK fix failed")}
         text = str(
             last_payload.get("semanticReview")
             or last_payload.get("reviewConclusion")
@@ -1099,7 +1220,9 @@ def _run_fix_loop(
         raw_status = last_payload.get("semanticReviewStatus")
         status = str(raw_status or "").strip().lower()
         executed = last_payload.get("semanticReviewExecuted")
-        if executed is False:
+        if status == "passed" and not text:
+            return {"status": "not_executed", "text": "missing semantic review rationale"}
+        if executed is not None and executed is not True:
             status = "not_executed"
             if "semanticReviewExecuted=false" not in text:
                 text = (
@@ -1114,7 +1237,10 @@ def _run_fix_loop(
             status = "not_executed"
             if reason not in text:
                 text = f"{reason}: {text}" if text else reason
-        if status != "failed" and last_edit_has_patch:
+        if status == "passed" and last_edit_has_patch:
+            if gap := target_review_gap(ticket, last_payload, _diff):
+                last_payload["_target_gap"] = gap
+                return {"status": "not_executed", "text": gap}
             # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
             failed = [run for run in platform_runs_for(last_collected) if run.result == "failed"]
             if failed:
@@ -1189,14 +1315,16 @@ def _run_fix_loop(
     entry["localization"] = loc
     if repair_usage is not None:
         entry["repairUsage"] = repair_usage.model_dump()
-    from bugfix_contracts.analysis_report import AnalysisUsage
-
-    analysis_usage = (
-        AnalysisUsage.model_validate(entry["analysisUsage"])
-        if entry.get("analysisUsage") else None
-    )
-    if cost := _ticket_cost_payload(analysis_usage, repair_usage):
-        attempt = attempt.model_copy(update={"cost": cost})
+    if not last_payload.get("_ok") and last_payload:
+        entry["deliveryError"] = last_payload.get("_detail") or "Repair did not complete"
+    elif last_payload.get("_target_gap"):
+        entry["deliveryError"] = last_payload["_target_gap"]
+    elif attempt.patchSet and attempt.patchDelivery == "diagnostic" and (
+        last_payload.get("semanticReviewExecuted") not in (True, None)
+        or last_payload.get("semanticReviewStatus") not in ("passed", "failed")
+        or not str(last_payload.get("semanticReview") or last_payload.get("reviewConclusion") or "").strip()
+    ):
+        entry["deliveryError"] = "Missing semantic review of the final diff"
     if attempt.resolution == "patch_produced" and attempt.patchSet and attempt.patchSet.patches:
         entry["outcome"] = "patch_ready"
         files = [p.path for p in attempt.patchSet.patches]
@@ -1382,16 +1510,14 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
                 "note": _check_note(run),
             }
         )
+    final_digest = _patchset_digest(attempt.patchSet)
+    for command in commands:
+        command["finalCandidate"] = bool(final_digest and command.get("candidateDigest") == final_digest)
     verify["commands"] = commands
     verify["executed"] = any(run.exitCode is not None or run.result in {"failed", "blocked"} for run in attempt.checks)
     verify.setdefault("steps", [])
     entry["suggestedVerify"] = verify
-    final_digest = _patchset_digest(attempt.patchSet)
-    current = [
-        c
-        for c in commands
-        if final_digest and c.get("candidateDigest") == final_digest
-    ]
+    current = [c for c in commands if c["finalCandidate"]]
     applicable = [
         c for c in current if c.get("result") in {"passed", "failed", "blocked"}
     ]
@@ -1417,20 +1543,17 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     return entry
 
 
-# 平台自己的检查用这些 coverage 标记（语法 / 编译 / lint）。
-PLATFORM_COVERAGES = frozenset({"syntax", "compile", "lint"})
+# 平台自己的检查用这些 coverage 标记（语法 / 编译 / lint / 单测）。
+PLATFORM_COVERAGES = frozenset({"syntax", "compile", "lint", "test"})
 
 
 def _platform_checks(
     knowledge: CodeKnowledge | None, batch: BatchWorktree, source_dir: str | None, patch: PatchSet,
 ) -> list[VerificationRun]:
-    """对一个候选补丁跑平台检查（语法 / 编译 / lint）；检查自身出错按 blocked 记。"""
+    """对一个候选补丁跑平台检查（语法 / 编译 / lint / 单测）；检查自身出错按 blocked 记。"""
     if knowledge is None or not source_dir:
         return []
-    changed = [
-        (owner.as_posix(), path) for owner, path in batch.changes().values()
-        if (batch.root / owner / path).is_file()
-    ]
+    changed = [(owner.as_posix(), path) for owner, path in batch.changes().values()]
     if not changed:
         return []
     # 日志写到 worktree 的上一级（与批次产物同级），不往源仓里写。
@@ -1538,7 +1661,8 @@ def _ticket_cost_payload(
 ) -> dict[str, Any] | None:
     from bugfix_platform.sdk.billing import usage_cost_payload
 
-    combined = analysis_usage
+    # Only merge the shared counters. AnalysisUsage adds analysis-only fields.
+    combined = SdkUsage.model_validate(analysis_usage.model_dump()) if analysis_usage is not None else None
     if repair_usage is not None:
         combined = repair_usage if combined is None else combined.plus(repair_usage)
     return usage_cost_payload(combined)
@@ -1590,7 +1714,7 @@ def _actionability(entry: Mapping[str, Any], decision: Optional[EditDecision]) -
     detail = blockers.get("detail") if isinstance(blockers, Mapping) else None
     if isinstance(detail, str) and detail.strip():
         reason = detail if reason in ("", "analysis not executed") else f"{detail}; {reason}"
-    allowed = bool(decision and decision.allowed) and entry.get("outcome") != "other_blocked"
+    allowed = bool(decision and decision.allowed) and entry.get("outcome") in {"plan_only", "patch_ready"}
     return {"allowed": allowed, "reason": reason}
 
 
@@ -1663,15 +1787,6 @@ def _persist_ticket_entry(
         failed["analysisStatus"] = "incomplete"
         failed["actionability"] = _actionability(failed, decision)
         return _coerce_ticket_entry(failed)
-
-
-def _write_markdown_report(out_dir: str, report: dict[str, Any]) -> None:
-    path = Path(out_dir) / "analysis-report.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        render_report({"batchId": report["productLine"], **report}),
-        encoding="utf-8",
-    )
 
 
 def _coerce_ticket_entry(entry: dict[str, Any]) -> dict[str, Any]:

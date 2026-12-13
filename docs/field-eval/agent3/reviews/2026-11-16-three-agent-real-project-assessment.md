@@ -22,15 +22,15 @@
 
 用户授权后执行 `git fetch origin`，从 `90e4744` 快进到 `d668185`；本地既有改动保留。最新两次提交仅新增/更新交付包，运行声明的平台版本是 `90e4744`。针对 agent1/contracts/platform 的差异忽略行尾后无本地实质差异。
 
-数据源：[交付压缩包](../../../../runs-2026-11-16/bugfix-runs-2026-11-16-交付包.zip)。安全检查路径后解压到临时目录，仅读取 CSV/JSON/Markdown，不执行归档脚本、pickle或其它可执行内容。先前 `docs/业务缺陷分析.zip` 属于旧资料，本次不混入统计。
+数据源：交付压缩包（历史文件，未随仓库分发）。安全检查路径后解压到临时目录，仅读取 CSV/JSON/Markdown，不执行归档脚本、pickle或其它可执行内容。先前 `docs/业务缺陷分析.zip` 属于旧资料，本次不混入统计。
 
 配套成果：
 
 - [机器可读统计与压缩包SHA256](2026-11-16-artifact-statistics.json)
 - [24票独立复评CSV](2026-11-16-ticket-reassessment.csv)
 - [评测方法](../2026-11-15-real-project-evaluation.md)
-- [修订方案](../../../superpowers/specs/2026-11-15-agent3-repair-feedback-design.md)
-- [实施计划](../../../superpowers/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)
+- [修订方案](../../../archive/specs/2026-11-15-agent3-repair-feedback-design.md)
+- [实施计划](../../../archive/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)
 
 证据按以下层次解释：
 
@@ -172,7 +172,7 @@ common-form透传props、本仓没有实现before-change，也不能证明外部
 | led | 2/6 | 5/6 | 5/6 |
 | 合计 | 14/24 | 17/24 | 18/24 |
 
-以上按归档JSON直接重算，未调用旧评分器。当前 [eval_agent3.py](../../../../packaging/eval_agent3.py) 不处理expectPathPrefixAlt；交通OSD的Alt命中不会进入其机器分数。HCP门禁两票的Resource与AccessControl真值、LED亮度计跨主进程/子系统与renderer宽前缀都需人工重审。合理替代定位不因未中原目录就判错。
+以上按归档JSON直接重算，未调用旧评分器。当前 [eval_agent3.py](../../../../evals/eval_agent3.py) 不处理expectPathPrefixAlt；交通OSD的Alt命中不会进入其机器分数。HCP门禁两票的Resource与AccessControl真值、LED亮度计跨主进程/子系统与renderer宽前缀都需人工重审。合理替代定位不因未中原目录就判错。
 
 定位分数还包含失败票继承的Agent2候选，如peitao升级票宽前缀src/view/命中；不能算Agent3新增调查成功。应同时报告Agent2基线与Agent3增量，并将未完成票的候选命中与完成分析分开。
 
@@ -223,4 +223,4 @@ transport 09398的alarmWorker机制究竟是否答非所问，仍需确认实际
 
 ## 11. 后续优化文件
 
-已据用户补充形成[三Agent优化方案](../../../superpowers/specs/2026-11-16-three-agent-evidence-quality-design.md)和[具体实施计划](../../../superpowers/plans/2026-11-16-three-agent-evidence-quality-implementation-plan.md)。仅产出文档，尚未实施。
+已据用户补充形成归档[三Agent优化方案](../../../archive/specs/2026-11-16-three-agent-evidence-quality-design.md)和[具体实施计划](../../../archive/plans/2026-11-16-three-agent-evidence-quality-implementation-plan.md)。该批当时仅产出文档；后续落地以 [architecture.md](../../../architecture.md) 为准。

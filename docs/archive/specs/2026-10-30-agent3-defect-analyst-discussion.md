@@ -40,11 +40,11 @@ Agent-3 的定位、根因、路由、验证、交付与报告字段，**优先�
 | [本地 BugFix 设计](2026-10-14-local-bugfix-agent-design.md) | 双结局、GREEN、全自动无断点；与按条 worktree 的产品对齐 |
 | [Phase A 可信闭环](../plans/2026-10-17-phase-a-trusted-loop.md) | **worktree 隔离**、skills 挂载、零改动不开 MR 等已落地决策 |
 | [Phase B 修复真值](../plans/2026-10-18-phase-b-fix-truth.md) | baseline / `verifyLevel` / localization 注入等修复真值字段——报告与门禁可对照 |
-| [SOTA BugFix 调研](../../research/2026-10-14-sota-bugfix-agent-survey.md) | harness × 模型、验证与交付门禁的外部对照 |
-| [Sentry Seer 深潜](../../research/2026-10-14-sentry-seer-autofix-deep-dive.md) | 步进/可修性/hand-off；**刻意分歧**：我们无 stopping_point 等人 |
-| [WorkBuddy 调研](../../research/2026-10-15-workbuddy-bugfix-expert-research.md) | 多专家/子代理拆分；可映射「分析 vs 改码」会话，但本产品仍一事一 Agent-3 单元 |
-| [LangGraph 引擎说明](../../langgraph.md) | 现有 `pipeline` vs `langgraph` 双引擎；Agent-3 子图应复用步骤函数而非分叉两套语义 |
-| [Agent Harness 设计笔记](../../agent-harness-design-notes.md) | 会话/prompt 差分等 harness 机制，编排层可借鉴 |
+| [SOTA BugFix 调研](../research/2026-10-14-sota-bugfix-agent-survey.md) | harness × 模型、验证与交付门禁的外部对照 |
+| [Sentry Seer 深潜](../research/2026-10-14-sentry-seer-autofix-deep-dive.md) | 步进/可修性/hand-off；**刻意分歧**：我们无 stopping_point 等人 |
+| [WorkBuddy 调研](../research/2026-10-15-workbuddy-bugfix-expert-research.md) | 多专家/子代理拆分；可映射「分析 vs 改码」会话，但本产品仍一事一 Agent-3 单元 |
+| LangGraph 引擎说明（历史文件，未随仓库分发） | 现有 `pipeline` vs `langgraph` 双引擎；Agent-3 子图应复用步骤函数而非分叉两套语义 |
+| [Agent Harness 设计笔记](../notes/agent-harness-design-notes.md) | 会话/prompt 差分等 harness 机制，编排层可借鉴 |
 
 > **用法约定**：讨论或实现 Agent-3 某能力时，先搜上表编号（如 `LOC-L3`、`GATE-*`、`CONF-*`、`GAP-*`），再决定是「直接采纳」还是「三 Agent 差分覆盖」。差分必须在本专文或后续契约文写明，禁止静默改义。
 
@@ -56,9 +56,9 @@ Agent-3 的定位、根因、路由、验证、交付与报告字段，**优先�
 
 | 来源 | 仓内文档 | 与 Agent-3 的关系 |
 |---|---|---|
-| SWE-agent / Agentless / Aider / OpenHands / Moatless 等 | [SOTA 调研](../../research/2026-10-14-sota-bugfix-agent-survey.md) | 阶段产物、定位分层、architect–editor、选优思想 |
-| Sentry Seer Autofix | [Seer 深潜](../../research/2026-10-14-sentry-seer-autofix-deep-dive.md) | 自动步进、artifact 合同、分析/改码分离、双结局；**不抄** stopping_point 等人 |
-| WorkBuddy / CodeBuddy 专家 | [WorkBuddy 调研](../../research/2026-10-15-workbuddy-bugfix-expert-research.md) | IRON LAW / 3-strike / scope lock / Bug 轻路径 SOP（学纪律不学货架） |
+| SWE-agent / Agentless / Aider / OpenHands / Moatless 等 | [SOTA 调研](../research/2026-10-14-sota-bugfix-agent-survey.md) | 阶段产物、定位分层、architect–editor、选优思想 |
+| Sentry Seer Autofix | [Seer 深潜](../research/2026-10-14-sentry-seer-autofix-deep-dive.md) | 自动步进、artifact 合同、分析/改码分离、双结局；**不抄** stopping_point 等人 |
+| WorkBuddy / CodeBuddy 专家 | [WorkBuddy 调研](../research/2026-10-15-workbuddy-bugfix-expert-research.md) | IRON LAW / 3-strike / scope lock / Bug 轻路径 SOP（学纪律不学货架） |
 | 旧项目 aiservice-for-monitor | 10-14 §12 已点名；**本环境暂无法拉仓**（私有/404） | 见下「旧仓可借鉴」——需你授权或贴关键路径后补深潜 |
 
 #### 优秀机制 → Agent-3 采纳建议（在 D 组约束下）

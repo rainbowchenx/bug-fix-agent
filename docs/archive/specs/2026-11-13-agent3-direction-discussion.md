@@ -2,7 +2,7 @@
 
 日期：2026-11-13（首次记录）；最新进展：2026-11-15 已获用户授权产出完整方案。本文件保留讨论历史，不作为已实施接口或任务计划。方案入口：[2026-11-15 完整设计稿](2026-11-15-agent3-repair-feedback-design.md)。
 
-相关背景：[自动修复系统调研](../../research/2026-10-14-sota-bugfix-agent-survey.md)、[11-11 分析与受控改码规格](2026-11-11-agent3-sdk-analyze-and-gated-fix.md)。后续用户明确的方向优先于旧文档。
+相关背景：[自动修复系统调研](../research/2026-10-14-sota-bugfix-agent-survey.md)、[11-11 分析与受控改码规格](../../superpowers/specs/2026-11-11-agent3-sdk-analyze-and-gated-fix.md)。后续用户明确的方向优先于旧文档。
 
 ## 1. 用户已明确的目标和边界
 
@@ -78,7 +78,7 @@
 
 ### 2026-11-13：Git历史产物审阅
 
-已读取11-12三仓77票的batch/knowledge，以及11-10 transport对照，详见[上游历史产物审阅](../../research/2026-11-13-agent1-agent2-historical-artifact-review.md)。没有把已移出版本库的整份工单JSON重新入库。
+已读取11-12三仓77票的batch/knowledge，以及11-10 transport对照，详见[上游历史产物审阅](../research/2026-11-13-agent1-agent2-historical-artifact-review.md)。没有把已移出版本库的整份工单JSON重新入库。
 
 主要事实：仓级知识与部分符号调用链有价值；77票全部medium但质量差异明显；LED24/40票同组三个通用控制器；多个strict/explicit样本的步骤和期望与现象错位。原始导出和业务仓不可得，不能断言错位起因或真实修复成功率。11-13的Trellis和仓根修复晚于本批，不能把历史缺口一律当当前未修复。
 

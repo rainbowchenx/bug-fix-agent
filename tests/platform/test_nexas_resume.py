@@ -12,7 +12,7 @@ from tests.platform.test_batch_worktree import git, init_repo
 
 
 @pytest.mark.parametrize("feedback_format", ["json", "md", "named"])
-def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format):
+def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format, offline_cartography):
     import claude_agent_sdk
     from bugfix_contracts.repair import VerificationRun
 
@@ -56,6 +56,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
             )
             payload = {
                 "commitMessage": "fix: restore preview retry (D1)",
+                "targetQuote": "smooth",
+                "changedLine": "function preview() { guard(); return; }",
                 "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
                 "semanticReview": "guard restores preview retry without changing the success path",
             }
@@ -109,7 +111,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
 
     first = invoke({
         "work_dir": str(work), "defect_batch": "batch.json", "artifact_dir": "round-1",
-        "cartography_profile": "electron_node", "cartography_mode": "heuristic", "analyze_mode": "sdk",
+        "cartography_profile": "electron_node",
         "apply_fix": False,
     })
     assert first["ok"], first["result"]
@@ -122,7 +124,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
             "observed": "Only fails after switching devices", "attemptId": parent,
         }), encoding="utf-8")
     else:
-        form = latest.with_name("feedback-form.md").read_text(encoding="utf-8")
+        from bugfix_platform.agents.analyst.analysis_store import create_feedback_form
+        form = create_feedback_form(output, "D1").read_text(encoding="utf-8")
         feedback.write_text(form.replace(
             "<!-- ANSWER:observed -->\n",
             "<!-- ANSWER:observed -->\nOnly fails after switching devices\n",
@@ -130,7 +133,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     params = {
         "action": "resume", "artifact_dir": "round-1", "defect_id": "D1",
         "feedback_file": feedback.name, "repair_skill": "work:preview" if feedback_format == "named" else "user-skill",
-        "project_integrations": True, "apply_fix": True, "analyze_mode": "sdk",
+        "project_integrations": True, "apply_fix": True,
     }
     invalid = invoke({**params, "repair_skill": "missing/SKILL.md"})
     assert not invalid["ok"] and "repair_skill" in invalid["result"]
@@ -152,7 +155,9 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     assert (usage["turns"], usage["inputTokens"], usage["readCalls"]) == (1, 12, 0)
     repair_usage = report["tickets"][0]["repairUsage"]
     assert (repair_usage["turns"], repair_usage["inputTokens"], repair_usage["outputTokens"]) == (1, 12, 4)
-    assert "analysisUsage: turns=1" in (output / "analysis-report.md").read_text(encoding="utf-8")
+    markdown = (output / "analysis-report.md").read_text(encoding="utf-8")
+    assert "analysisUsage:" not in markdown and "缺陷处理清单" in markdown
+    assert usage["turns"] == 1
     assert any(item.get("source") == "user_repair" for item in report["skillDiscovery"])
     attempt_id = json.loads(latest.read_text(encoding="utf-8"))["attemptId"]
     attempt = json.loads((latest.parent / "attempts" / attempt_id / "attempt.json").read_text(encoding="utf-8"))
@@ -160,7 +165,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
 
 
 @pytest.mark.parametrize("change", ["none", "unrelated", "relevant", "new_session", "third_round"])
-def test_nexas_resume_reuses_tool_results_on_unchanged_source(tmp_path, monkeypatch, change):
+def test_nexas_resume_reuses_tool_results_on_unchanged_source(tmp_path, monkeypatch, change, offline_cartography):
     from types import SimpleNamespace
 
     import claude_agent_sdk
@@ -218,8 +223,7 @@ def test_nexas_resume_reuses_tool_results_on_unchanged_source(tmp_path, monkeypa
         assert result["ok"], result["result"]
         return json.loads((output / "analysis-report.json").read_text(encoding="utf-8"))["tickets"][0]
 
-    first = invoke({"work_dir": str(work), "defect_batch": str(batch), "artifact_dir": str(output),
-                    "cartography_mode": "heuristic", "analyze_mode": "sdk"})
+    first = invoke({"work_dir": str(work), "defect_batch": str(batch), "artifact_dir": str(output)})
     attempt = load_attempt(output / "defects" / "D1" / "attempts" / first["attemptId"] / "attempt.json")
     assert attempt.analysisToolHistory.reads[0].path == "src/preview-player.ts"
     assert attempt.analysisToolHistory.queries[0].scope == "src"
@@ -227,7 +231,7 @@ def test_nexas_resume_reuses_tool_results_on_unchanged_source(tmp_path, monkeypa
         source.write_text("export const preview = 2;", encoding="utf-8")
     elif change == "unrelated":
         (work / "other.ts").write_text("export const other = 1;", encoding="utf-8")
-    params = {"action": "resume", "artifact_dir": str(output), "defect_id": "D1", "analyze_mode": "sdk"}
+    params = {"action": "resume", "artifact_dir": str(output), "defect_id": "D1"}
     resumed = invoke(params)
     if change == "third_round":
         attempt = load_attempt(output / "defects" / "D1" / "attempts" / resumed["attemptId"] / "attempt.json")
@@ -297,6 +301,8 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
             (Path(options.cwd) / paths[3]).write_text(lines[3].replace("= 4", "= 400") + "\n", encoding="utf-8")
             payload = {
                 "commitMessage": "fix: restore preview transition",
+                "targetQuote": "smooth",
+                "changedLine": lines[3].replace("= 4", "= 400"),
                 "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
                 "semanticReview": "previewStage4 now reflects the intended transition",
             }
@@ -361,7 +367,7 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
         return report
 
     first = invoke({"work_dir": str(work), "defect_batch": str(batch), "artifact_dir": str(output),
-                    "cartography_profile": "electron_node", "cartography_mode": "sdk", "analyze_mode": "sdk"})
+                    "cartography_profile": "electron_node"})
     first_usage = first["analysisUsage"]
     assert (first_usage["reusedReferences"], first_usage["upstreamReferencesUsed"]) == (5, 1)
     assert (first_usage["upstreamReadsBlocked"], first_usage["upstreamSearchesReused"]) == (1, 2)
@@ -373,7 +379,7 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
     (work / paths[4]).write_text("export const previewStage5 = 50;\n", encoding="utf-8")
     git(work, "add", paths[4])
     git(work, "commit", "-m", "Update the fifth stage")
-    second = invoke({"action": "resume", "artifact_dir": str(output), "defect_id": "D1", "analyze_mode": "sdk", "apply_fix": True,
+    second = invoke({"action": "resume", "artifact_dir": str(output), "defect_id": "D1", "apply_fix": True,
                      "feedback": {"kind": "supplement_fact", "observed": "Only fails after switching inputs"}})
     assert phases == ["agent2-map", "agent2", "first", "resume", "fix"]
     assert second["outcome"] == "patch_ready" and second["repairShas"]

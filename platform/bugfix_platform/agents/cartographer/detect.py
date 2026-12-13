@@ -216,6 +216,8 @@ def detect_cartography_profile(
     ``files_by_root``（可选）：调用方已经为 match 建好的仓相对文件表。传进来的话
     判 TypeScript 时直接查表，不再自己走一趟盘——慢盘上那是几秒的重复开销。
     """
+    from bugfix_platform.agents.cartographer.verify import workspace_dirs
+
     frameworks: set[str] = set()
     languages: set[str] = set()
     hints: list[str] = []
@@ -226,8 +228,25 @@ def detect_cartography_profile(
         pkg = _read_json(abs_path / "package.json") or {}
         deps = _package_deps(pkg)
 
-        if pkg:
+        if pkg or (abs_path / "pnpm-workspace.yaml").is_file():
             languages.add("javascript")
+            for package_dir in workspace_dirs(abs_path, pkg):
+                manifest = pkg if package_dir == abs_path else (_read_json(package_dir / "package.json") or {})
+                local = _package_deps(manifest)
+                stack = {label for name, label in (
+                    ("vue", "vue"), ("vite", "vite"), ("@vue/cli-service", "vue-cli"),
+                    ("electron", "electron"), ("react", "react"),
+                ) if name in local}
+                # Installed versions are authoritative when ranges are ambiguous.
+                installed = _read_json(package_dir / "node_modules/vue/package.json") if "vue" in local else {}
+                version = str((installed or {}).get("version") or local.get("vue") or "")
+                if match := re.fullmatch(r"[\^~]?([23])(?:\.[\w.*-]+)*", version):
+                    stack.add("vue" + match.group(1))
+                if "typescript" in local or (package_dir / "tsconfig.json").is_file():
+                    languages.add("typescript")
+                if stack:
+                    frameworks.update(stack)
+                    hints.append(f"{package_dir.relative_to(root).as_posix()}:stack={','.join(sorted(stack))}")
         if _has_typescript(abs_path, (files_by_root or {}).get(rr.path)):
             languages.add("typescript")
         if "electron" in deps:

@@ -2,7 +2,7 @@
 
 > 日期：2026-10-15  
 > 目的：拆解腾讯 WorkBuddy / CodeBuddy 体系中与缺陷修复相关的专家、子代理与协作路径，评估哪些机制可迁移到本仓本地 BugFix Agent  
-> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../superpowers/specs/2026-10-14-local-bugfix-agent-design.md)  
+> 对应设计：[`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../specs/2026-10-14-local-bugfix-agent-design.md)
 > 上游调研：[`2026-10-14-sota-bugfix-agent-survey.md`](./2026-10-14-sota-bugfix-agent-survey.md)、[`2026-10-14-sentry-seer-autofix-deep-dive.md`](./2026-10-14-sentry-seer-autofix-deep-dive.md)
 
 ---

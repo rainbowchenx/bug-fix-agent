@@ -2,7 +2,7 @@
 
 > 日期：2026-11-03  
 > 状态：**实现中 · Python**  
-> 探讨基线：[三 Agent 架构索引](2026-10-30-three-agent-architecture-discussion.md)
+> 探讨基线：[三 Agent 架构索引](../../archive/specs/2026-10-30-three-agent-architecture-discussion.md)
 
 ---
 

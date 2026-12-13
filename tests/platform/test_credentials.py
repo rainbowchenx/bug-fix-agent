@@ -52,7 +52,7 @@ def test_credentials_env_name(monkeypatch, env, expected):
 @pytest.mark.parametrize(
     "name", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"]
 )
-def test_either_credential_auto_enables_sdk(monkeypatch, name):
+def test_sdk_with_any_credential(monkeypatch, name):
     monkeypatch.setenv(name, "x")
     assert cartography_mode_from_env(None) == "sdk"
     assert analyze_mode_from_env(None) == "sdk"
@@ -60,8 +60,9 @@ def test_either_credential_auto_enables_sdk(monkeypatch, name):
 
 def test_whitespace_is_not_a_credential(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "  ")
-    assert cartography_mode_from_env(None) == "heuristic"
-    assert analyze_mode_from_env(None) == "heuristic"
+    assert not has_credentials()
+    assert cartography_mode_from_env(None) == "sdk"
+    assert analyze_mode_from_env(None) == "sdk"
 
 
 def test_explicit_mode_beats_credentials(monkeypatch):
@@ -153,9 +154,9 @@ def test_transient_retries_pass_through(rejected):
     assert len(_drain(stream())) == 2
 
 
-def test_env_mode_beats_autodetect(monkeypatch):
+def test_retired_mode_flags_cannot_disable_sdk(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MODE", "heuristic")
     monkeypatch.setenv("BUGFIX_ANALYZE_MODE", "heuristic")
-    assert cartography_mode_from_env(None) == "heuristic"
-    assert analyze_mode_from_env(None) == "heuristic"
+    assert cartography_mode_from_env(None) == "sdk"
+    assert analyze_mode_from_env(None) == "sdk"

@@ -22,8 +22,7 @@ def test_http_report_only_overrides_fix_environment(tmp_path,monkeypatch,options
     client=TestClient(create_app(background=False))
     work=ensure_git_repo(tmp_path/'repo')
     response=client.post('/v1/runs',json={'workDir':str(work),'productLine':'hc',
-        'defectBatch':minimal_defect_batch().model_dump(),'options':{
-            'analyzeMode':'heuristic','cartographyMode':'heuristic',**options}})
+        'defectBatch':minimal_defect_batch().model_dump(),'options':options})
     assert response.status_code==202
     run=response.json()
     status=client.get('/v1/runs/'+run['runId'],params={'workDir':run['workDir']}).json()

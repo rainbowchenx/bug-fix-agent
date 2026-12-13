@@ -2,8 +2,8 @@
 
 > 状态：**已固化；MVP 实现计划已就绪**  
 > 日期：2026-10-14  
-> 相关调研：[`docs/research/2026-10-14-sota-bugfix-agent-survey.md`](../../research/2026-10-14-sota-bugfix-agent-survey.md)  
-> Seer 深潜：[`docs/research/2026-10-14-sentry-seer-autofix-deep-dive.md`](../../research/2026-10-14-sentry-seer-autofix-deep-dive.md)  
+> 相关调研：[`docs/research/2026-10-14-sota-bugfix-agent-survey.md`](../research/2026-10-14-sota-bugfix-agent-survey.md)
+> Seer 深潜：[`docs/research/2026-10-14-sentry-seer-autofix-deep-dive.md`](../research/2026-10-14-sentry-seer-autofix-deep-dive.md)
 > 实现计划：[`docs/superpowers/plans/2026-10-14-local-bugfix-agent-mvp.md`](../plans/2026-10-14-local-bugfix-agent-mvp.md)
 
 ## 1. 目标与非目标

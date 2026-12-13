@@ -202,7 +202,7 @@ def test_cli_writes_out_dir_on_failure(tmp_path: Path, monkeypatch):
     batch_path = tmp_path / "defect-batch.json"
     batch_path.write_text(minimal_defect_batch().model_dump_json(), encoding="utf-8")
 
-    # Failure: skip_agent2 alone (Agent-3 needs code-knowledge)
+    # Failure: old batch guard conflicts with actual posture
     code = cli_mod.main(
         [
             "run",
@@ -213,8 +213,7 @@ def test_cli_writes_out_dir_on_failure(tmp_path: Path, monkeypatch):
             "--defect-batch",
             str(batch_path),
             "--posture",
-            "alpha",
-            "--skip-agent2",
+            "beta",
             "--out-dir",
             str(out),
         ]

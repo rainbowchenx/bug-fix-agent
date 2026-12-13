@@ -275,7 +275,9 @@ def run_ticket(
                 }
             )
             continue
-        produced = True
+        # An explicit reviewer must actually approve the final diff. Missing
+        # judgment is not a reason to ask the editor to rewrite the same patch.
+        produced = review_fn is None or last_review.get("status") == "passed"
         break
     if produced and last_patch is None and last_diff.strip():
         last_patch = _synthetic_patch(last_diff)
@@ -286,7 +288,7 @@ def run_ticket(
             resolution = "patch_produced"
         else:
             resolution = "analysis_only"
-    elif last_patch is not None and last_patch.patches and last_review.get("status") == "failed":
+    elif last_patch is not None and last_patch.patches and last_review.get("status") != "passed":
         last_patch = last_patch.model_copy(update={"delivery": "diagnostic"})
         resolution = "analysis_only"
         delivery = "diagnostic"

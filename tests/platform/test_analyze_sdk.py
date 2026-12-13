@@ -190,7 +190,7 @@ def test_parse_keeps_candidate_snippet_and_prompt_requires_it():
 
 def test_heuristic_analyze_annotates(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    assert analyze_mode_from_env() == "heuristic"
+    assert analyze_mode_from_env("heuristic") == "heuristic"
 
     from bugfix_contracts.defect_batch import BatchTicket
 
@@ -1164,7 +1164,10 @@ def test_analysis_retry_and_salvage_share_the_ticket_budget(
             is_error=call == 1, num_turns=(8, 10, 2, 6)[call-1], session_id="session",
             errors=["session unavailable"] if call == 1 else None,
             structured_output=_sdk_routed() if call == 3 else None,
-            result='{"semanticReviewStatus":"passed","semanticReviewExecuted":true}' if call == 4 else None,
+            result=(
+                '{"semanticReviewStatus":"passed","semanticReviewExecuted":true,'
+                '"semanticReview":"The changed guard prevents duplicate submission."}'
+            ) if call == 4 else None,
         )
         yield result
 

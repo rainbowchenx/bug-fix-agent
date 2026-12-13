@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Optional
@@ -11,7 +13,8 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from bugfix_contracts.analysis_report import AnalysisUsage, LocCandidate, ProposedFix, SuggestedVerify
+from bugfix_contracts.analysis_report import AnalysisUsage, FormatRepairUsage, LocCandidate, ProposedFix, SuggestedVerify
+from bugfix_platform.sdk.billing import record_cost
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, Claim, Question
 from bugfix_platform.sdk.analyze_evidence import (
@@ -19,7 +22,7 @@ from bugfix_platform.sdk.analyze_evidence import (
 )
 from bugfix_platform.sdk.analyze_tools import AnalysisTools
 from bugfix_platform.sdk.parse import (
-    budget_exhausted, message_text, parse_json_payload, unsupported_schema,
+    budget_exhausted, cost_exhausted, message_text, parse_json_payload, unsupported_schema,
 )
 from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
@@ -38,7 +41,7 @@ AnalyzeMode = Literal["heuristic", "sdk"]
 
 ANALYZE_TOOLS = ["Read", "Glob", "Grep"]
 # shell 工具名按平台不同（Bash/PowerShell/Shell），统一由 ``sdk.shell`` 管。
-DISALLOWED_TOOLS = ["Edit", "Write", *SHELL_TOOLS, "NotebookEdit", "MultiEdit"]
+DISALLOWED_TOOLS = ["AskUserQuestion", "Edit", "Write", *SHELL_TOOLS, "NotebookEdit", "MultiEdit"]
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
@@ -79,6 +82,7 @@ class AnalyzeRequest:
     tool_history: AnalysisToolHistory | None = None
     artifact_dir: Optional[str] = None
     turn_budget: TicketTurnBudget | None = None
+    disposition_recheck: str = ""
     """产物根；给了就往 ``<artifact_dir>/logs/`` 写 SDK 轨迹（见 :mod:`trace`）。"""
     shell_checks: SkillShellChecks | None = None
     structured_output: bool = True
@@ -98,32 +102,47 @@ class AnalyzeResult:
     usage: AnalysisUsage | None = None
     tool_history: AnalysisToolHistory | None = None
     format_repair_usage: Optional[dict[str, Any]] = None
+    budget_stopped: bool = False
 
 
 AnalyzeRunner = Callable[[AnalyzeRequest], AnalyzeResult]
 
 
 def analyze_mode_from_env(explicit: Optional[str] = None) -> AnalyzeMode:
-    raw = (explicit or os.environ.get("BUGFIX_ANALYZE_MODE") or "").strip().lower()
-    if raw in ("sdk", "heuristic"):
-        return raw  # type: ignore[return-value]
-    if has_credentials():
-        return "sdk"
-    return "heuristic"
+    """Only explicit offline tests and evaluations opt out of the SDK."""
+    return "heuristic" if explicit == "heuristic" else "sdk"
+
+
+def analysis_budget(explicit: int | None = None) -> TicketTurnBudget:
+    if explicit is None:
+        raw = os.environ.get("BUGFIX_ANALYZE_MAX_TURNS", "").strip()
+        if raw.isdecimal():
+            explicit = max(2, int(raw))
+    return TicketTurnBudget(configured_limit=explicit)
 
 
 def resolve_analyze_max_turns(explicit: Optional[int] = None) -> int:
-    """Return SDK ``max_turns`` (default 24)."""
-    if explicit is not None:
-        return max(1, int(explicit))
-    raw = (os.environ.get("BUGFIX_ANALYZE_MAX_TURNS") or "").strip()
-    if raw.isdigit():
-        return max(1, int(raw))
-    return DEFAULT_ANALYZE_MAX_TURNS
+    return analysis_budget(explicit).remaining
+
+
+def _analysis_turns(req: AnalyzeRequest) -> int:
+    if (req.previous_attempt or {}).get("closingPass"):
+        return 2
+    return _pass_limit(req.turn_budget or analysis_budget(), req.ticket.pool == "needs_info")
+
+
+def _pass_limit(budget: TicketTurnBudget, needs_info: bool) -> int:
+    return 5 if needs_info else (budget.configured_limit or 18)
+
+
+def initial_analysis_turns(budget: TicketTurnBudget, *, needs_info: bool = False) -> int:
+    limit = _pass_limit(budget, needs_info)
+    # Both the first call and salvage may use one extra terminal turn.
+    return budget.offer(min(limit, max(1, budget.remaining - SALVAGE_RESERVE_TURNS - 2)))
 
 
 def create_analyze_runner(mode: Optional[AnalyzeMode] = None) -> AnalyzeRunner:
-    resolved = mode or analyze_mode_from_env()
+    resolved = analyze_mode_from_env(mode)
     if resolved == "sdk":
         return run_claude_analyze
     return heuristic_analyze
@@ -251,6 +270,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     upstream = {ref["evidenceId"]: ref for ref in investigation.get("verifiedReferences", [])}
     prompt_packet, deferred = prompt_investigation(investigation)
     prompt = _build_prompt(req, investigation=prompt_packet)
+    if req.disposition_recheck:
+        prompt += (
+            "\nOne focused follow-up on this ticket. " + req.disposition_recheck
+            + " Trace the remaining local failure path. Return a complete result with a local fix "
+            "if supported. If still uncertain use unlocalized or the specific missing input or environment. "
+            "No more follow-ups.\n"
+        )
     evidence_name = "bugfix-evidence"
     while evidence_name in req.project_mcp.servers:
         evidence_name += "-internal"
@@ -287,8 +313,17 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     system_prompt += repair_skill_addon(req.repair_skill, shell=shell_open and not req.apply_fix)
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
-    budget = req.turn_budget or TicketTurnBudget()
-    max_turns = min(resolve_analyze_max_turns(req.max_turns), _analysis_turns(req))
+    budget = req.turn_budget or analysis_budget()
+    if budget.analysis_deadline is None:
+        try:
+            timeout = float(os.environ.get("BUGFIX_ANALYZE_TIMEOUT_SECONDS", "1800"))
+        except ValueError:
+            timeout = 1800
+        budget.analysis_deadline = time.monotonic() + (timeout if math.isfinite(timeout) and timeout > 0 else 1800)
+    deadline = budget.analysis_deadline
+    max_turns = min(req.max_turns, _analysis_turns(req))
+    if budget.cost_exhausted:
+        return _blocked_analyze(req, "max_budget_usd")
     if not budget.can_start:
         return _blocked_analyze(req, "ticket SDK turn budget exhausted")
 
@@ -310,21 +345,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         allow_resume: bool = True,
         output_only: bool = False,
         charge_budget: bool = True,
-    ) -> tuple[Any, str | None, int]:
+    ) -> tuple[Any, str | None, int, bool]:
         requested = turns if turns is not None else max_turns
         if not charge_budget:
             # 格式纠错独立上限：不调用 offer/charge，分析余额为零时仍可修完整候选。
             offered = max(1, min(requested, FORMAT_REPAIR_TURNS))
         elif turns is None:
-            # 首轮最坏按 ``offered + 1`` 扣（CLI 多算一个终止轮），扣完必须还剩
-            # ``SALVAGE_RESERVE_TURNS + 1`` 轮 —— 而 ``offer()`` 自己还要再留 1 轮给
-            # 补救轮自己的终止轮，所以这里要减 ``SALVAGE_RESERVE_TURNS + 2``。
-            # 少算这两轮的后果实测过：``agent3_max_turns=40`` 时首轮拿 38、扣 39、
-            # remaining=1，两张票的 salvage 一轮都发不出去，直接判 ``other_blocked``
-            # —— 预算给得越多越容易全丢。
-            offered = budget.offer(
-                min(requested, max(1, budget.remaining - SALVAGE_RESERVE_TURNS - 2))
-            )
+            offered = min(requested, initial_analysis_turns(budget, needs_info=req.ticket.pool == "needs_info"))
         else:
             offered = budget.offer(min(requested, max(1, budget.remaining)))
         # shell 在分析与修复两个阶段都开放；收尾/补救轮（output_only）只留结构化出口。
@@ -345,7 +372,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             "max_turns": offered,
             "model": model,
         }
-        kwargs.update(integrations)
+        if output_only:
+            kwargs.update(tools=[], allowed_tools=[])
+        else:
+            kwargs.update(integrations)
         if deferred and not output_only:
             kwargs["mcp_servers"] = {**kwargs["mcp_servers"], evidence_name: evidence_server(evidence_name, upstream)}
             kwargs["allowed_tools"].append(evidence_tool)
@@ -383,10 +413,11 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 return ClaudeAgentOptions(**kwargs), kwargs.get("resume"), offered, charge_budget
 
     texts: list[str] = []
-    result_text = ""
     structured: Any = None
     session_id: str | None = None
     budget_stop = False
+    format_repair = FormatRepairUsage()
+    original_response_count: int | None = None
     ticket_ids = [req.ticket.defectId]
     recorder = open_recorder(
         req.artifact_dir,
@@ -423,7 +454,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         if result.source == "sdk_fallback":
             result.session_id = session_id
             sections: dict[str, dict[str, Any]] = {}
-            for response in responses:
+            for response in responses[:original_response_count]:
                 for raw in (response.get("text"), response.get("structured_output")):
                     if candidate := parse_json_payload(raw):
                         for key, fields in recover_analysis_fields(candidate).items():
@@ -484,8 +515,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         opts, resumed_session, offered, charge_budget = query_options
         reported = None
         startup = True
+        any_result = False
         tools.begin_query(resumed_session, tool_history)
-        tools.usage.sdkCalls += 1
+        if charge_budget:
+            tools.usage.sdkCalls += 1
         try:
             async for message in guard_auth(query(prompt=prompt_text, options=opts)):
                 startup = False
@@ -497,8 +530,16 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                 recorder.message(message)
                 tools.observe(message)
                 if isinstance(message, ResultMessage):
+                    any_result = True
                     reported = getattr(message, "num_turns", None)
-                    tools.observe_result(message)
+                    if charge_budget:
+                        tools.observe_result(message)
+                    else:
+                        if type(reported) is int and reported >= 0:
+                            format_repair.turns += reported
+                        record_cost(tools.usage, message)
+                    if cost_exhausted(message):
+                        budget.cost_exhausted = True
                     if result_session := getattr(message, "session_id", None):
                         tool_history = tools.history(result_session)
                 yield message
@@ -508,29 +549,44 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             raise
         finally:
             tools.finish_query()
+            if not any_result:
+                record_cost(tools.usage, None)
             if charge_budget:
                 budget.charge(offered, reported)
 
-    async def _drive(
+    async def _drive(prompt_text: str, opts: tuple[Any, str | None, int, bool], phase: str = "analysis") -> None:
+        # All analysis passes share one wall-clock limit, including output-only correction.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{phase} timeout")
+        try:
+            with anyio.fail_after(remaining):
+                await _stream(prompt_text, opts, phase)
+        except TimeoutError as err:
+            raise TimeoutError(f"{phase} timeout") from err
+
+    async def _stream(
         prompt_text: str,
         opts: tuple[Any, str | None, int, bool],
         phase: str = "analysis",
     ) -> None:
-        nonlocal result_text, structured, session_id, budget_stop, schema_exhausted
+        nonlocal structured, session_id, budget_stop, schema_exhausted
         charge_budget = opts[3]
+        texts.clear()
+        structured = None
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
         terminal_error: str | None = None
         async for message in _messages(prompt_text, opts):
             text = message_text(message)
-            if text.strip():
+            if text.strip() and (isinstance(message, ResultMessage) or type(message).__name__ == "AssistantMessage"):
                 texts.append(text)
             if not isinstance(message, ResultMessage):
                 continue
             session_id = getattr(message, "session_id", None) or session_id
-            structured = message.structured_output
-            result_text = message.result or ""
-            if charge_budget and budget_exhausted(message):
-                budget_stop = True
+            structured = getattr(message, "structured_output", None)
+            if budget_exhausted(message):
+                if charge_budget or budget.cost_exhausted:
+                    budget_stop = True
                 continue
             if getattr(message, "subtype", None) == "error_max_structured_output_retries":
                 schema_exhausted = True
@@ -545,11 +601,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         anyio.run(_drive, prompt, _make_options())
     except Exception as err:  # noqa: BLE001
         recorder.error(err)
+        if isinstance(err, TimeoutError):
+            return finish(_blocked_analyze(req, str(err)))
         from bugfix_platform.sdk.runtime_profile import modality_error
         if modality_error(str(err)):
             if _offered_screenshots(req) and mark_text_only():
                 recorder.close()
-                retried = run_claude_analyze(req)
+                retried = run_claude_analyze(replace(req, turn_budget=budget))
                 retried.detail = "; ".join(part for part in (retried.detail, SCREENSHOTS_SKIPPED) if part)
                 return retried
             return finish(_blocked_analyze(req, "model modality configuration mismatch; image not analyzed; " + str(err)))
@@ -578,183 +636,109 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         option_notes.append("native JSON schema retries exhausted; using text JSON")
     save_responses()
 
-    from bugfix_contracts.analysis_report import FormatRepairUsage
     from bugfix_platform.sdk.analyze_validate import (
-        feedback_prompt,
-        repair_weakened,
-        validate_analysis_candidate,
+        feedback_prompt, repair_weakened, validate_analysis_candidate,
     )
 
-    def _raw_candidate() -> dict[str, Any] | None:
-        for raw in (structured, *reversed(texts + [result_text])):
-            if candidate := parse_json_payload(raw):
+    def _candidate() -> dict[str, Any] | None:
+        # A progress event or an unrelated JSON object is not a finished analysis.
+        for raw in (structured, *reversed(texts)):
+            candidate = parse_json_payload(raw)
+            if not candidate or not isinstance(candidate.get("outcome"), str) or not candidate["outcome"].strip():
+                continue
+            root = candidate.get("rootCause")
+            # A precise input gap is a complete disposition, not a failed analysis.
+            if candidate["outcome"] in ("needs_ticket_info", "needs_design_input"):
+                blockers = candidate.get("blockers")
+                detail = blockers.get("detail") if isinstance(blockers, dict) else None
+                if isinstance(detail, str) and detail.strip() and (root is None or isinstance(root, dict)):
+                    root = dict(root or {})
+                    root.setdefault("claims", [])
+                    if not root.get("summary"):
+                        root["summary"] = detail
+                    candidate = {**candidate, "rootCause": root, "proposedFix": None,
+                                 "patch": None, "blockers": {**blockers, "kind": candidate["outcome"]}}
+            if isinstance(root, dict) and isinstance(root.get("summary"), str) and root["summary"].strip():
                 return candidate
         return None
 
     def _validate(candidate: dict[str, Any]):
         return validate_analysis_candidate(
-            req.ticket,
-            candidate,
-            routed=req.routed,
-            upstream_ids=upstream.keys(),
-            work_dir=req.work_dir,
-            architecture=req.architecture,
-            apply_fix=req.apply_fix,
-            upstream=upstream,
+            req.ticket, candidate, routed=req.routed, upstream_ids=upstream.keys(),
+            work_dir=req.work_dir, architecture=req.architecture, apply_fix=req.apply_fix, upstream=upstream,
         )
 
-    reject_notes: list[str] = []
-    parsed = _parse_session_json(structured, texts + [result_text], reject_notes, upstream_ids=upstream.keys())
-    format_repair = FormatRepairUsage()
-    last_errors: list[Any] = []
-    last_candidate = _raw_candidate()
-
-    # 已有完整 JSON 候选但引用/契约不合格：定向纠错，不占分析预算。
-    # 无 JSON（真没输出）才走旧 salvage，仍计入分析预算。
-    validation = _validate(last_candidate) if last_candidate is not None else None
-    if validation is not None and validation.valid:
-        merged = validation.payload or {}
-    elif last_candidate is not None and session_id:
-        option_notes.append("directed format repair")
-        previous = last_candidate
-        last_errors = list(validation.errors) if validation is not None else []
-        identical_errors = 0
-        analysis_turns_before = tools.usage.turns
-        for attempt in range(1, FORMAT_REPAIR_MAX_ATTEMPTS + 1):
-            if not last_errors and validation is not None and not validation.valid:
-                last_errors = list(validation.errors)
-            if not last_errors:
-                break
-            prompt_text = feedback_prompt(previous, last_errors)
-            repair_opts = _make_options(
-                resume=session_id,
-                turns=FORMAT_REPAIR_TURNS,
-                output_only=True,
-                charge_budget=False,
-            )
-            try:
-                anyio.run(
-                    _drive,
-                    prompt_text,
-                    repair_opts,
-                    f"analysis format repair {attempt}",
-                )
-            except Exception as err:  # noqa: BLE001
-                recorder.error(err)
-                reject_notes.append(f"format repair failed: {err}")
-                break
-            format_repair.attempts = attempt
-            # 纠错轮次按本次 offer 计数（同会话累计账单不会增加 analysisUsage.turns）。
-            format_repair.turns += repair_opts[2]
-            repaired = _raw_candidate()
-            if repaired is None:
-                identical_errors += 1
-                if identical_errors >= 2:
-                    break
-                continue
-            if problems := repair_weakened(previous, repaired):
-                reject_notes.append("format repair rejected: " + "; ".join(problems[:2]))
-                break
-            validation = _validate(repaired)
-            previous = repaired
-            last_candidate = repaired
-            if validation.valid:
-                format_repair.recovered = True
-                parsed = validation.raw
-                merged = validation.payload or {}
-                option_notes.append(f"format repaired after {attempt} attempt(s)")
-                break
-            new_errors = list(validation.errors)
-            if [err.path for err in new_errors] == [err.path for err in last_errors] and [
-                err.actual for err in new_errors
-            ] == [err.actual for err in last_errors]:
-                identical_errors += 1
-            else:
-                identical_errors = 0
-            last_errors = new_errors
-            if identical_errors >= 2:
-                break
-        # 纠错轮次从 analysisUsage.turns 剥离，单独记入 formatRepairUsage。
-        tools.usage.turns = analysis_turns_before
-        if not format_repair.recovered:
-            merged = None
-            parsed = None
-            if last_errors:
-                reject_notes.extend(
-                    f"{err.path}: {err.message}" for err in last_errors[:2]
-                )
-    else:
-        merged = None
-
-    # 没有任何可纠错的 JSON 候选时，保留旧 salvage（仍占分析预算）。
-    if parsed is None and merged is None and session_id and budget.can_start and last_candidate is None:
-        salvage_texts: list[str] = []
-
-        async def _salvage() -> None:
-            nonlocal structured, result_text, session_id
-            recorder.begin("analysis salvage", _SALVAGE_PROMPT, tickets=ticket_ids)
-            terminal_error: str | None = None
-            async for message in _messages(
-                _SALVAGE_PROMPT, _make_options(resume=session_id, turns=SALVAGE_RESERVE_TURNS, output_only=True),
-            ):
-                text = message_text(message)
-                if text.strip():
-                    salvage_texts.append(text)
-                if not isinstance(message, ResultMessage):
-                    continue
-                session_id = getattr(message, "session_id", None) or session_id
-                structured = message.structured_output
-                result_text = message.result or ""
-                if message.is_error and terminal_error is None and not budget_exhausted(message):
-                    terminal_error = "; ".join(message.errors or []) or message.result or "analyze salvage error"
-            if terminal_error is not None:
-                raise RuntimeError(terminal_error)
-
-        try:
-            anyio.run(_salvage)
-        except Exception as err:  # noqa: BLE001
-            recorder.error(err)
-        retry_notes: list[str] = []
-        parsed = _parse_session_json(
-            structured, texts + salvage_texts + [result_text], retry_notes, upstream_ids=upstream.keys(),
-        )
-        reject_notes = retry_notes or reject_notes
-        if parsed is not None:
-            option_notes.append("salvaged after first response was unusable")
-            validation = _validate(parsed)
-            if validation.valid:
-                merged = validation.payload or {}
-            else:
-                parsed = None
-                reject_notes.extend(f"{err.path}: {err.message}" for err in validation.errors[:2])
-
-    if merged is None and parsed is not None:
-        validation = _validate(parsed)
-        if validation.valid:
-            merged = validation.payload or {}
-        else:
-            parsed = None
-            reject_notes.extend(f"{err.path}: {err.message}" for err in validation.errors[:2])
-
-    if merged is None:
-        detail = "sdk returned no parseable JSON analysis"
-        if schema_exhausted:
-            detail += " after native schema retries and format recovery"
-        if reject_notes:
-            unique = list(dict.fromkeys(reject_notes))
-            detail = "sdk analysis unusable: " + "; ".join(unique[:2])
+    def _reject(reason: str) -> AnalyzeResult:
+        if budget.cost_exhausted:
+            reason = "max_budget_usd; " + reason
+        elif budget_stop:
+            reason += "; initial stop=max_turns"
+        if not budget.can_start and not budget.cost_exhausted:
+            reason += "; ticket SDK turn budget exhausted"
+        blocked = finish(_blocked_analyze(req, reason))
         if format_repair.attempts:
-            detail = (
-                f"contract_rejected after {format_repair.attempts} format repair attempt(s); "
-                + detail
-            )
-        if not budget.can_start:
-            detail += "; ticket SDK turn budget exhausted"
-        blocked = finish(_blocked_analyze(req, detail))
-        blocked.format_repair_usage = format_repair.model_dump()
-        blocked.payload["formatRepairUsage"] = format_repair.model_dump()
+            blocked.format_repair_usage = format_repair.model_dump()
+            blocked.payload["formatRepairUsage"] = format_repair.model_dump()
         return blocked
 
+    original = _candidate()
+    if original is None and session_id and budget.can_start:
+        # No complete analysis yet. Output-only salvage still spends analysis turns.
+        try:
+            anyio.run(_drive, _SALVAGE_PROMPT, _make_options(
+                resume=session_id, turns=SALVAGE_RESERVE_TURNS, output_only=True,
+            ), "analysis salvage")
+        except Exception as err:
+            recorder.error(err)
+            return _reject(f"analysis salvage failed: {transport_error_detail(str(err)) or err}")
+        original = _candidate()
+        if original:
+            option_notes.append("salvaged after first response was unusable")
+    if original is None:
+        return _reject("sdk returned no parseable JSON analysis")
+
+    original_response_count = len(responses)
+    first = validation = _validate(original)
+    reported_errors = list(first.errors)
+    unchanged = 0
+    while not validation.valid and session_id and not budget.cost_exhausted:
+        if budget.format_attempts >= FORMAT_REPAIR_MAX_ATTEMPTS:
+            break
+        opts = _make_options(
+            resume=session_id, turns=FORMAT_REPAIR_TURNS, output_only=True, charge_budget=False,
+        )
+        if opts[1] != session_id:
+            break
+        budget.format_attempts += 1
+        format_repair.attempts += 1
+        try:
+            anyio.run(_drive, feedback_prompt(validation.raw or original, validation.errors), opts,
+                      f"analysis format repair {format_repair.attempts}")
+        except Exception as err:
+            recorder.error(err)
+            return _reject(f"format repair failed: {transport_error_detail(str(err)) or err}")
+        corrected = _candidate()
+        if corrected is None:
+            unchanged += 1
+        else:
+            checked = _validate(corrected)
+            problems = repair_weakened(first.raw or original, checked.raw or corrected, reported_errors)
+            if problems:
+                return _reject("format repair rejected: " + "; ".join(problems))
+            unchanged = unchanged + 1 if checked.errors == validation.errors else 0
+            reported_errors.extend(checked.errors)
+            validation = checked
+        if unchanged >= 2:
+            break
+    if budget.cost_exhausted:
+        return _reject("analysis stopped at cost limit")
+    if not validation.valid:
+        reason = "; ".join(f"{err.path}: {err.message}" for err in validation.errors[:2])
+        return _reject(f"contract_rejected after {format_repair.attempts} format repair attempt(s); {reason}")
+    if format_repair.attempts:
+        format_repair.recovered = True
+        option_notes.append(f"format repaired after {format_repair.attempts} attempt(s)")
+    merged = validation.payload or {}
     for candidate in (merged.get("localization") or {}).get("candidates") or []:
         if tools.is_graph_quote(candidate):
             candidate.update(source="codegraph", snippetSource="verified_codegraph")
@@ -764,7 +748,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     detail_bits.extend(option_notes)
     detail = "; ".join(detail_bits) or None
     result = AnalyzeResult(
-        ok=True, payload=merged, source="sdk", detail=detail, session_id=session_id,
+        ok=True, payload=merged, source="sdk", detail=detail, session_id=session_id, budget_stopped=budget_stop,
         format_repair_usage=format_repair.model_dump() if format_repair.attempts else None,
     )
     if format_repair.attempts:
@@ -777,29 +761,6 @@ def analyze_schema_enabled() -> bool:
     return (os.environ.get("BUGFIX_ANALYZE_SCHEMA") or "1").strip().lower() not in (
         "0", "false", "no", "off", "disable", "disabled",
     )
-
-
-def _contract_violations(req: AnalyzeRequest, payload: dict[str, Any]) -> list[str]:
-    """用下游同一张契约预检分析产出，返回人类可读的违规项。
-
-    直接复用 ``TicketReport`` 而不是另写一套规则：下游 ``_coerce_ticket_entry``
-    用的就是它，两边一旦分叉就会出现「这里放行、那里拒绝」。补齐必填的
-    ``defectId`` 后其余字段走默认值，所以只在产出真的不合法时才报。
-    """
-    from pydantic import ValidationError
-
-    from bugfix_contracts.analysis_report import TicketReport
-
-    probe = {**payload, "defectId": req.ticket.defectId}
-    try:
-        TicketReport.model_validate(probe)
-    except ValidationError as err:
-        out: list[str] = []
-        for item in err.errors()[:6]:
-            loc = ".".join(str(x) for x in item.get("loc") or ()) or "<root>"
-            out.append(f"{loc}: {item.get('msg')}")
-        return out
-    return []
 
 
 # 模型只负责这几个字段；其余（attemptId / baselineShas / patch / analysisUsage…）
@@ -890,26 +851,13 @@ def parse_analyze_payload(
         return None
 
 
-def _parse_session_json(
-    structured: Any, texts: list[str], notes: Optional[list[str]] = None, *, upstream_ids: Collection[str] = (),
-) -> Optional[dict[str, Any]]:
-    parsed = parse_analyze_payload(structured, notes, upstream_ids=upstream_ids)
-    if parsed is not None:
-        return parsed
-    for text in reversed(texts):
-        parsed = parse_analyze_payload(text, notes, upstream_ids=upstream_ids)
-        if parsed is not None:
-            return parsed
-    return None
+def _normalize_payload(
+    data: dict[str, Any], upstream_ids: Collection[str] = (), *, refs_normalized: bool = False,
+) -> dict[str, Any]:
+    from bugfix_platform.sdk.analyze_refs import normalize_analysis_refs
 
-
-def _normalize_payload(data: dict[str, Any], upstream_ids: Collection[str] = ()) -> dict[str, Any]:
-    from bugfix_platform.sdk.analyze_refs import coerce_string_lists, normalize_analysis_refs
-
-    # 先收齐引用字段的表示差异（裸字符串 / 无歧义逗号串），再做证据资格判定与
-    # normalize_root。否则 ``evidenceRefs: "candidate:1"`` 会被当成字符序列逐字校验，
-    # ``relatedClaimIds: "C5,C7"`` 会被当成单个不存在的 claim ID。
-    data = normalize_analysis_refs(coerce_string_lists(dict(data)), upstream_ids=upstream_ids)
+    if not refs_normalized:
+        data = normalize_analysis_refs(data, upstream_ids=upstream_ids)
     out: dict[str, Any] = {}
     if "outcome" in data and isinstance(data["outcome"], str):
         out["outcome"] = data["outcome"]
@@ -1126,6 +1074,7 @@ def _merge_with_routed(
             }
         merged["blockers"] = None
     else:
+        merged.update(proposedFix=None, patch=None)
         if not merged.get("blockers"):
             merged["blockers"] = routed.get("blockers") or {
                 "kind": outcome or "other_blocked",
@@ -1135,7 +1084,17 @@ def _merge_with_routed(
     return merged
 
 
-_SYSTEM_PROMPT = """You are Agent-3 defect analyst.
+_SYSTEM_PROMPT = """You are Agent-3 defect analyst. Run unattended. Never ask the user or wait for approval.
+Check input sufficiency first. A sparse ticket can still be clear from the title, attachment,
+project rule or verified upstream observation. If a decisive symptom or business target is
+missing or contradictory, stop this ticket without further exploration. Return needs_ticket_info
+(or needs_design_input for a business conflict), blockers.detail naming the missing fact
+and its impact, and rootCause with a brief gap summary and empty claims. Do not invent a
+root cause, candidate or fix to satisfy a quota. List gaps as statements, not a questionnaire.
+When supported, choose one recommended minimal fix. Do not present alternatives. Return the
+concrete target files and steps for immediate execution without confirmation. In suggestedVerify
+give a short regression check tied to the reported trigger and expected outcome. Avoid repeating
+the upstream narrative or duplicating verified snippets.
 Tools: Read, Glob, Grep, CodeGraph MCP when mounted, and a shell (Bash on Linux/macOS, PowerShell on Windows).
 Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
 commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,
@@ -1193,6 +1152,10 @@ newEvidenceRefs}. openQuestions is its human-readable projection.
 Use newEvidenceRefs candidate:1 / candidate:2 or the exact localization path; the program
 maps those aliases onto this attempt's evidence IDs. Do not invent internal evidence IDs.
 Only questions that change THIS repair target or mechanism are blocking/choice.
+First check the current ticket, user feedback, applicable business rules and verified source.
+Choose the smallest change consistent with them. Put optional environment or device
+checks in suggestedVerify, and state any unverified assumptions. Never guess a missing
+business fact or silently override a conflict with the current acceptance target.
 Product/fact blocking or choice questions cannot be marked resolved without a user
 answer or an existing project rule cited by path. Ordinary implementation choices
 must be decided by you with a concrete rationale and newEvidenceRefs; do not bounce them to the user.
@@ -1215,7 +1178,20 @@ Optional: symbol, excerpt. Omitting snippet is a locator only
 and is not enough to authorize an edit.
 outcome must be one of:
 patch_ready, plan_only, needs_test_env, needs_ticket_info, needs_design_input,
-not_code, config_or_dependency, unlocalized, other_blocked.
+outside_workspace, no_change_needed, not_code, config_or_dependency, unlocalized, other_blocked.
+Prioritize finding a minimal local repair. Check all relevant entry points and error paths,
+including local request, response and UI handling even when a service is external. A missed
+search, lack of reproduction, complexity or limited budget never justify closing a ticket.
+For outside_workspace set blockers.kind=outside_workspace, cite the local boundary and name
+the responsible component and the excluded local failure path in blockers.detail.
+A package name, lockfile, manifest, or configuration value alone cannot prove behavior;
+cite the implementation where the relevant input, configuration or response takes effect.
+For no_change_needed match the exact trigger and explicit acceptance target. Use blockers.kind
+already_satisfied for current coverage, already_fixed only with the relevant commit SHA in detail,
+expected_behavior only with a quoted project rule and current implementation.
+For any such decision, including not_code or config_or_dependency, supply a supported conclusion
+citing live code via evidenceRefs, and explain the alternative local cause excluded in ruledOut.
+Use concise Chinese for reader-facing text. Keep quoted code, paths and identifiers exact.
 When applyFix is false, never claim patch_ready — use plan_only when you have a
 credible root cause and fix plan. Do not invent a patch file.
 Set verifyStatus conceptually as skipped; suggestedVerify.executed must be false.
@@ -1286,17 +1262,6 @@ def _select_investigation(req: AnalyzeRequest) -> dict[str, Any]:
     if req.investigation_packet is not None:
         return req.investigation_packet
     return select_investigation(req.work_dir, req.investigation or {}, req.routed, defect_id=req.ticket.defectId)
-
-
-def _analysis_turns(req: AnalyzeRequest) -> int:
-    if (req.previous_attempt or {}).get("closingPass"):
-        return 2
-    if req.ticket.pool == "needs_info":
-        return 5
-    # _make_options reserves room for output recovery from the remaining budget.
-    if req.turn_budget and req.turn_budget.configured_limit is not None:
-        return req.turn_budget.configured_limit
-    return 18
 
 
 def _ticket_source_context(ticket: BatchTicket) -> dict[str, Any] | None:

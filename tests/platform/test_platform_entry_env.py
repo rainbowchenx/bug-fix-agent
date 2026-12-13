@@ -97,5 +97,5 @@ def test_missing_dotenv_is_not_an_error(tmp_path: Path):
     module_path, token, model, cartography, analyze = _run(root, {})
     assert module_path.startswith(str(root))
     assert (token, model) == ("", "")
-    assert cartography == "heuristic"
-    assert analyze == "heuristic"
+    assert cartography == "sdk"
+    assert analyze == "sdk"

@@ -141,4 +141,4 @@ def publish_analysis_report(root: Path, report: AnalysisReport, *, already_locke
 
     with nullcontext() if already_locked else store_lock(root):
         atomic_write_report(root / "analysis-report.json", report.model_dump_json(indent=2))
-        atomic_write_report(root / "analysis-report.md", render_analysis_markdown(report))
+        atomic_write_report(root / "analysis-report.md", render_analysis_markdown(report, root=root))

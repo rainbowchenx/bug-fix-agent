@@ -136,6 +136,8 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": f"fix: restore preview ({req.ticket.defectId})",
             "verificationToolIds": verification_ids,
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": path.read_text(encoding="utf-8").strip(),
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
             "semanticReview": "preview now returns the intended state",
         })
@@ -168,7 +170,9 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
     assert git(source / ticket_repo, "rev-parse", "HEAD") == baseline
     assert (source / target).read_text(encoding="utf-8") == body
     assert original_status == {repo: git(source / repo, "status", "--porcelain") for repo in original_status}
-    assert last.repairShas[ticket_repo] in (art / "analysis-report.md").read_text(encoding="utf-8")
+    markdown = (art / "analysis-report.md").read_text(encoding="utf-8")
+    assert last.repairShas[ticket_repo][:8] in markdown
+    assert "已提交修复候选" in markdown and "隔离分支提交" in markdown
 
     # Resume opens the batch at the most recent commits, including commits from later tickets.
     resume = run_analyst(**{**options, "apply_fix": False, "repair_skill_path": None}, ticket_ids=["D1"], parent_attempt_ids={"D1": first.attemptId})
@@ -258,6 +262,8 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, monke
         generated.write_text("coverage data", encoding="utf-8")
         (tree / target / "route.ts").write_text("export const route = 200;\n", encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "export const route = 200;",
             "semanticReviewStatus": "passed", "semanticReview": "route now resolves to the intended status",
         })
 
@@ -323,6 +329,8 @@ def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
         assert b"\r\n" in target.read_bytes()
         target.write_bytes(target.read_bytes().replace(b"404", b"200"))
         return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "export const route = 200;",
             "semanticReviewStatus": "passed", "semanticReview": "route now returns 200",
         })
 
@@ -511,6 +519,8 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
             (tree / "healthy" / "route.ts").write_text("export const route = 201;\n", encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": f"fix: {req.ticket.defectId}",
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "export const route = 201;" if req.ticket.defectId == "D3" else "export const route = 200;",
             "semanticReviewStatus": "passed", "semanticReview": "ok",
         })
 

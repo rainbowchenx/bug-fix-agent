@@ -9,8 +9,8 @@
 - [Agent-3 方向讨论记录](2026-11-13-agent3-direction-discussion.md)：职责、异构验证、逐票上下文、技能及用户反馈。
 - [每票上下文与用户反馈完整示例](2026-11-14-agent3-feedback-context-example.md)：相机断开、首次阻断、补充日志、再次修复；属于虚构行为示例。
 - [2026-11-15 证据门槛与报告讨论补充](2026-11-15-agent3-evidence-report-discussion.md)：本方案前最后几轮讨论及用户确认的交付边界。
-- [自动修复系统调研](../../research/2026-10-14-sota-bugfix-agent-survey.md)、[Agent-1/2 历史产物审阅](../../research/2026-11-13-agent1-agent2-historical-artifact-review.md)：问题依据与证据限制。
-- [11-11 分析与受控改码规格](2026-11-11-agent3-sdk-analyze-and-gated-fix.md)：现实现背景。本稿拟替代其报告状态、修复生命周期和交付部分；只有方案获确认并实施后，才成为运行行为。
+- [自动修复系统调研](../research/2026-10-14-sota-bugfix-agent-survey.md)、[Agent-1/2 历史产物审阅](../research/2026-11-13-agent1-agent2-historical-artifact-review.md)：问题依据与证据限制。
+- [11-11 分析与受控改码规格](../../superpowers/specs/2026-11-11-agent3-sdk-analyze-and-gated-fix.md)：现实现背景。本稿拟替代其报告状态、修复生命周期和交付部分；只有方案获确认并实施后，才成为运行行为。
 
 用户已明确：效果优先；保留有价值的 Agent-2 逐票调查；允许改 Agent-1/2 契约；业务测试环境异构；可注入业务 skill；报告覆盖所有缺陷；用户自行选择、应用和验收补丁，再反馈。Agent-3 不自动推送、合并或部署。
 

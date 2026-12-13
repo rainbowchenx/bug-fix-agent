@@ -4,7 +4,7 @@
 > **最近修订：2026-11-01 23:24（Asia/Shanghai）**  
 > 状态：**Agent-1 探讨已收口**（非正式规格；实现前细节见文末）  
 > 索引：[三 Agent 架构索引](2026-10-30-three-agent-architecture-discussion.md)  
-> 漏斗细则：[缺陷单多轮筛选与分簇设计](2026-10-30-defect-screen-cluster-design.md)  
+> 漏斗细则：[缺陷单多轮筛选与分簇设计](../../superpowers/specs/2026-10-30-defect-screen-cluster-design.md)
 > 下游：[Agent-2](2026-10-30-agent2-code-cartographer-discussion.md) · [Agent-3](2026-10-30-agent3-defect-analyst-discussion.md)
 
 ---
@@ -62,7 +62,7 @@ Orchestrator **确定性调用** MCP 白名单拉单；Skill 可写用法与字�
 - **L2** 标题 `【】` / `[]`（规则；无则 `_untagged`）  
 - **L3** 缺陷意图（**AI**；表字段 `type` 仅先验）  
 
-筛池（R0–R3）不含 AI。权威漏斗语义见 [筛选分簇设计](2026-10-30-defect-screen-cluster-design.md)。
+筛池（R0–R3）不含 AI。权威漏斗语义见 [筛选分簇设计](../../superpowers/specs/2026-10-30-defect-screen-cluster-design.md)。
 
 ---
 

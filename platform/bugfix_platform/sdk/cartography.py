@@ -12,7 +12,7 @@ from pathlib import Path
 from bugfix_contracts import CodeKnowledge, DefectBatch
 from bugfix_contracts.code_knowledge import DefectCodeMatch
 from bugfix_contracts.repair import AnalysisSearchRecord
-from bugfix_platform.sdk.credentials import guard_auth, has_credentials
+from bugfix_platform.sdk.credentials import guard_auth
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.parse import budget_exhausted, message_text
@@ -50,13 +50,15 @@ SHARED_SIGNATURE_MIN_TICKETS = 3
 _SALVAGE_PROMPT = (
     "Stop exploring. Based only on what you already observed, return the JSON "
     "enrich object now. Incomplete is OK; set partial=true. Do not follow "
-    "imports or name a fix locus. Do not call more tools unless required to emit JSON."
+    "imports or name a fix locus. For missing critical facts return waiting_feedback, "
+    "empty candidates and the specific gap in openQuestions. Never invent results to fill "
+    "a quota. Do not call more tools unless required to emit JSON."
 )
 
 # Thorough read session: Bash + CodeGraph MCP; no mutate tools.
 # Bash 在真实 CLI 路由验证完成前关闭（F05/S）。Read/Grep/Glob/CodeGraph 足够只读调查。
 CARTOGRAPHY_TOOLS = ["Read", "Glob", "Grep", *CODEGRAPH_MCP_TOOLS]
-DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"]
+DISALLOWED_TOOLS = ["AskUserQuestion", "Edit", "Write", "NotebookEdit", "MultiEdit"]
 
 # Destructive / egress patterns for Bash (defense in depth; prompt also forbids mutation).
 
@@ -172,12 +174,8 @@ CartographyRunner = Callable[[CartographyRequest], CartographyResult]
 
 
 def cartography_mode_from_env(explicit: Optional[str] = None) -> CartographyMode:
-    raw = (explicit or os.environ.get("BUGFIX_CARTOGRAPHY_MODE") or "").strip().lower()
-    if raw in ("sdk", "heuristic"):
-        return raw  # type: ignore[return-value]
-    if has_credentials():
-        return "sdk"
-    return "heuristic"
+    """Only explicit offline tests and evaluations opt out of the SDK."""
+    return "heuristic" if explicit == "heuristic" else "sdk"
 
 
 def cartography_allowed_tools() -> list[str]:
@@ -324,7 +322,6 @@ def query_cartography(
     req: CartographyRequest,
     *,
     create_recorder: Callable[[int | None], Any] | None = None,
-    record_repair: Callable[[str, str, str], None] | None = None,
 ) -> CartographyResponse:
     try:
         import anyio
@@ -545,7 +542,7 @@ def query_cartography(
         if shots and modality_error(str(err)) and mark_text_only():
             # 一组票共用一个会话：不重跑的话整组回退启发式。只记住一次，不会循环。
             trace.close()
-            retried = query_cartography(req, create_recorder=create_recorder, record_repair=record_repair)
+            retried = query_cartography(req, create_recorder=create_recorder)
             retried.note = retried.note or SCREENSHOTS_SKIPPED
             return retried
         if isinstance(err, TimeoutError):
@@ -555,7 +552,6 @@ def query_cartography(
             write_artifact(lambda: recorder.append_event({"kind": "error", "text": str(err)}))
             candidates = list(texts)
             try:
-                recorder.save_parse_inputs(candidates)
                 recorder.save_response(
                     {
                         "structured_output": structured,
@@ -577,7 +573,6 @@ def query_cartography(
     if recorder is not None:
         candidates = list(texts)
         try:
-            recorder.save_parse_inputs(candidates)
             recorder.save_response(
                 {
                     "structured_output": structured,
@@ -672,8 +667,6 @@ def query_cartography(
             cost = repair_cost
         if recorder is not None:
             try:
-                if record_repair is not None:
-                    record_repair(recorder.call_id, "\n".join(texts), "\n".join(salvage_texts))
                 recorder.save_response(
                     {
                         "phase": "format_repair",
@@ -749,7 +742,8 @@ the available boundaries are clear. Keep the repository read-only. Never call Ba
 Return JSON with architecture, optionally techStack, conventions and verifyCommands. Keep the caller's profile.
 Do not investigate tickets during this pass.
 
-baseline.verifyCommands lists the syntax / compile / lint commands the program found in each repository,
+Preserve detected test commands unchanged. Do not invent test scripts.
+baseline.verifyCommands lists the syntax / compile / lint / unit test commands the program found in each repository,
 with the result of one trial run. Calibrate them by reading package.json, lint configs and tsconfig only:
 - keep an entry as is by omitting it; correct a wrong one by returning the same id with a better command;
 - drop a useless one with {"id": "...", "remove": true};
@@ -758,9 +752,19 @@ Commands must only check files: no --fix, no install, no build, no dev server. D
 """
 
 _SYSTEM_PROMPT = """You are Agent-2 Code Cartographer for an automated bugfix pipeline.
-Give Agent-3 a reliable starting point for every listed ticket. Start with one focused lookup
-using the ticket's trigger and module. Stop once you have checked a plausible source entry or
+Run unattended. Never ask the user, wait for input, or present options. Give Agent-3 a
+reliable starting point for every listed ticket when the evidence permits it.
+First check whether the ticket (including title, source, available screenshots and applicable
+rules) identifies a symptom and a meaningful target. If a decisive fact is plainly absent
+or contradictory, stop this ticket immediately, even before a tool call. Return only its
+defectId, investigationDisposition=waiting_feedback, candidates=[], and the specific gap
+and impact as a statement in openQuestions. Continue other tickets. There is no quota for
+findings, candidates, or fixes. A missing optional field alone does not block investigation.
+For actionable tickets start with one focused lookup using the trigger and module. Stop once you have checked a plausible source entry or
 narrowed the investigation to a useful boundary. Agent-3 owns causal analysis and repair.
+When you find an external boundary or an existing guard, quote the local caller, identify
+remaining local failure paths in nextChecks and hand off. A search miss never establishes
+ownership or correct behavior. Do not stop for feedback over a technical ownership question.
 Do a further lookup only if it can distinguish concrete candidates or fill a specific gap.
 
 Tools: CodeGraph MCP (preferred), Read, Glob, and Grep. Bash is disabled.
@@ -781,10 +785,10 @@ How to work:
 2) Thicken architecture (entryPoints, route/business modules, runtime shape).
    Prefer CodeGraph explore for module/symbol maps; catalog files next.
    Do not walk the whole repo file-by-file. Do not read trellis/spec bodies.
-3) Investigate EVERY ticket in this bounded matchPoolTickets group. Cap 3 real paths
+3) Triage the bounded matchPoolTickets group. Cap 3 real paths
    per ticket; 0 is valid — do not pad. Empty is better than a wrong path or
    sibling stubs (mixin.js / isapi.js with no logic).
-   CodeGraph MUST be used for ticket localization when ready; set
+   When localization is warranted, use CodeGraph when ready; set
    candidate.source = "codegraph" when the path came from CodeGraph.
    Heuristic medium/high candidates are
    UNVERIFIED path-token hits: confirm with CodeGraph (or Grep/Read), replace
@@ -792,9 +796,12 @@ How to work:
    Give the verified entry quote and the smallest remaining check in nextChecks. Record
    searchedScopes even when a search found no match. Reuse relevant scope observations
    across tickets. Keep hypotheses tentative. Use investigationDisposition=handoff for
-   usable leads or a bounded inconclusive search. If progress depends on a missing user
-   fact, stop and use investigationDisposition=waiting_feedback. Put the specific missing
-   fact and how it would narrow the search in openQuestions. A candidate may be empty.
+   usable leads or a bounded inconclusive search. For ambiguous but plausible cases, check
+   the current ticket, attachments and applicable project rules before declaring a gap.
+   Leave technical choices and optional verification in nextChecks for Agent-3.
+   Only if a missing user fact prevents progress and changes the repair target,
+   stop and use investigationDisposition=waiting_feedback for that ticket. Put the
+   specific fact and why it matters in openQuestions. Continue with the other tickets.
    Route tables, shells, hosts and entryPoints are secondary leads unless source evidence locates the defect in them. If the ticket
    names web/PC, do not return /mobile/ or /h5/ exclusive files.
    A ticket's screenshots list holds images from the ticket. Read each one before searching
@@ -973,6 +980,9 @@ def _build_prompt(
                 "observed": t.observed, "expected": t.expected, "steps": t.steps,
                 "title": t.title,
                 "pool": t.pool,
+                "inputQuality": t.inputQuality.model_dump(),
+                "expectQuality": t.expectQuality,
+                "reasonDetail": t.reasonDetail,
                 "clusterId": t.clusterId,
                 "testModule": t.testModule,
                 "titleTag": t.titleTag,
@@ -1028,19 +1038,20 @@ def _build_prompt(
         )
     if req.investigation_only:
         opening = (
-            "Reuse the supplied repository map; do not rebuild architecture. Investigate EVERY listed "
+            "Reuse the supplied repository map; do not rebuild architecture. Triage each listed "
             if req.map_available else
             # 地图会话没有产出时再要求「复用地图」，模型只能在预算内重新摸索入口。
             "The repository map session produced no output; the baseline below is only the "
             "profile template. Establish the minimum architecture context you need (entry points, "
-            "module layout) with CodeGraph as part of investigating EVERY listed "
+            "module layout) only as needed. Triage each listed "
         )
     else:
-        opening = "Build the repository map once from the playbook, then investigate EVERY listed "
+        opening = "Build the repository map once from the playbook, then triage each listed "
     return (
         opening
         +
         "match-pool ticket (max 3 paths each; 0 is valid, do not pad). "
+        "A missing-fact disposition is complete. Do not force an analysis to meet a count. "
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
         "candidates are untrusted — confirm, replace, or clear. Catalog files "
         "are usually navigation. Quote a useful entry point, or identify missing input precisely. Return the "

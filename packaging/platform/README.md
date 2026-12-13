@@ -65,29 +65,27 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 **注意**：Windows 路径在 JSON 里要么用正斜杠（`E:/work/x.json`），要么用
 合法的 `\\` 转义。直接写 `E:\work\x.json` 是非法 JSON。
 
-### 参数文件字段
+### 首跑参数
 
-| 字段 | 必需 | 说明 |
-|---|---|---|
-| `action` | 否 | 默认 `run`。填写 `resume` 时按下节指定首轮产物和票号。 |
-| `defect_batch` | **是** | Agent-1 产物 JSON 的路径 |
-| `work_dir` | 否 | 业务代码根；缺省用 runner 的 cwd（= Nexas 里配的「业务项目根」） |
-| `product_line` | 否 | 提供时须和 `defect_batch.productLine` 一致 |
-| `posture` | 否 | 提供 `alpha` / `beta` 时须和 `defect_batch.posture` 一致 |
-| `cartography_profile` | 否 | `device_web` / `micro_frontend` / `electron_node`；**不给会明显降质** |
-| `cartography_mode` | 否 | `sdk` / `heuristic` |
-| `analyze_mode` | 否 | `sdk` / `heuristic` |
-| `agent3_max_turns` | 否 | 例如 `48`，首跑和续跑都可指定，每张票单独计数 |
-| `ticket_ids` | 否 | 字符串数组，只跑这些票 |
-| `apply_fix` | 否 | 默认关（只出方案，不改码） |
-| `artifact_dir` | 否 | 缺省 `run` 落 `<work_dir>/.bugfix-runs/<时间戳>`，成功后更新 `LATEST` 指针；`resume` 缺省读该指针 |
-| `trace_mode` | 否 | `summary`（默认）、`detailed`（实时正文和工具）、`off` |
-| `repair_skill` | 否 | 本次任务的用户修复 Skill 名称、文件路径或含有 `SKILL.md` 的目录。使用时需要 Agent3 SDK 模式和凭据。 |
-| `project_integrations` | 否 | `true` 时启用完整项目 MCP 和已安装的 Claude Code 插件。默认 `false`。 |
+直接复制 [params.example.json](params.example.json)。Agent-2 和 Agent-3 固定使用 SDK，产品线和筛选模式由批次提供。
 
-所有路径字段支持相对路径，相对**参数文件所在目录**解析。文件支持 `//` 整行注释。
+| 字段 | 用法 |
+|---|---|
+| `defect_batch` | 必填，指向 Agent-1 产出的 JSON 文件 |
+| `work_dir` | 默认使用 Nexas 配置的业务项目根 |
+| `cartography_profile` | 建议指定 `device_web`、`micro_frontend` 或 `electron_node`，帮助定位仓库。未指定时仍探测技术栈和验证命令 |
+| `apply_fix` | 设为 `true` 授权在隔离工作区改码。模板默认仅分析 |
 
-字段拼错会直接报错（不会静默忽略），报错信息里列出无法识别的键。
+首跑默认分析整个批次，只跑部分票时加 `ticket_ids` 数组，例如 `["D1","D2"]`。票号去除前后空白并去重。非空字符串、数组中的空项和未知票号会在调查前报错，不更新 `LATEST`。产物默认保存在工作目录的 `.bugfix-runs` 下，指定 `artifact_dir` 可使用其他可写目录。
+
+### 按需调优
+
+- `repair_skill` 指定可信的业务修复规则。可填写名称、文件路径或包含 `SKILL.md` 的目录。
+- `trace_mode` 控制进度显示，默认 `summary`，需要排障时设为 `detailed`，关闭时设为 `off`。
+- `agent3_max_turns` 调整单票分析预算，默认 24。
+- `project_integrations` 默认关闭。仅在信任项目配置并希望授权完整 MCP 和插件时开启。
+
+旧任务中值为 `sdk` 的模式字段继续兼容，显式指定 `heuristic` 会在执行前报错。旧参数中的 `product_line` 和 `posture` 仍会核对批次一致性。参数文件支持整行 `//` 注释。
 
 ### Agent2 调查并发
 
@@ -103,23 +101,29 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 ### 导入反馈并续跑 Agent3
 
-复制 [resume.example.json](resume.example.json)。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
+[resume.example.json](resume.example.json) 已显式开启改码。只想更新分析时把 `apply_fix` 改为 `false`。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
 
-**票级补充信息可以填表。** 首轮会在 `<artifact_dir>/defects/<票号>/feedback-form.md` 生成一份表单，用户在 `ANSWER` 标记之间填完保存即可。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
+**票级补充信息可以填表。** 缺少关键信息或仍有阻塞性问题时，会在 `<artifact_dir>/defects/<票号>/feedback-form.md` 生成一份表单，用户在 `ANSWER` 标记之间填完保存即可。没有表单时可直接通过 `feedback` 或 `feedback_file` 提交 JSON。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
 
-**填几张就跑几张。** 省略 `defect_id` 和 `defect_ids` 时，`resume` 扫描全部票级表单，只重算用户填过的票；没填的票沿用上一轮结论。这就是「跑完一轮 → 填几张表 → 再跑一次」的正常用法。也可以显式点名：
+**常规续跑不用填票号。** 要让 Agent3 尝试修复所有收到新反馈的票，使用以下参数。
+
+```json
+{"action": "resume", "apply_fix": true}
+```
+
+省略 `apply_fix` 时只更新分析。没有新反馈时提示无可续跑的票，其他票沿用原结论。省略 `ticket_ids` 或传入 `[]`、`null`、空字符串均采用当前操作的默认范围。
 
 | 写法 | 行为 |
 |---|---|
-| 都不给 | 续跑所有已填表单的票（推荐） |
-| `"defect_id": "BGCM..."` | 只跑这一票 |
-| `"defect_ids": ["A", "B"]` | 只跑这两票 |
+| 省略票号 | 处理已填表和已导入新反馈的票，已成功处理的版本不重复执行 |
+| `"defect_id": "BGCM..."` | 只跑这一票，可附带反馈 |
+| `"ticket_ids": ["A", "B"]` | 仅跑指定票，无需新反馈。兼容旧字段 `defect_ids` |
 
 每票都会带上自己的上一轮结论（`previousAttempt`），模型只补查受新反馈影响的部分。Nexas 会列出本轮成功、失败和未选中的票。无效表单会给出该票的校验错误，其余有效票继续执行。某票分析阻塞、补丁验证失败或 Git 提交失败时，会保留上一轮结果和已填写的表单，失败原因记在 `rounds/resume-failures-*.json`。使用自动扫描模式重复提交同一份 JSON，即可重试仍待处理的已填票。显式点名每次都会选择指定的票。
 
 票级表单支持 UTF-8（含 BOM）和 GB18030。成功推进该票时，会生成绑定新尝试的表单，已填写的旧表归档到 `defects/<票号>/feedback/forms-archive/`。
 
-`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback`、`feedback_file` 和 `revision_id` 都要求单独指定 `defect_id`。指定 `revision_id` 时使用已导入的当前反馈版本。`defect_ids` 必须是非空数组，且与 `defect_id` 互斥。
+`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback`、`feedback_file` 和 `revision_id` 都要求单独指定 `defect_id`。指定 `revision_id` 时使用已导入的当前反馈版本。`ticket_ids`、`defect_ids` 和 `defect_id` 只能有一个非空选择。
 
 显式指定 `revision_id` 时，票级已填表单会保留供后续处理。如果成功续跑后原表绑定的尝试已过期，Nexas 会提示人工复核。把仍适用的答案转填到提示中的新尝试表单，再用填好的新表替换票级 `feedback-form.md`。
 
@@ -131,7 +135,11 @@ Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Ski
 
 报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。日志位于 `defects/<票号>/attempts/<attemptId>/checks/`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。平台记录到最终补丁的验证失败或环境阻塞时会停止交付，并保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
 
-`apply_fix: true` 时，平台每轮改码后还会自己跑一遍检查：语法检查，以及 Agent-2 记在 `code-knowledge.verifyCommands` 里的编译 / lint 命令。每条在源仓（改动前）和 worktree（改动后）各跑一次，**只有新增的问题才算失败**。比较时忽略行列号和检出位置，存量报错不挡交付。失败输出作为复核意见交回模型重修，和语义复核共用最多 3 轮；仍不过就降为诊断补丁，`verifyStatus=failed`。平台检查本身跑不起来（缺 `node`、缺依赖、超时）只记进 `suggestedVerify.steps`，不挡交付；上面模型声明的验证跑不起来则仍按 `blocked` 停止交付。
+开启 `apply_fix: true` 后，平台无人值守运行。关键业务事实不足时记录缺口并继续其他票。目标和证据明确时，模型选定一个最小修复方案直接改码，无需人工确认。每票分析与每次改码各限时 1800 秒，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。补查和格式纠错共用分析时限。模型须引用当前票目标及补丁中的增删行并解释联系，证据不足时可在改码时限内补交一次只读复核。复核仍不完整的改动只保留诊断补丁。
+
+Agent-2 按仓库和已声明的 workspace 子包发现现有命令。Agent-3 在模型复核通过后运行适用的语法、编译、lint 和单元测试检查。单测优先选用 `test:bugfix`、`test:unit`、`test` 中可识别的单次测试脚本。业务侧应事先准备好可重复执行的命令和依赖。平台对比源仓与隔离工作区，允许可确认的存量 lint 报错。单测在改动后必须通过。
+
+复核失败或发现新增问题会带着原因重修，每票最多 3 次编辑。缺少复核时可在原会话只补交一次报告。复核仍未通过、没有有效检查或任一检查受阻时，平台保留诊断补丁与原因，恢复本票基线，禁止自动提交。
 
 `apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票按需加入相关仓。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动（只有换行符不同不算，`core.autocrlf` 检出的 CRLF 与工作副本的 LF 视为同一内容）。源仓未跟踪的本地文件不会复制进批次 worktree。
 
@@ -156,7 +164,7 @@ Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已�
 
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
-在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、结果补救和反馈收尾共用该预算；改码与改码重试不受它约束。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算。
+在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算。
 
 普通票的首轮分析可使用所设预算，并为补救预留轮次。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录分析链的预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
 
@@ -183,7 +191,7 @@ Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已�
 没有这个变量，发布步骤自动跳过，不影响产物落在 `artifact_dir`。
 Windows 上 `persist` 优先用 Git for Windows 的 Bash 执行 Nexas 文件脚本。常规安装可自动识别，自定义安装可把 `git.exe` 所在目录加入 Nexas runner 的 `PATH`。
 
-设置 `"trace_mode": "detailed"` 后，任务日志实时显示模型可见正文、工具调用及结果预览、Agent2 补查和 Agent3 补救。宿主日志容量有限，达到上限后可在 `artifact_dir/logs/` 查看逐会话 JSONL。详细轨迹包含请求、未截断的模型可见正文和工具返回，以及结构化结果，可能含业务源码或附件数据。结果面板显示 Markdown 报告，超长时可从产物目录打开完整的 `analysis-report.md`。任务结束时还会打印本次的 token 用量与成本（`tok in=… out=… cache_read=… cost=$…`）。
+设置 `"trace_mode": "detailed"` 后，任务日志实时显示模型可见正文、工具调用及结果预览、Agent2 补查和 Agent3 补救。宿主日志容量有限，达到上限后可在 `artifact_dir/logs/` 查看逐会话 JSONL。详细轨迹包含请求、未截断的模型可见正文和工具返回，以及结构化结果，可能含业务源码或附件数据。结果面板按票展示中文摘要和处理依据，超长时仅保留完整区段。可从产物目录打开完整的 `analysis-report.md`。任务结束时还会打印本次的 token 用量与成本（`tok in=… out=… cache_read=… cost=$…`）。
 
 ## 票面截图
 
@@ -300,11 +308,11 @@ requirements.txt                                     → 空（Nexas 仍会 pip 
 
 业务仓自己的依赖（`node_modules`）也不打包：默认用户指定目录下的代码仓已经装好。
 Agent-3 在隔离 worktree 里跑检查时，会把源仓的 `node_modules` 以目录联接的方式
-临时接进来，用完即删；装不上的检查记为 `blocked` 写进报告，不挡交付。
+临时接进来，用完移除联接。缺少依赖导致检查无法执行时记录 `blocked`，阻止自动提交。
 
 ### 怎么确认 LLM 到底跑没跑
 
-- 产物 `code-knowledge.secondaryHints` 里有一条 `enrich=<sdk|heuristic|sdk_fallback>; <原因>`
+- 产物 `code-knowledge.secondaryHints` 里有一条 `enrich=<sdk|sdk_fallback>; <原因>`
 - 产物 `analysis-report` 每票 `localization.notes` 里有 `analyze=<同上>`
 - 日志里有 `[agent2] enrich=...` / `[agent3] analyze=...`
 
@@ -314,7 +322,6 @@ SDK 会话还会带账单和终止原因（来自 `ResultMessage`）：
 enrich=sdk; turns=17; reason=completed; cost=$0.42
 enrich=sdk; turns=24; reason=max_turns; cost=$1.10
 enrich=sdk_fallback; no Anthropic credentials in env ...
-enrich=heuristic                       # 没凭据/显式 heuristic，不产生费用
 ```
 
 `reason=max_turns` 说明回合用尽。触顶会尝试从会话文本 / 再问一轮 salvage 收 JSON；仍没有则**保留启发式 baseline**，`partial=true`，`source` 仍是 `sdk`（不是 `sdk_fallback`）。
@@ -329,23 +336,13 @@ LangGraph 运行输入可通过 `agent3_mcp_tools` 声明本次授权的业务 M
 
 网关对凭据返回 401 / 403 时，会话在 Claude Code 第一次重试时就停下，不等它约 3 分钟的退避；同一份凭据在本次运行内的后续会话直接不启动。Agent-2 回退启发式结果，Agent-3 的票记 `other_blocked`，详情里写明 `rejected the credentials (HTTP 401)`。注意 `~/.claude/settings.json` 的 `env` 段会压过 `.env` 和进程环境变量，凭据或模型名对不上时先查这里。
 
-## 用 LangGraph Server / CLI 直接调用（不走 Nexas）
+## 使用打包版本的 LangGraph Server
 
-`langgraph.json` 把图 id `three_agent` 映射到父图，供 `langgraph dev` / Studio 使用。
-那条路径下输入是完整 state：
+包内 `langgraph.json` 将 `three_agent` 映射到 `graph.py:graph`。与 Nexas 共用同一入口，在 `input` 中传参数文件路径或 JSON 字符串。
 
 ```json
-{
-  "work_dir": "/repos",
-  "product_line": "PJ14PD20260423284",
-  "posture": "beta",
-  "defect_batch": "<defect-batch.json 的内容或路径>",
-  "open_mr": false,
-  "apply_fix": false
-}
+{"input": "E:/work/task-params.json"}
 ```
-
-`defect_batch` 必填——`source` 字段已废弃。约束：`skip_agent2` 必须同时 `skip_agent3`。
 
 省略 `artifact_dir` 时，`run` 在 `work_dir/.bugfix-runs/<时间戳>` 下创建本次产物目录。成功后更新 `work_dir/.bugfix-runs/LATEST`，供省略 `artifact_dir` 的 `resume` 使用。生产部署可显式指向可写的持久化目录以保留报告、逐票快照和反馈表。
 

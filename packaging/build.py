@@ -403,14 +403,11 @@ def build_platform() -> Path:
     # 平台若不在「模型管理」里注入，运维可以直接填这里；两条路径都走 load_env_file。
     (out / ".env").write_text(
         "# 平台在「模型管理」里注入即可；也可以填在这里（真实环境变量优先）。\n"
-        "# 凭据二选一，任一非空即自动走 sdk 模式：\n"
+        "# Agent-2 和 Agent-3 固定使用 SDK，请配置以下任一凭据。\n"
         "# ANTHROPIC_API_KEY=\n"
         "# ANTHROPIC_AUTH_TOKEN=\n"
         "# ANTHROPIC_BASE_URL=\n"
-        "# ANTHROPIC_MODEL=\n"
-        "# 模式留空 = 自动跟随；显式 heuristic 会压过凭据：\n"
-        "# BUGFIX_CARTOGRAPHY_MODE=\n"
-        "# BUGFIX_ANALYZE_MODE=\n",
+        "# ANTHROPIC_MODEL=\n",
         encoding="utf-8",
     )
 

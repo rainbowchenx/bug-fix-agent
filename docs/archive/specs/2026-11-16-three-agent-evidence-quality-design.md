@@ -2,7 +2,7 @@
 
 日期：2026-11-16。修订：同日完整复审。状态：工程实现及离线验收完成；真实模型及业务复评待验，见[当前实现与验收状态](../../architecture.md#验收状态)。用户已明确不做旧兼容、以效果为准。
 
-依据：[四产品线复评及用户补充](../../field-eval/agent3/reviews/2026-11-16-three-agent-real-project-assessment.md)、[24票复评](../../field-eval/agent3/reviews/2026-11-16-ticket-reassessment.csv)、[统计](../../field-eval/agent3/reviews/2026-11-16-artifact-statistics.json)、[本次交付包](../../../runs-2026-11-16/bugfix-runs-2026-11-16-交付包.zip)。前置架构：[11-15方案](2026-11-15-agent3-repair-feedback-design.md)与[实施计划](../plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)。本稿针对实测暴露的问题增补和修正，不重写已实现的工作区/补丁闭环。
+依据：[四产品线复评及用户补充](../../field-eval/agent3/reviews/2026-11-16-three-agent-real-project-assessment.md)、[24票复评](../../field-eval/agent3/reviews/2026-11-16-ticket-reassessment.csv)、[统计](../../field-eval/agent3/reviews/2026-11-16-artifact-statistics.json)、本次交付包（历史文件，未随仓库分发）。前置架构：[11-15方案](2026-11-15-agent3-repair-feedback-design.md)与[实施计划](../plans/2026-11-15-agent3-repair-feedback-implementation-plan.md)。本稿针对实测暴露的问题增补和修正，不重写已实现的工作区/补丁闭环。
 
 ## 1. 范围与目标
 

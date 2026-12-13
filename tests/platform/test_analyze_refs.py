@@ -159,7 +159,7 @@ def test_unknown_claim_gets_directed_format_repair(tmp_path, monkeypatch):
     assert "C9" in prompts[1] and "availableIds" in prompts[1]
     assert options[1].get("max_turns") == 3 or options[1].get("max_turns") <= 3
     # format repair must not consume analysis budget beyond the first exploration call
-    assert budget.used <= 18 + 1  # first pass offer+overflow only
+    assert budget.used == 2
     assert getattr(result, "format_repair_usage", None) is not None or (result.payload.get("formatRepairUsage") or {}).get("attempts") == 1
 
 def test_format_repair_works_when_analysis_budget_exhausted(tmp_path, monkeypatch):
@@ -200,7 +200,7 @@ def test_format_repair_works_when_analysis_budget_exhausted(tmp_path, monkeypatc
             self.errors = []
             self.subtype = "success"
             self.terminal_reason = ""
-            self.num_turns = 18
+            self.num_turns = 2 if len(prompts) == 1 else 1
             self.total_cost_usd = 0.1
             self.usage = {"input_tokens": 10, "output_tokens": 5}
     class Opts:
@@ -212,16 +212,16 @@ def test_format_repair_works_when_analysis_budget_exhausted(tmp_path, monkeypatc
         yield Result(payloads.pop(0) if payloads else good)
     _install_fake_sdk(monkeypatch, Opts, query, ResultMessage)
     budget = TicketTurnBudget(configured_limit=24)
-    # 人为耗尽分析预算：首轮仍能跑（offer 会给），扣完后纠错不依赖 remaining。
+    budget.used = 22  # 只剩 2 轮，首轮用完余额。
     result = run_claude_analyze(AnalyzeRequest(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), turn_budget=budget, max_turns=18,
     ))
     assert result.source == "sdk"
     assert len(prompts) == 2
     assert prompts[1][1] == 3
-    assert budget.used <= 19  # 只有探索轮计入
+    assert budget.used == 24 and not budget.can_start
     assert result.usage is not None
-    assert result.usage.turns == 18  # 纠错轮次已从 analysisUsage 剥离
+    assert result.usage.turns == 2
     assert result.format_repair_usage["attempts"] == 1
     assert result.format_repair_usage["recovered"] is True
-    assert result.format_repair_usage["turns"] == 3  # 按 offer 的独立上限计
+    assert result.format_repair_usage["turns"] == 1  # 实际 1 轮，独立上限为 3

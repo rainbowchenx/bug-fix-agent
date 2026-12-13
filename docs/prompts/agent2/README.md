@@ -81,9 +81,8 @@ SOP 以 `platform/skills/code-cartography/SKILL.md` 为准；本页说明「怎�
 ```bash
 bugfix-platform run \
   --work-dir ./path/to/target-repos \
-  --product-line hc \
   --defect-batch /tmp/defect-batch.json \
   --skills-dir ./line-skills \
-  --cartography-mode heuristic \
+  --cartography-profile micro_frontend \
   --out-dir /tmp/bugfix-out
 ```

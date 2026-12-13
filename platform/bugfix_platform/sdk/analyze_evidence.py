@@ -104,7 +104,18 @@ def prompt_investigation(packet: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             item["quotationAvailableById"] = True
             deferred = True
         compact.append(item)
-    return {**packet, "verifiedReferences": compact}, deferred
+    result = {**packet, "verifiedReferences": compact}
+    # Keep distinct symbols and reasons, including same-named files in other repos.
+    described = {
+        (ref.get("repoPath", "."), ref["path"], why)
+        for ref in refs for why in (None, ref.get("claim"), *ref.get("relatedClaims", []))
+    }
+    if packet.get("candidates"):
+        result["candidates"] = [
+            item for item in packet["candidates"]
+            if item.get("symbol") or (item.get("repoPath", "."), item["path"], item.get("why")) not in described
+        ]
+    return result, deferred
 
 
 def evidence_server(name: str, references: dict[str, dict[str, Any]]) -> Any:

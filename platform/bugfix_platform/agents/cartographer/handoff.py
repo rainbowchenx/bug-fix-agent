@@ -25,7 +25,7 @@ from bugfix_platform.sdk.cartography import (
 
 
 def create_cartography_runner(mode: Optional[CartographyMode] = None) -> CartographyRunner:
-    resolved = mode or cartography_mode_from_env()
+    resolved = cartography_mode_from_env(mode)
     if resolved == "sdk":
         return run_claude_cartography
     return heuristic_cartography
@@ -91,7 +91,7 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
     from uuid import uuid4
 
     from bugfix_platform.agents.cartographer.investigation_store import (
-        InvestigationRecorder, save_format_repair,
+        InvestigationRecorder,
     )
 
     def create_recorder(max_turns: int | None) -> InvestigationRecorder:
@@ -106,15 +106,9 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
             sdk_version=sdk_version,
         )
 
-    def record_repair(call_id: str, before: str, after: str) -> None:
-        save_format_repair(
-            req.artifact_dir, req.group_id or "ungrouped", call_id, before=before, after=after,
-        )
-
     response = query_cartography(
         req,
         create_recorder=create_recorder if req.artifact_dir else None,
-        record_repair=record_repair if req.artifact_dir else None,
     )
     budget_stop, terminal = response.budget_stop, response.terminal
     turns, cost = response.turns, response.cost
@@ -315,7 +309,7 @@ def _merge_enrichment(
         incoming = parsed["techStack"]
         for key in ("languages", "frameworks"):
             if isinstance(incoming.get(key), list) and incoming[key]:
-                tech[key] = [str(x) for x in incoming[key]]
+                tech[key] = list(dict.fromkeys([*tech.get(key, []), *(str(x) for x in incoming[key])]))
         if isinstance(incoming.get("notes"), str) and incoming["notes"].strip():
             tech["notes"] = incoming["notes"]
         data["techStack"] = tech
@@ -344,8 +338,10 @@ def _merge_enrichment(
     if parsed.get("verifyCommands"):
         # 模型校准过的命令（改写 / 新增）没有可信的试跑结果，合并后重新试跑一遍。
         merged = merge_verify_commands(list(baseline.verifyCommands), parsed["verifyCommands"])
+        pending = [command for command in merged if command.trial is None]
+        checked = iter(trial_run(baseline.workDir, pending, timeout=_VERIFY_TRIAL_TIMEOUT) if pending else [])
         data["verifyCommands"] = [
-            c.model_dump() for c in trial_run(baseline.workDir, merged, timeout=_VERIFY_TRIAL_TIMEOUT)
+            (next(checked) if command.trial is None else command).model_dump() for command in merged
         ]
     sdk_ids: set[str] = set()
     if group.accepted:

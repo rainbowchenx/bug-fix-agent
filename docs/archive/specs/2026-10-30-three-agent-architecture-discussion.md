@@ -2,7 +2,7 @@
 
 > 日期：2026-10-30  
 > **最近修订：2026-11-02 08:57（Asia/Shanghai）**  
-> 状态：**主路径探讨已收口**；实现见 [正式架构脚手架](2026-11-03-three-agent-architecture.md)。  
+> 状态：**主路径探讨已收口**；实现见 [正式架构脚手架](../../superpowers/specs/2026-11-03-three-agent-architecture.md)。
 > 详文已拆开；本文 = 总览 + 跨段约定 + **收口摘要**。
 
 相关基线（Agent-3 尤须对照，完整表见 [Agent-3 §1.1–§1.2](2026-10-30-agent3-defect-analyst-discussion.md)）：
@@ -10,8 +10,8 @@
 - [报告型分析 Agent 设计](2026-10-23-report-agent-design.md) · [决策备忘](2026-10-23-report-agent-decision-memo.md)
 - [目标流水线设计](2026-10-22-target-pipeline-design.md) · [环境适配与降级](2026-10-22-environment-adapter-and-capability-degradation.md)
 - [缺陷输入形态与来源契约](2026-10-22-defect-input-shape-and-source-contract.md)
-- [缺陷单多轮筛选与分簇设计](2026-10-30-defect-screen-cluster-design.md)
-- 调研：[SOTA](../../research/2026-10-14-sota-bugfix-agent-survey.md) · [Seer](../../research/2026-10-14-sentry-seer-autofix-deep-dive.md) · [WorkBuddy](../../research/2026-10-15-workbuddy-bugfix-expert-research.md)
+- [缺陷单多轮筛选与分簇设计](../../superpowers/specs/2026-10-30-defect-screen-cluster-design.md)
+- 调研：[SOTA](../research/2026-10-14-sota-bugfix-agent-survey.md) · [Seer](../research/2026-10-14-sentry-seer-autofix-deep-dive.md) · [WorkBuddy](../research/2026-10-15-workbuddy-bugfix-expert-research.md)
 - 旧仓对照：`aiservice-for-monitor`（待读仓权限后补深潜，见 Agent-3 §1.2 / E6）
 
 ---
@@ -22,7 +22,7 @@
 
 | 段 | 一句话 | 专文 | 状态 |
 |---|---|---|---|
-| **Agent-1** | MCP（准）/爬虫（备）拉取解耦 → 规则蒸馏筛选 → L1 模块→L2 括注→L3 AI 意图分簇 → `defect-batch` | [专文](2026-10-30-agent1-defect-batch-discussion.md) · [漏斗](2026-10-30-defect-screen-cluster-design.md) | **已收口**（Skill + 管线，非重 Agent） |
+| **Agent-1** | MCP（准）/爬虫（备）拉取解耦 → 规则蒸馏筛选 → L1 模块→L2 括注→L3 AI 意图分簇 → `defect-batch` | [专文](2026-10-30-agent1-defect-batch-discussion.md) · [漏斗](../../superpowers/specs/2026-10-30-defect-screen-cluster-design.md) | **已收口**（Skill + 管线，非重 Agent） |
 | **Agent-2** | 通读 workDir（可多子仓）→ 三形态框架 + SDD/DR·DS + CodeGraph 按条匹配 → `code-knowledge` | [专文](2026-10-30-agent2-code-cartographer-discussion.md) | **主路径收口**（A 全确认；C 除 C2/C3/C4 与 JSON 终版） |
 | **Agent-3** | 按条：定位/根因/方案/（可行动则）patch；每票完整报告 + outcome 分类；`openMr` 开关 | [专文](2026-10-30-agent3-defect-analyst-discussion.md) | **D 组收口** |
 
@@ -59,7 +59,7 @@
 | Agent-2 C2/C3/C4、B1–B7 | batch 形状/簇 ID/字段齐套；SDD 名单；三形态指纹等 |
 | Agent-3 E 组 | 多子仓 worktree 细节；多样本选优；Reviewer |
 | E6 aiservice | 私有仓深潜（本环境暂无读权限；GitHub 授权已拒） |
-| Q-F | **已拍（2026-11-03）**：直接进入正式架构脚手架 + 分阶段实现（见 [2026-11-03](2026-11-03-three-agent-architecture.md)） |
+| Q-F | **已拍（2026-11-03）**：直接进入正式架构脚手架 + 分阶段实现（见 [2026-11-03](../../superpowers/specs/2026-11-03-three-agent-architecture.md)） |
 
 ---
 
@@ -141,4 +141,4 @@ workflow┤  validate_in ──► Agent-2 ──► validate_out ─┤
 | 2026-11-01 | 拆三专文；松耦合；业务 Skill；Agent-1/2 推进 |
 | 2026-11-01～02 | Agent-2 A/C；Agent-3 D 组；SOTA 对照表 |
 | 2026-11-02 08:57 Asia/Shanghai | **三 Agent 主路径探讨收口总览**；更新跨段共识与延后清单 |
-| 2026-11-03 Asia/Shanghai | Q-F 拍板：进入 [正式架构脚手架](2026-11-03-three-agent-architecture.md)；探讨文不再挡实现 |
+| 2026-11-03 Asia/Shanghai | Q-F 拍板：进入 [正式架构脚手架](../../superpowers/specs/2026-11-03-three-agent-architecture.md)；探讨文不再挡实现 |

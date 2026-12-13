@@ -12,14 +12,31 @@ class RuntimeProfile(BaseModel):
     smokeStatus: Literal['not_executed'] = 'not_executed'
     budgets: dict[str,str] = Field(default_factory=dict)
 
-def runtime_profile() -> RuntimeProfile:
-    from bugfix_platform.sdk.analyze import resolve_analyze_max_turns
-    context=os.environ.get('BUGFIX_MODEL_CONTEXT_WINDOW')
-    return RuntimeProfile(modelId=os.environ.get('ANTHROPIC_MODEL',''),
+def runtime_profile(agent3_max_turns: int | None = None) -> RuntimeProfile:
+    from bugfix_platform.sdk.analyze import analysis_budget, initial_analysis_turns
+
+    budget = analysis_budget(agent3_max_turns)
+    keys = ("BUGFIX_ANALYZE_MAX_TURNS", "BUGFIX_CARTOGRAPHY_MAX_TURNS",
+            "BUGFIX_INVESTIGATION_MAX_GROUPS", "BUGFIX_INVESTIGATION_TIMEOUT_SECONDS",
+            "BUGFIX_FIX_TIMEOUT_SECONDS")
+    budgets = {key: os.environ[key] for key in keys if key in os.environ}
+    if agent3_max_turns is not None:
+        budgets["agent3MaxTurns"] = str(agent3_max_turns)
+    budgets.update(
+        effectiveAnalyzeMaxTurns=str(budget.remaining),
+        initialAnalyzeMaxTurns=str(initial_analysis_turns(budget)),
+        needsInfoMaxTurns=str(initial_analysis_turns(budget, needs_info=True)),
+        maxTokens="SDK default; not explicitly configured",
+    )
+    context = os.environ.get("BUGFIX_MODEL_CONTEXT_WINDOW")
+    return RuntimeProfile(
+        modelId=os.environ.get("ANTHROPIC_MODEL", ""),
         contextWindow=int(context) if context else None,
-        inputModalities=[x.strip() for x in os.environ.get('BUGFIX_MODEL_MODALITIES','text').split(',') if x.strip()],
-        capabilityStatus='declared' if context or os.environ.get('BUGFIX_MODEL_MODALITIES') else 'unknown',
-        budgets={**{k:v for k,v in os.environ.items() if k in {'BUGFIX_ANALYZE_MAX_TURNS','BUGFIX_CARTOGRAPHY_MAX_TURNS','BUGFIX_INVESTIGATION_MAX_GROUPS','BUGFIX_INVESTIGATION_TIMEOUT_SECONDS'}}, 'effectiveAnalyzeMaxTurns':str(resolve_analyze_max_turns()),'needsInfoMaxTurns':str(min(8,resolve_analyze_max_turns())), 'maxTokens':'SDK default; not explicitly configured'})
+        inputModalities=[x.strip() for x in os.environ.get("BUGFIX_MODEL_MODALITIES", "text").split(",") if x.strip()],
+        capabilityStatus="declared" if context or os.environ.get("BUGFIX_MODEL_MODALITIES") else "unknown",
+        budgets=budgets,
+    )
+
 
 def skill_discovery(work_dir: str, repo_roots, selected, read_paths=(), *, profile="analyze"):
     from bugfix_platform.sdk.skill_inject import _load_skill

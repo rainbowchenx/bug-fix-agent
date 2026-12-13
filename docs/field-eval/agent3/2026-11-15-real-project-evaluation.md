@@ -2,7 +2,7 @@
 
 记录日期：2026-11-15（Asia/Shanghai）。用于首次业务实测及后续版本对照；不是已完成的评测结果。
 
-关联：[修订方案](../../superpowers/specs/2026-11-15-agent3-repair-feedback-design.md) · [实施计划](../../superpowers/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md) · [逐票评审表](templates/ticket-review.md) · [逐票汇总表 CSV](templates/ticket-review-summary.csv) · [批次报告模板](templates/batch-evaluation-report.md)。
+关联：[修订方案](../../archive/specs/2026-11-15-agent3-repair-feedback-design.md) · [实施计划](../../archive/plans/2026-11-15-agent3-repair-feedback-implementation-plan.md) · [逐票评审表](templates/ticket-review.md) · [逐票汇总表 CSV](templates/ticket-review-summary.csv) · [批次报告模板](templates/batch-evaluation-report.md)。
 
 ## 明天的使用顺序
 

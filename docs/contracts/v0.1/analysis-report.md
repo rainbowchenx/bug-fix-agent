@@ -1,4 +1,4 @@
-> 当前生产契约：0.4.0（2026-11-16）。目录保留原文档路径；旧 Agent 产物版本明确拒绝，请重新生成。
+> 当前生产契约：analysis-report **0.4.0**（defect-batch 为 **0.5.0**，见 [README](README.md)）。旧 Agent 产物版本明确拒绝，请重新生成。
 
 # analysis-report v0.1
 
@@ -31,7 +31,20 @@
 
 ### outcome 枚举
 
-`patch_ready` · `plan_only` · `needs_test_env` · `needs_ticket_info` · `needs_design_input` · `not_code` · `config_or_dependency` · `unlocalized` · `other_blocked`
+`patch_ready` · `plan_only` · `needs_test_env` · `needs_ticket_info` · `needs_design_input` · `outside_workspace` · `no_change_needed` · `not_code` · `config_or_dependency` · `unlocalized` · `other_blocked`
+
+### 无需本地改码
+
+这两类结果都不计入修复交付。SDK 分析需要给出 `blockers.detail`、排除本地修复路径的 `rootCause.ruledOut` 和有当前源码引用的受支持结论。搜不到代码、复现失败或缺少环境均不足以得出以下结论。
+
+| outcome | blockers.kind | 必要依据 |
+|---|---|---|
+| `outside_workspace` | `outside_workspace` | 说明本地调用边界、外部职责和已排除的本地原因 |
+| `no_change_needed` | `already_satisfied` | 明确且无冲突的验收目标，当前实现已经满足 |
+| `no_change_needed` | `already_fixed` | 还需在 detail 中注明当前 HEAD 可达且涉及引用实现文件的修复提交 SHA |
+| `no_change_needed` | `expected_behavior` | 还需引用独立的业务规则文档原文 |
+
+平台核实引用和提交关联，业务因果关系由模型研判。补查仍缺少依据时标为 `unlocalized`，中断时为 `other_blocked`。补查消耗分析预算，纯格式纠错另计。下游若按枚举解析需兼容这两种新增结果。
 
 ### tickets[] 字段
 
@@ -43,14 +56,18 @@
 | `proposedFix?` | summary / steps / targetFiles |
 | `patch?` | path / summary |
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
-| `suggestedVerify` | steps + executed（默认 false） |
+| `suggestedVerify` | steps + executed（默认 false）。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，完整命令记录保留在 JSON 中 |
 | `confidence` | high/medium/low |
 | `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。blocked 表示环境阻塞。 |
+| `sdkTurnBudgetUsed` | 探索、补证和收尾共用的逐票分析预算消耗。实际首轮上限见 `runtimeProfile.budgets.initialAnalyzeMaxTurns` 和 `needsInfoMaxTurns` |
+| `analysisUsage` | 平台发起的格式纠错不占分析调用数和轮次。费用包含格式纠错，同一会话累计账单只计一次 |
+| `formatRepairUsage?` | `attempts` 为定向纠错次数，`turns` 为 SDK 报出的纠错轮数之和，`recovered` 表示纠错后通过契约校验 |
+| `repairUsage?` | 改码阶段用量。逐票 attempt 的 `cost` 汇总已知费用，账单不全时标记 `costComplete=false` |
 
 ## 0.3.0 主张、问题及反馈
 
 rootCause.claims：claimId、statement、role、status、evidenceRefs、assumptions。supported 引用须能解析至本轮有效 Evidence；片段匹配仅证明引用，运行因果仍需真实观测。rootCause.questions：id、kind、reason、relatedClaimIds、requestedEvidence；blocking/choice 阻断整票编辑，verification/follow_up 保留但不一律阻断。openQuestions 从 questions 派生。
 
-SDK 缺少 claims/questions 时一次有界格式修复；仍失败标 incomplete，保留可解析事实。报告含 attemptId、analysisStatus、actionability、附件读取状态，以及 TicketSlice 的当前 revisionId/sourceDocument/inputQuality。applyFix=false 仍可展示行动资格，但不会执行编辑器。
+SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`。仍有契约错误时，只在原会话纠正列出的字段，最多 3 次，每次最多 3 轮。失败保留可解析事实和原始响应，标为 `incomplete`，禁止编辑。报告含 attemptId、analysisStatus、actionability、附件读取状态，以及 TicketSlice 的当前 revisionId/sourceDocument/inputQuality。applyFix=false 仍可展示行动资格，但不会执行编辑器。
 
 `feedback` 导入显式字段并继承父版本；`resume --execute` 实际运行报告模式续分析；`--apply-fix` 才允许编辑。expected/steps 未提供则继承，clearFields 显式清空，removeAttachmentIds 撤销附件；父版本未知或损坏拒绝静默回退。feedbackText 累积原文，单次反馈文件保留主要 kind 与来源。

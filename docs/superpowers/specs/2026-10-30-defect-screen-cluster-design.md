@@ -3,8 +3,9 @@
 > 日期：2026-10-30（分簇：L1 模块 → L2 标题括注 → L3 AI 意图）  
 > **最近修订：2026-11-01 23:24（Asia/Shanghai）**  
 > 状态：**待评审**（本稿不接现有 `bugfix-agent` 代码；只定分析侧漏斗）  
-> 依据：`docs/业务缺陷分析/defect-input-analysis/_stage1-rules.md`、`_pipeline.md`、`_run-1029.md`；实测 `.run1029/*-detail.csv`  
+> 依据：[`docs/defect-input-analysis/_stage1-rules.md`](../../defect-input-analysis/_stage1-rules.md)、[归档 pipeline](../../archive/notes/defect-input-pipeline.md)；历史 `_run-1029.md` / `.run1029/*-detail.csv` 未随现行仓分发
 > 产品拍板：**主候选池 = `strict`（期望唯一）**；`L1_strict` **只统计、不设闸**（测试人员不会、也不该写代码级锚点）
+> 实现对照：Python Agent-1 `agent1/bugfix_agent1/defect_batch/`；规格索引见 [../README.md](../README.md)
 
 ---
 
@@ -27,7 +28,7 @@
 ### 1.1 范围
 
 - 五条产品线缺陷（Excel / **MCP 拉取** / 爬虫落盘后的同结构行）的**分析漏斗**
-- 输入：以 **`raw-defects` 为界**（创建时刻可用字段，见 `_stage1-rules.md` S0）；拉取适配器不在本稿展开，见 [Agent-1 探讨](2026-10-30-agent1-defect-batch-discussion.md) §2
+- 输入：以 **`raw-defects` 为界**（创建时刻可用字段，见 `_stage1-rules.md` S0）；拉取适配器不在本稿展开，见 [Agent-1 探讨](../../archive/specs/2026-10-30-agent1-defect-batch-discussion.md) §2
 - 输出：有序的 **strict 簇队列** + 旁路池（安全 / 硬淘汰 / 信息不足 / locatable_only）
 
 ### 1.2 非目标（本稿不做）
@@ -274,10 +275,10 @@ R4 之后若某终态簇仍满足胖阈值（`size/|strict| > 25%` 或 `size > 4
 | 文档 | 关系 |
 |---|---|
 | `_stage1-rules.md` | ① 规则唯一权威；本稿引用不复制正则 |
-| `_pipeline.md` | 口径阶梯 / 坑 / 差异表；本稿补「主池=strict」的运营切割 |
-| `_defect-ticket-reform.md` | 抬 strict 率靠改模板；本稿不替代改革 |
-| `_run-1029.md` | 数字快照；复跑后以新 detail 为准 |
-| 10-22 / 10-23 Agent 规格 | **本稿独立**；将来若接入 Agent，以 strict 簇队列为上游契约候选 |
+| [归档 pipeline](../../archive/notes/defect-input-pipeline.md) | 口径阶梯 / 坑 / 差异表（历史）；本稿补「主池=strict」的运营切割 |
+| `_defect-ticket-reform.md` | 抬 strict 率靠改模板（历史，未迁入）；本稿不替代改革 |
+| `_run-1029.md` | 数字快照（历史）；复跑后以新 detail / 现行夹具为准 |
+| 10-22 / 10-23 Agent 规格 | 已归档探讨稿；现行上游契约见 `docs/contracts/v0.1/` 与三 Agent 正式架构 |
 
 ---
 
@@ -285,7 +286,7 @@ R4 之后若某终态簇仍满足胖阈值（`size/|strict| > 25%` 或 `size > 4
 
 1. 按本稿口径出一版五线 `funnel/clusters/tickets`（L1×L2 规则 + L3 AI；可先离线）  
 2. 冻结 L3 意图封闭枚举（对齐或取代散落的 `CLS-*` 叙事）  
-3. 若要进 Agent：另开规格定义 ingest ↔ strict 簇队列的接口（见 [Agent-1 探讨](2026-10-30-agent1-defect-batch-discussion.md) / [架构索引](2026-10-30-three-agent-architecture-discussion.md)）
+3. 若要进 Agent：另开规格定义 ingest ↔ strict 簇队列的接口（探讨稿已归档：[Agent-1](../../archive/specs/2026-10-30-agent1-defect-batch-discussion.md) / [架构索引](../../archive/specs/2026-10-30-three-agent-architecture-discussion.md)；现行以 [三 Agent 正式架构](2026-11-03-three-agent-architecture.md) 为准）
 
 ---
 

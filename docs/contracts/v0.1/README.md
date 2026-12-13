@@ -1,10 +1,10 @@
-> 当前生产契约：0.4.0（2026-11-16）。目录保留原文档路径；旧 Agent 产物版本明确拒绝，请重新生成。
+> 当前生产契约：`code-knowledge` / `analysis-report` / repair **0.4.0**；`defect-batch` **0.5.0**（单独升版，见 [defect-batch-guide.md](defect-batch-guide.md)）。旧 Agent 产物版本明确拒绝，请重新生成。
 
 # 跨 Agent 数据契约 v0.1（审阅稿）
 
 > 日期：2026-11-03 · **供评估**：字段可改，改完需同步 Pydantic（`contracts/bugfix_contracts/`）  
 > 实现语言：**Python**（不再使用 JS 三 Agent 路径）  
-> 依据：三 Agent 探讨收口 + [正式架构](../../superpowers/specs/2026-11-03-three-agent-architecture.md)
+> 依据：三 Agent 探讨收口 + [正式架构](../../superpowers/specs/2026-11-03-three-agent-architecture.md) · 现状见 [architecture.md](../../architecture.md)
 
 ## 耦合规则
 

@@ -59,7 +59,7 @@ def test_heuristic_cartography_annotates(monkeypatch, tmp_path: Path):
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MODE", raising=False)
-    assert cartography_mode_from_env() == "heuristic"
+    assert cartography_mode_from_env("heuristic") == "heuristic"
 
     work = ensure_git_repo(tmp_path / "repo")
     (work / "package.json").write_text(

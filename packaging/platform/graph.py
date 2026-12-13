@@ -35,13 +35,8 @@ Nexas 会把平台自己的说明文字（安全策略、文件传递说明，�
 ===================  ==========  ==========================================
 defect_batch         是          Agent-1 产物 JSON 的路径
 work_dir             否          业务代码根；缺省用 runner 的 cwd
-product_line         否          提供时须和 defect_batch.productLine 一致
-posture              否          提供时须和 defect_batch.posture 一致
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
-cartography_mode     否          sdk / heuristic
-analyze_mode         否          sdk / heuristic
-agent3_max_turns     否          每票分析链 SDK 轮次预算，整数且至少为 2；改码不受其约束
-ticket_ids           否          字符串数组，只跑这些票
+ticket_ids           否          可选票号数组，留空时首跑全部，续跑按新反馈选择
 apply_fix            否          默认关（只出方案不改码）
 artifact_dir         否          产物目录；缺省 <work_dir>/.bugfix-runs/<时间戳>
 trace_mode           否          off / summary / detailed
@@ -112,7 +107,7 @@ RESULT_MAX = 20000
 # 参数文件里允许出现的键。未知字段报错。
 _PATH_KEYS = ("defect_batch", "work_dir", "artifact_dir", "feedback_file")
 _COMMON_KEYS = {
-    "action", "artifact_dir", "trace_mode", "analyze_mode", "agent3_max_turns",
+    "action", "artifact_dir", "trace_mode", "agent3_max_turns",
     "apply_fix", "repair_skill", "project_integrations",
 }
 _RUN_KEYS = _COMMON_KEYS | frozenset(
@@ -122,7 +117,6 @@ _RUN_KEYS = _COMMON_KEYS | frozenset(
         "product_line",
         "posture",
         "cartography_profile",
-        "cartography_mode",
         "ticket_ids",
     }
 )
@@ -398,14 +392,21 @@ def _validate(params: dict[str, Any]) -> None:
     if isinstance(raw_root := params.get("artifact_dir"), str) and raw_root.strip():
         if action == "resume" and not Path(raw_root.strip()).is_dir():
             problems.append(f"resume 的 artifact_dir 不是目录：{raw_root.strip()}")
+    from bugfix_platform.workflow.gates import ticket_selection
+
+    ids = ticket_selection(params.pop("ticket_ids", None))
     if action == "resume":
+        existing = ticket_selection(params.pop("defect_ids", None), "defect_ids")
+        if existing and ids:
+            problems.append("ticket_ids 与 defect_ids 不能同时使用")
+        if existing or ids:
+            params["defect_ids"] = existing or ids
         if "defect_id" in params:
             if not isinstance(params["defect_id"], str) or not params["defect_id"].strip():
-                problems.append("resume 的 defect_id 必须是非空字符串（省略则续跑所有已填表单的票）")
+                problems.append("resume 的 defect_id 必须是非空字符串（省略则按新反馈选择）")
+            else:
+                params["defect_id"] = params["defect_id"].strip()
         if "defect_ids" in params:
-            ids = params["defect_ids"]
-            if not isinstance(ids, list) or not ids or not all(isinstance(x, str) and x.strip() for x in ids):
-                problems.append("resume 的 defect_ids 必须是非空字符串数组")
             if "defect_id" in params:
                 problems.append("defect_id 与 defect_ids 不能同时使用")
         if "revision_id" in params:
@@ -426,6 +427,8 @@ def _validate(params: dict[str, Any]) -> None:
         if "feedback_file" in params and "revision_id" in params:
             problems.append("feedback_file 与 revision_id 不能同时使用")
     else:
+        if ids:
+            params["ticket_ids"] = ids
         db = params.get("defect_batch")
         if not isinstance(db, str) or not db or not Path(db).is_file():
             problems.append("defect_batch 必须指向已有的 defect-batch JSON")
@@ -433,7 +436,13 @@ def _validate(params: dict[str, Any]) -> None:
         if isinstance(wd, str) and not Path(wd).is_dir():
             problems.append(f"work_dir 不是目录：{wd}")
 
-    unknown = set(params) - (_RESUME_KEYS if action == "resume" else _RUN_KEYS)
+    # Legacy SDK settings are harmless. Reject offline requests before any paid call.
+    allowed = _RESUME_KEYS if action == "resume" else _RUN_KEYS
+    modes = {"analyze_mode"} if action == "resume" else {"cartography_mode", "analyze_mode"}
+    for key in modes.intersection(params):
+        if params[key] != "sdk":
+            problems.append(f"{key} 已停用，平台固定使用 SDK，请删除该字段")
+    unknown = set(params) - allowed - modes
     if unknown:
         problems.append(f"参数文件里有无法识别的字段（拼错了？）：{sorted(unknown)}")
     if "trace_mode" in params and params["trace_mode"] not in ("off", "summary", "detailed"):
@@ -441,14 +450,10 @@ def _validate(params: dict[str, Any]) -> None:
     for key in ("project_integrations", "apply_fix"):
         if key in params and not isinstance(params[key], bool):
             problems.append(f"{key} 必须是布尔值")
-    if "analyze_mode" in params and params["analyze_mode"] not in ("sdk", "heuristic"):
-        problems.append("analyze_mode 必须是 sdk 或 heuristic")
     if "agent3_max_turns" in params:
         turns = params["agent3_max_turns"]
         if type(turns) is not int or turns < 2:
             problems.append("agent3_max_turns 必须是大于等于 2 的整数")
-    if params.get("repair_skill") and params.get("analyze_mode") == "heuristic":
-        problems.append("repair_skill 需要 Agent3 SDK 模式")
 
     if problems:
         raise ValueError("\n".join(f"  · {p}" for p in problems))
@@ -534,7 +539,6 @@ def _execute(params: dict[str, Any]):
     from bugfix_platform.workflow import run_three_agent_workflow
 
     shared = {
-        "analyze_mode": params.get("analyze_mode"),
         "repair_skill_path": params.get("repair_skill"),
         "project_integrations": params.get("project_integrations", False),
     }
@@ -577,7 +581,6 @@ def _execute(params: dict[str, Any]):
         defect_batch=params["defect_batch"],
         posture=params.get("posture"),
         apply_fix=params.get("apply_fix"),
-        cartography_mode=params.get("cartography_mode"),
         cartography_profile=params.get("cartography_profile"),
         ticket_ids=params.get("ticket_ids"),
         artifact_dir=str(root),
@@ -737,18 +740,6 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
         lines.append(f"缺陷批次：{len(getattr(batch, 'tickets', []) or [])} 张票")
     if knowledge is not None:
         lines.append(f"仓型：{getattr(knowledge, 'cartographyProfile', '?')}")
-    if report is not None:
-        summary = getattr(report, "summary", None)
-        if summary is not None:
-            total = getattr(summary, "total", 0)
-            by_outcome = getattr(summary, "byOutcome", {}) or {}
-            lines.append(f"分析结果：{total} 张票")
-            for outcome, count in sorted(by_outcome.items()):
-                lines.append(f"  · {outcome}: {count}")
-        for ticket in (getattr(report, "tickets", []) or [])[:10]:
-            defect_id = getattr(ticket, "defectId", "?")
-            outcome = getattr(ticket, "outcome", None) or getattr(ticket, "analysisStatus", "?")
-            lines.append(f"  - {defect_id}: {outcome}")
     artifact_dir = getattr(result, "artifact_dir", None)
     if artifact_dir:
         lines.append(f"产物目录：{artifact_dir}")
@@ -756,13 +747,11 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
             lines.append(f"会话记录：{Path(artifact_dir) / 'logs'}")
 
     text = "\n".join(lines)
-    if detailed and report is not None:
-        report_text = "\n\n" + render_analysis_markdown(report)
-        available = max(0, RESULT_MAX - len(text))
-        if len(report_text) > available:
-            footer = "\n\n报告预览已截断，完整报告见产物目录的 analysis-report.md。"
-            report_text = report_text[:max(0, available - len(footer))].rstrip() + footer
-        text += report_text
+    if report is not None:
+        available = max(0, RESULT_MAX - len(text) - 2)
+        text += "\n\n" + render_analysis_markdown(
+            report, root=Path(artifact_dir) if artifact_dir else None, limit=available,
+        )
     head = lines[0]
     if error:
         head = f"{head} — {error}"

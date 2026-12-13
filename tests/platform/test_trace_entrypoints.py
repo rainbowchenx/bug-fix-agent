@@ -16,7 +16,7 @@ from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
 @pytest.mark.parametrize("entrypoint, mode", [
     ("cli", "summary"), ("cli", "detailed"), ("nexas", "detailed"),
 ])
-def test_trace_presentation_through_workflow(tmp_path, monkeypatch, capsys, entrypoint, mode):
+def test_trace_presentation_through_workflow(tmp_path, monkeypatch, capsys, entrypoint, mode, offline_cartography):
     import claude_agent_sdk
 
     monkeypatch.setattr(env, "load_env_file", lambda: None)
@@ -46,7 +46,7 @@ def test_trace_presentation_through_workflow(tmp_path, monkeypatch, capsys, entr
         assert cli.main([
             "run", "--work-dir", str(work), "--defect-batch", str(batch),
             "--out-dir", str(output), "--cartography-profile", "electron_node",
-            "--cartography-mode", "heuristic", "--analyze-mode", "sdk", "--trace-mode", mode,
+            "--trace-mode", mode,
         ]) == 0
         live = capsys.readouterr()
         assert json.loads(live.out)["ok"] is True
@@ -61,7 +61,7 @@ def test_trace_presentation_through_workflow(tmp_path, monkeypatch, capsys, entr
         params.write_text(json.dumps({
             "work_dir": str(work), "defect_batch": str(batch), "artifact_dir": str(output),
             "cartography_profile": "electron_node",
-            "cartography_mode": "heuristic", "analyze_mode": "sdk", "trace_mode": mode,
+            "trace_mode": mode,
         }), encoding="utf-8")
         wrapper = Path(__file__).resolve().parents[2] / "packaging" / "platform" / "graph.py"
         graph = runpy.run_path(str(wrapper))["graph"]

@@ -43,6 +43,7 @@ from bugfix_platform.agents.analyst import run_analyst
 from bugfix_platform.agents.cartographer import run_cartographer
 from bugfix_contracts import CodeKnowledge
 from bugfix_platform.workflow.gates import (
+    ticket_selection,
     ArtifactValidationError,
     require_analysis_report,
     require_code_knowledge,
@@ -93,7 +94,8 @@ def create_three_agent_graph(
             return Command(goto=END)
         try:
             batch = require_defect_batch(state.get("defect_batch"))
-        except ArtifactValidationError as err:
+            selected = ticket_selection(state.get("ticket_ids"), batch=batch)
+        except (ArtifactValidationError, ValueError) as err:
             return Command(
                 update={"ok": False, "stage": "agent2", "error": _err_message(err)},
                 goto=END,
@@ -155,6 +157,7 @@ def create_three_agent_graph(
             update={
                 "defect_batch": dumped,
                 "artifact_dir": artifact_dir,
+                "ticket_ids": selected,
                 "ok": True,
                 "stage": "agent2",
                 "error": None,

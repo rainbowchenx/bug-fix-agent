@@ -206,7 +206,7 @@ def test_resume_cli_runs_second_analyst(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         "bugfix_platform.agents.analyst.run.run_analyst", fake_run_analyst
     )
-    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--apply-fix"])
+    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--execute", "--apply-fix"])
     assert rc == 0
     assert seen.get("apply_fix") is True
     revisions = seen.get("revisions") or {}
@@ -217,7 +217,7 @@ def test_resume_cli_runs_second_analyst(tmp_path: Path, monkeypatch):
 
 
 def test_resume_cli_executes_analyze_and_fix(tmp_path: Path, monkeypatch):
-    """CLI resume --apply-fix 必须真正进入分析/编辑，而不是只写 session-decision。"""
+    """CLI resume --execute --apply-fix 必须真正进入分析/编辑，而不是只写 session-decision。"""
     root = tmp_path / "out"
     work = tmp_path / "repo"
     (work / "src").mkdir(parents=True)
@@ -320,6 +320,10 @@ def test_resume_cli_executes_analyze_and_fix(tmp_path: Path, monkeypatch):
             source="sdk",
             payload={
                 "outcome": "patch_ready",
+                "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+                "changedLine": "function preview() { guard(); return; }",
+                "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                "semanticReview": "The new guard handles a disconnected preview.",
                 "patch": {"path": str(patch_path), "summary": "guard disconnect"},
             },
         )
@@ -332,7 +336,7 @@ def test_resume_cli_executes_analyze_and_fix(tmp_path: Path, monkeypatch):
         "bugfix_platform.agents.analyst.run.create_fix_runner",
         lambda *_a, **_k: fake_fix,
     )
-    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--apply-fix"])
+    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--execute", "--apply-fix"])
     assert rc == 0
     assert calls["analyze"] == 1
     assert calls["fix"] == 1
@@ -480,7 +484,12 @@ def test_skill_checks_are_optional_and_use_candidate_copy(tmp_path: Path, choose
             "function preview() { AFTER }\n", encoding="utf-8"
         )
         ids = [_native_bash(req, command)] if choose_to_run else []
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
+        return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "function preview() { AFTER }",
+            "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "The edited lines restore the expected behavior.", "verificationToolIds": ids,
+        })
     report = run_analyst(
         work_dir=work,
         defect_batch=_batch(),
@@ -807,7 +816,13 @@ def test_report_uses_namespaced_patchset_not_fixer_slug(tmp_path: Path, monkeypa
         return FixResult(
             ok=True,
             source="sdk",
-            payload={"outcome": "patch_ready", "patch": {"path": str(slug), "summary": "sdk slug"}},
+            payload={
+                "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+                "changedLine": "function handleFail() { throw e; }",
+                "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                "semanticReview": "The edited lines restore the expected behavior.",
+                "patch": {"path": str(slug), "summary": "sdk slug"},
+            },
         )
 
     report = run_analyst(
@@ -1097,7 +1112,7 @@ def test_resume_keeps_other_tickets_and_round_report(tmp_path: Path, monkeypatch
         "bugfix_platform.agents.analyst.run.create_analyze_runner",
         lambda *_a, **_k: fake_analyze,
     )
-    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--apply-fix"])
+    rc = main(["resume", "--root", str(root), "--defect-id", "D1", "--execute", "--apply-fix"])
     assert rc == 0
     updated = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
     ids = {t["defectId"] for t in updated["tickets"]}
@@ -1492,7 +1507,12 @@ def test_check_log_survives_second_round(tmp_path: Path):
             encoding="utf-8",
         )
         ids = [_native_bash(req, command)] if n["fix"] == 1 else []
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
+        return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": f"function handleFail() {{ throw e; /* {n['fix']} */ }}",
+            "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "The edited lines restore the expected behavior.", "verificationToolIds": ids,
+        })
 
     run_analyst(
         work_dir=work,
@@ -1693,7 +1713,12 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
         identifier = _native_bash(req, command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": [identifier]})
+        return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "function handleFail() { throw e; }",
+            "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "The edited lines restore the expected behavior.", "verificationToolIds": [identifier],
+        })
 
     report = run_analyst(
         work_dir=work,
@@ -1712,9 +1737,9 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
     assert ticket.outcome == "patch_ready"
     assert ticket.verifyStatus == "failed"
     md = (tmp_path / "art" / "analysis-report.md").read_text(encoding="utf-8")
-    assert "camera_disconnected" in md or "failed" in md.lower()
+    assert "验证失败" in md and "已生成补丁，未提交" in md
     assert "replay on device" in md or "confirm toast" in md
-    assert "log" in md.lower() or any(c.get("logRef") and str(c.get("logRef")) in md for c in commands)
+    assert "日志" in md and Path(commands[0]["logRef"]).name in md
 
 
 @pytest.mark.parametrize("recheck", [False, True])
@@ -1740,7 +1765,12 @@ def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: 
         source.write_text("function preview() { AFTER }\n", encoding="utf-8")
         if recheck:
             ids.append(_native_bash(req, command))
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": ids})
+        return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "function preview() { AFTER }",
+            "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "The edited lines restore the expected behavior.", "verificationToolIds": ids,
+        })
 
     report = run_analyst(
         work_dir=work,
@@ -1846,7 +1876,12 @@ def test_check_log_uses_saved_attempt_id(tmp_path: Path):
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
         identifier = _native_bash(req, command)
-        return FixResult(ok=True, source="sdk", payload={"outcome": "patch_ready", "verificationToolIds": [identifier]})
+        return FixResult(ok=True, source="sdk", payload={
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": "function handleFail() { throw e; }",
+            "outcome": "patch_ready", "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "The edited lines restore the expected behavior.", "verificationToolIds": [identifier],
+        })
 
     run_analyst(
         work_dir=work,

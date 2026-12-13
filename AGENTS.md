@@ -12,7 +12,7 @@ Use Python 3.11 or later. Run these commands from the repository root.
 
 - `python -m pip install -e ".[dev]"` installs development and test dependencies.
 - `bugfix-agent prepare-batch --source raw.csv --product-line hc --out batch.json` prepares a batch from a defect export.
-- `bugfix-platform run --work-dir ./repos --product-line hc --defect-batch batch.json --cartography-profile micro_frontend --cartography-mode heuristic --analyze-mode heuristic --out-dir ./out` runs Agents 2 and 3 locally without a model. Set the profile to match your target repository.
+- `bugfix-platform run --work-dir ./repos --defect-batch batch.json --cartography-profile micro_frontend` runs Agents 2 and 3 with the SDK. Set the profile to match the repository. For offline checks use `python -m pytest -q tests/platform/test_workflow.py` with its test fixtures.
 - `python packaging/build.py platform` builds and verifies the platform ZIP. Install `.[dev,sdk]` before building so the packager can bundle the SDK. Use the `agent1` target with the `.[build]` extra to build the Agent 1 executable and skill package.
 
 ## Coding Style and Naming

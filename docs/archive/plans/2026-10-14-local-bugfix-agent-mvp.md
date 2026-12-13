@@ -9,7 +9,7 @@
 **Tech Stack:** Node ≥20、TypeScript（ESM）、Hono、`@anthropic-ai/claude-agent-sdk`、`zod`、child_process git、Vitest、`tsx`；发布用 `tsup`/`unbuild` 打 `dist/` + `files` 含 `skills/`
 
 **Spec:** [`docs/superpowers/specs/2026-10-14-local-bugfix-agent-design.md`](../specs/2026-10-14-local-bugfix-agent-design.md)  
-**Seer 对齐:** [`docs/research/2026-10-14-sentry-seer-autofix-deep-dive.md`](../../research/2026-10-14-sentry-seer-autofix-deep-dive.md)
+**Seer 对齐:** [`docs/research/2026-10-14-sentry-seer-autofix-deep-dive.md`](../research/2026-10-14-sentry-seer-autofix-deep-dive.md)
 
 ## Global Constraints
 

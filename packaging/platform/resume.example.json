@@ -1,9 +1,4 @@
 {
   "action": "resume",
-  "artifact_dir": "E:/work/bugfix-output",
-  "repair_skill": "E:/work/user-repair/SKILL.md",
-  "project_integrations": true,
-  "analyze_mode": "sdk",
-  "apply_fix": false,
-  "trace_mode": "detailed"
+  "apply_fix": true
 }

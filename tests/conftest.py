@@ -27,6 +27,7 @@ _FLAGS = ("1", "true", "yes", "on")
 _KEEP_CODEGRAPH = (os.environ.get("BUGFIX_TEST_CODEGRAPH") or "").strip().lower() in _FLAGS
 
 _LEAKY = (
+    "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
@@ -70,6 +71,17 @@ def _plant_fixture_git_markers() -> None:
 def _no_live_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in _LEAKY:
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def offline_cartography(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use a local map in entrypoint tests focused on Agent-3."""
+    from bugfix_platform.agents.cartographer.handoff import heuristic_cartography
+
+    def investigate(request, runner, **kwargs):
+        return heuristic_cartography(request)
+
+    monkeypatch.setattr("bugfix_platform.agents.cartographer.investigation.investigate_groups", investigate)
 
 
 @pytest.fixture(autouse=True)

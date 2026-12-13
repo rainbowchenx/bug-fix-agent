@@ -11,50 +11,81 @@
 // 输出：JSON 对象 { files: { "<路径>": ["<行:列> <消息>", ...] }, added: [...], uncheckedTemplates: [...] }。
 //       uncheckedTemplates：装了 TypeScript 但没有与该仓 Vue 版本匹配的编译器、
 //       因而没检查模板的 .vue 文件。
-// 退出码：0 = 没有新增问题；1 = 有新增问题；2 = 脚本自身跑不起来（仓里没装 TypeScript）。
+// 退出码：0 = 没有新增问题；1 = 有新增问题；2 = 无法执行适用的语法检查。
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
 function isFile(path) {
-  try {
-    readFileSync(path);
-    return true;
-  } catch {
-    return false;
-  }
+  return statSync(path, { throwIfNoEntry: false })?.isFile();
 }
 
-function loadFrom(startDirs, name) {
-  // 只用业务仓自己装的版本（解析口径与该仓一致）。平台不内置解析器：
-  // 仓里没装就是没装，由调用方按「检查无法执行」记录，不假装检查过。
-  for (const start of startDirs) {
-    const found = resolveUp(start, name);
-    if (found) return found;
-  }
-  return null;
-}
-
-// 从 ``start`` 起沿目录向上找 ``node_modules/<name>``。
-function resolveUp(start, name) {
-  let dir = resolve(start);
+// Resolve package-local tools before hoisted dependencies. Never use a compiler
+// from another repository above the supplied source root.
+function projectTools(deps, rel) {
+  const dirs = [];
+  const root = resolve(deps);
+  let dir = dirname(resolve(root, rel));
   for (;;) {
-    const pkg = join(dir, "node_modules", name);
-    if (isFile(join(pkg, "package.json"))) {
-      try {
-        return createRequire(join(pkg, "package.json"))(name);
-      } catch {
-        return null;
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
+    dirs.push(dir);
+    if (dir === root) break;
+    if (dirname(dir) === dir) throw new Error("file outside repository");
+    dir = dirname(dir);
   }
+  function find(name, metadata = false) {
+    for (const folder of dirs) {
+      const path = join(folder, "node_modules", name, "package.json");
+      if (isFile(path)) return metadata ? readJson(path) : createRequire(path)(dirname(path));
+    }
+    return null;
+  }
+  const pkgDir = dirs.find((p) => isFile(join(p, "package.json")));
+  const pkg = pkgDir && readJson(join(pkgDir, "package.json"));
+  const ts = find("typescript");
+  const babel = ts ? null : find("@babel/parser");
+  const compilers = { vue3: null, vue2: null };
+  if (extOf(rel) === ".vue") {
+    const version = find("vue", true)?.version || pkg?.dependencies?.vue || pkg?.devDependencies?.vue;
+    const major = String(version || "").match(/^[~^]?([23])(?:\.|$)/)?.[1];
+    if (major !== "2") {
+      const sfc = find("vue/compiler-sfc") || find("@vue/compiler-sfc");
+      if (isVue3Compiler(sfc)) compilers.vue3 = sfc;
+    }
+    if (!compilers.vue3 && major !== "3") compilers.vue2 = find("vue-template-compiler");
+  }
+  return { ts, babel, pkg, compilers };
 }
 
-function parseScript(ts, code, fileName, lineOffset) {
+function nativeSyntax(tools, code, fileName, offset) {
+  const kind = SCRIPT_KIND[extOf(fileName)];
+  if (tools.babel) {
+    const plugins = [];
+    if (kind === "TS" || kind === "TSX") plugins.push("typescript");
+    if (kind !== "TS") plugins.push("jsx");
+    try {
+      tools.babel.parse(code, { sourceType: "unambiguous", plugins });
+      return [];
+    } catch (error) {
+      if (!error.loc) throw error;
+      return [`${error.loc.line + offset}:${error.loc.column + 1} ${error.message}`];
+    }
+  }
+  if (!tools.pkg || kind !== "JS") throw new Error("syntax parser not found for " + fileName);
+  const ext = extOf(fileName);
+  const mode = ext === ".cjs" || (ext !== ".mjs" && tools.pkg.type === "commonjs") ? "commonjs" : "module";
+  const result = spawnSync(process.execPath, ["--check", "--input-type=" + mode],
+    { input: code, encoding: "utf8", timeout: 15000 });
+  if (result.status === 0) return [];
+  const message = result.stderr?.match(/SyntaxError: [^\n]+/);
+  if (!message) throw new Error("node syntax check unavailable");
+  return [message[0]];
+}
+
+function parseScript(tools, code, fileName, lineOffset) {
+  const { ts } = tools;
+  if (!ts) return nativeSyntax(tools, code, fileName, lineOffset);
   const kind = SCRIPT_KIND[extOf(fileName)] || "TS";
   const file = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true, ts.ScriptKind[kind]);
   return file.parseDiagnostics.map((d) => {
@@ -69,12 +100,6 @@ function extOf(name) {
 }
 
 const SCRIPT_KIND = { ".js": "JS", ".mjs": "JS", ".cjs": "JS", ".jsx": "JSX", ".ts": "TS", ".tsx": "TSX" };
-
-// .vue 的 <script> 段按 TSX 解析：业务代码常在 .vue 里写 JSX（return <p>…</p>），
-// 按 TS 解析会把它们全部误报成语法错误。TSX 是 TS 的超集，普通 JS / TS 代码同样适用。
-function vueScriptProblems(ts, content, rel, lineOffset) {
-  return parseScript(ts, content, rel + ".tsx", lineOffset);
-}
 
 function countLines(text) {
   let lines = 0;
@@ -104,12 +129,12 @@ function scriptBlocks(sfc, vue2, text) {
     const { descriptor } = sfc.parse(text, { filename: "x.vue" });
     return [descriptor.script, descriptor.scriptSetup]
       .filter(Boolean)
-      .map((b) => ({ content: b.content, lineOffset: b.loc.start.line - 1 }));
+      .map((b) => ({ content: b.content, lang: b.lang, lineOffset: b.loc.start.line - 1 }));
   }
   const d = vue2.parseComponent(text);
   return [d.script, d.scriptSetup]
     .filter(Boolean)
-    .map((b) => ({ content: b.content, lineOffset: countLines(text.slice(0, b.start)) }));
+    .map((b) => ({ content: b.content, lang: b.lang, lineOffset: countLines(text.slice(0, b.start)) }));
 }
 
 // 只有 Vue 3 的 @vue/compiler-sfc 才返回 { descriptor, errors }。Vue 2.7 的依赖树里也有一个
@@ -123,17 +148,22 @@ function isVue3Compiler(sfc) {
   }
 }
 
-export function checkFile(ts, compilers, root, rel) {
+export function checkFile(tools, root, rel) {
+  const { compilers } = tools;
   // 补丁新建的文件在改动前的源仓里不存在：基准里它没有问题。
   if (!isFile(join(root, rel))) return { problems: [], templateChecked: true };
   const text = readFileSync(join(root, rel), "utf8");
-  if (extOf(rel) !== ".vue") return { problems: parseScript(ts, text, rel, 0), templateChecked: true };
+  if (extOf(rel) !== ".vue") return { problems: parseScript(tools, text, rel, 0), templateChecked: true };
   const sfc = compilers.vue3;
   const splitter = sfc || compilers.vue2;
   if (!splitter) return { problems: [], templateChecked: false };
   const template = templateProblems(compilers.vue3, compilers.vue2, text, rel);
   const problems = (template || []).concat(
-    ...scriptBlocks(compilers.vue3, compilers.vue2, text).map((b) => vueScriptProblems(ts, b.content, rel, b.lineOffset)),
+    ...scriptBlocks(compilers.vue3, compilers.vue2, text).map((b) => {
+      const lang = b.lang || (tools.ts || tools.babel ? "jsx" : "js");
+      if (!["js", "jsx", "ts", "tsx"].includes(lang)) throw new Error("unknown Vue script language");
+      return parseScript(tools, b.content, rel + "." + lang, b.lineOffset);
+    }),
   );
   return { problems, templateChecked: template !== null };
 }
@@ -177,21 +207,10 @@ function main(argv) {
   // 解析器从那里向上找。只认这一个来源，不向别处兜底。
   const depsIndex = rest.indexOf("--deps");
   const deps = depsIndex >= 0 ? rest[depsIndex + 1] : root;
-  const ts = loadFrom([deps], "typescript");
-  if (!ts) {
-    process.stderr.write("syntax check unavailable: parser not found (typescript)\n");
-    return 2;
-  }
-  // Vue 编译器只认业务仓自己装的版本：版本不符会把另一版的合法写法报成错误。
-  const sfc = loadFrom([deps], "@vue/compiler-sfc");
-  const compilers = {
-    vue3: isVue3Compiler(sfc) ? sfc : null,
-    vue2: loadFrom([deps], "vue-template-compiler"),
-  };
   const files = {};
   const uncheckedTemplates = [];
   for (const rel of readJson(listPath)) {
-    const result = checkFile(ts, compilers, root, rel);
+    const result = checkFile(projectTools(deps, rel), root, rel);
     files[rel] = result.problems;
     if (!result.templateChecked) uncheckedTemplates.push(rel);
   }
@@ -200,4 +219,9 @@ function main(argv) {
   return added.length ? 1 : 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  process.stderr.write("syntax check unavailable: " + error.message + "\n");
+  process.exitCode = 2;
+}

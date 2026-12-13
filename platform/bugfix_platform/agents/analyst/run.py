@@ -20,7 +20,7 @@ from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.skill_inject import discover_analyze_skills, discover_fix_skills, load_repair_skill
 from bugfix_platform.agents.analyst.attempt import (
     TicketAttemptInputs, _attempt_from_entry, _exception_entry, _persist_ticket_entry,
-    _ticket_with_revision, _write_markdown_report, run_ticket_attempt,
+    _ticket_with_revision, run_ticket_attempt,
 )
 
 
@@ -68,7 +68,7 @@ def run_analyst(
         code_knowledge: Agent-2 产物。
         open_mr: 只改报告 ``integrateMode`` 标志。
         apply_fix: 是否跑第二段改码；``None`` 时看 ``BUGFIX_APPLY_FIX``。
-        analyze_mode: ``heuristic`` / ``sdk``；``None`` 时看环境变量。
+        analyze_mode: 默认 SDK，离线评测可显式指定 heuristic。
         agent3_max_turns: 显式设置时，逐票分析链（含补救与收尾）的 SDK 轮次预算。
         extra_skill_dirs: 与 Agent-2 相同的仓特异性 skill 根目录。
         agent3_mcp_tools: 本次允许的业务 MCP 工具全名，按仓内 .mcp.json 查找服务器。
@@ -91,7 +91,7 @@ def run_analyst(
     want_fix = apply_fix_from_env(apply_fix)
     project_mcp = load_project_mcp(work_dir, code_knowledge.repoRoots, agent3_mcp_tools, full_access=project_integrations)
     repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
-    mode = analyze_mode_from_env(analyze_mode if analyze_mode is not None or repair_skill is None else "sdk")
+    mode = analyze_mode_from_env(analyze_mode)
     if repair_skill is not None and (mode != "sdk" or (analyze_fn is None and not has_credentials())):
         raise ValueError("repair_skill requires Agent3 SDK mode and model credentials")
     match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
@@ -202,9 +202,7 @@ def run_analyst(
                 "path": str(repair_skill.skill_md) if repair_skill.skill_md else None, "selected": True,
                 "applied": False, "reason": "required in SDK prompts; application not independently verified",
             })
-        profile = runtime_profile().model_dump()
-        if agent3_max_turns is not None:
-            profile["budgets"]["agent3MaxTurns"] = str(agent3_max_turns)
+        profile = runtime_profile(agent3_max_turns).model_dump()
         report = {
             "runtimeProfile": profile,
             "skillDiscovery": skill_details,
@@ -225,9 +223,11 @@ def run_analyst(
             "boundSkills": bound_skills,
             "tickets": tickets,
         }
+        validated = validate_analysis_report(report)
         if out_dir and not already_locked:
-            _write_markdown_report(out_dir, report)
-        return validate_analysis_report(report)
+            from bugfix_platform.agents.analyst.report_store import publish_analysis_report
+            publish_analysis_report(Path(out_dir), validated, already_locked=True)
+        return validated
 
 
 _WORKTREE_NOTE = (

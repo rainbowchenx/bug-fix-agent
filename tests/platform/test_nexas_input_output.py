@@ -328,7 +328,7 @@ def test_resume_delegates_form_selection_to_workflow(nx, tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("extra", [
-    {"defect_ids": []},
+    {"defect_ids": [" "]},
     {"defect_id": "D1", "defect_ids": ["D2"]},
     {"defect_ids": ["D1", "D2"], "feedback": {"observed": "wrong scope"}},
     {"defect_ids": ["D1"], "revision_id": "r1"},

@@ -10,7 +10,7 @@
 
 **Tech Stack:** 现有Python >=3.11 / Pydantic / LangGraph / Claude Agent SDK / pytest。
 
-**Spec:** [完整优化方案](../specs/2026-11-16-three-agent-evidence-quality-design.md)。证据：[实测复评及用户边界](../../field-eval/agent3/reviews/2026-11-16-three-agent-real-project-assessment.md)、[24票表](../../field-eval/agent3/reviews/2026-11-16-ticket-reassessment.csv)、[交付包](../../../runs-2026-11-16/bugfix-runs-2026-11-16-交付包.zip)。前置：[11-15计划](2026-11-15-agent3-repair-feedback-implementation-plan.md)。
+**Spec:** [完整优化方案](../specs/2026-11-16-three-agent-evidence-quality-design.md)。证据：[实测复评及用户边界](../../field-eval/agent3/reviews/2026-11-16-three-agent-real-project-assessment.md)、[24票表](../../field-eval/agent3/reviews/2026-11-16-ticket-reassessment.csv)、交付包（历史文件，未随仓库分发）。前置：[11-15计划](2026-11-15-agent3-repair-feedback-implementation-plan.md)。
 
 ## Global Constraints
 

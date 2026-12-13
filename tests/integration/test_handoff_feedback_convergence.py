@@ -214,7 +214,9 @@ def test_apply_fix_control_chain_writes_real_file(tmp_path, monkeypatch):
         target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
             "semanticReviewStatus": "passed",
-            "semanticReview": "operands restored",
+            "targetQuote": "add(1,2) == 3",
+            "changedLine": "return a + b",
+            "semanticReview": "Using addition now returns 3 for add(1,2).",
         })
 
     from bugfix_platform.agents.analyst.run import run_analyst

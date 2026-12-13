@@ -380,6 +380,7 @@ def test_nexas_single_resume_keeps_explicit_revision_and_reads_gb18030_form(tmp_
 
 
 def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, monkeypatch):
+    from bugfix_platform.workflow.resume import create_feedback_form
     from bugfix_contracts.repair import Feedback
     from bugfix_platform.agents.analyst.feedback import import_feedback
     from bugfix_platform.agents.analyst.sessions import load_latest_attempt
@@ -403,10 +404,14 @@ def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, mo
 
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
     run = _nexas_run()
-    params = {"action": "resume", "artifact_dir": str(root), "analyze_mode": "heuristic", "trace_mode": "off"}
+    params = {"action": "resume", "artifact_dir": str(root), "trace_mode": "off"}
     first = run({"input": json.dumps({**params, "defect_id": "D1", "revision_id": prior.revisionId})})
     attempt = load_latest_attempt(root, "D1").attemptId
     assert first["ok"] and "表单待人工复核" in first["result"]
+    assert "[补充或修订信息](defects/D1/feedback-form.md)" not in first["result"]
+    assert f"[本轮反馈模板](defects/D1/attempts/{attempt}/feedback-form.md)" in first["result"]
+    with pytest.raises(ValueError, match="请人工复核"):
+        create_feedback_form(root, "D1")
     assert attempt != parents["D1"]
     assert form.read_bytes() == content
     assert filled_ticket_ids(root) == ["D1"]
@@ -431,7 +436,7 @@ def test_explicit_revision_preserves_pending_form_for_manual_review(tmp_path, mo
     ("analysis", False), ("verification", False), ("environment", False),
     ("verification", True), ("environment", True), ("commit", False),
 ])
-def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode, omit_tool_ids):
+def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkeypatch, failure_mode, omit_tool_ids, offline_cartography):
     from bugfix_contracts.repair import VerificationRun
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
     from bugfix_platform.agents.analyst.feedback_document import _meta
@@ -460,9 +465,10 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     run = _nexas_run()
     params = {
         "action": "run", "work_dir": str(repo), "artifact_dir": str(root), "defect_batch": str(batch),
-        "cartography_profile": "electron_node", "cartography_mode": "heuristic", "analyze_mode": "heuristic",
+        "cartography_profile": "electron_node",
         "trace_mode": "off",
     }
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: heuristic_analyze)
     assert run({"input": json.dumps(params)})["ok"]
 
     def form(ticket):
@@ -480,6 +486,9 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         assert {t.defectId: t.attemptId for t in rebuilt.tickets} == ids_by_ticket
         return ids_by_ticket
 
+    from bugfix_platform.agents.analyst.analysis_store import create_feedback_form
+    for defect_id in ids:
+        create_feedback_form(root, defect_id)
     before = assert_consistent()
     for defect_id in ("D1", "D2"):
         source = form(defect_id).read_text(encoding="utf-8")
@@ -532,17 +541,19 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": f"fix: apply {ticket}",
             **({"verificationToolIds": ids} if not omit_tool_ids else {}),
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": updated.strip(),
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
             "semanticReview": "preview now returns the intended state",
         })
 
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_fix_runner", lambda: fix)
-    params = {"action": "resume", "artifact_dir": str(root), "analyze_mode": "heuristic", "trace_mode": "off"}
+    params = {"action": "resume", "artifact_dir": str(root), "trace_mode": "off"}
     if apply_fix:
         monkeypatch.setattr("bugfix_platform.sdk.credentials.has_credentials", lambda: True)
         monkeypatch.setattr("bugfix_platform.agents.analyst.run.has_credentials", lambda: True)
-        params.update(apply_fix=True, analyze_mode="sdk", repair_skill=str(_declare_commands(tmp_path, check)))
+        params.update(apply_fix=True, repair_skill=str(_declare_commands(tmp_path, check)))
     if failure_mode == "commit":
         commit = BatchWorktree.commit
 

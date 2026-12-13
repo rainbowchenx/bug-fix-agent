@@ -3,7 +3,7 @@
 - 日期：2026-11-18
 - 代码基线：`main`，`cfcb8a1`
 - 状态：设计评审稿
-- 依据：[三 Agent 架构](2026-11-03-three-agent-architecture.md)、[Agent3 修复与反馈设计](2026-11-15-agent3-repair-feedback-design.md)、[Agent2 调查保全与 Agent3 反馈收敛设计](2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md)及其[实施计划](../plans/2026-11-17-agent2-lossless-handoff-agent3-convergence-plan.md)
+- 依据：[三 Agent 架构](../../superpowers/specs/2026-11-03-three-agent-architecture.md)、[Agent3 修复与反馈设计](2026-11-15-agent3-repair-feedback-design.md)、[Agent2 调查保全与 Agent3 反馈收敛设计](2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md)及其[实施计划](../plans/2026-11-17-agent2-lossless-handoff-agent3-convergence-plan.md)
 
 ## 1. 现状和目标
 

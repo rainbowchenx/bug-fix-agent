@@ -8,7 +8,7 @@
 python -m pip install -e ".[agent1,platform,sdk]"
 bugfix-agent preflight --source "<原始缺陷.csv>"
 bugfix-agent prepare-batch --source "<原始缺陷.csv>" --product-line "<产品线>" --posture alpha --out "<产物目录>/agent1-defect-batch.json"
-bugfix-platform run --work-dir "<业务仓根目录>" --product-line "<产品线>" --defect-batch "<产物目录>/agent1-defect-batch.json" --posture alpha --cartography-profile "<实际仓型>" --cartography-mode sdk --analyze-mode sdk --out-dir "<产物目录>"
+bugfix-platform run --work-dir "<业务仓根目录>" --defect-batch "<产物目录>/agent1-defect-batch.json" --cartography-profile "<实际仓型>" --out-dir "<产物目录>"
 ```
 
 仓型取 electron_node、micro_frontend、device_web 或 unknown。有试点业务 skill 时加 --skills-dir。
@@ -19,14 +19,12 @@ bugfix-platform run --work-dir "<业务仓根目录>" --product-line "<产品线
 
 ## 反馈和修复验收
 
-填写本轮生成的反馈表，再执行以下命令。先验证反馈消费。只有选定需要改码的票才执行带 --apply-fix 的续跑。
+在本轮生成的表单中填写反馈并保存，或通过 `bugfix-platform feedback --root "<产物目录>" --file "<反馈文件>"` 单独导入。执行下面的命令，自动选择有新反馈的票并尝试修复。
 
 ```text
-bugfix-platform feedback --root "<产物目录>" --file "<已填写反馈表>"
-bugfix-platform resume --root "<产物目录>" --defect-id "<票号>" --execute
-bugfix-platform resume --root "<产物目录>" --defect-id "<票号>" --apply-fix
+bugfix-platform resume --root "<产物目录>" --execute --apply-fix
 ```
 
-`--defect-id` 可省略：不给时续跑所有 `defects/<票号>/feedback-form.md` 已填写的票，没填的票沿用上一轮结论。点多个票号就写多次 `--defect-id`。
+只预览时省略两个开关。只分析时保留 `--execute`，成功分析会消费该版本的反馈。需要再改码或限定范围时，显式传入 `--defect-id "<票号>"`，可重复指定。
 
 用户应用并验收候选补丁，暂存该票的变更，再执行 bugfix-platform commit --root "<产物目录>" --defect-id "<票号>"。命令使用模型生成的提交信息创建本地提交，标题由平台统一成 `<type>(<scope>): <subject> (<票号>)`。

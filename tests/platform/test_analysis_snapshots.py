@@ -132,7 +132,8 @@ def test_same_digest_retry_completes_missing_attempt_and_form(tmp_path: Path):
     ref = save_analysis_snapshot(tmp_path, attempt, snap)
     assert ref.digest == payload["digest"]
     assert (dest / "attempt.json").is_file()
-    assert (dest / "feedback-form.md").is_file()
+    assert not (dest / "feedback-form.md").exists()
+    assert (tmp_path / "defects" / "D1" / "feedback-form.md").is_file()
     assert (tmp_path / "defects" / "D1" / "latest.json").is_file()
 
 

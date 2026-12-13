@@ -1,4 +1,4 @@
-"""改码后必须通过的检查命令（语法 / 编译 / lint）：程序发现 → 试跑 → 供模型校准。
+"""改码后必须通过的检查命令（语法 / 编译 / lint / 单测）：程序发现 → 试跑 → 供模型校准。
 
 建图时在源仓上试跑一次；Agent-3 交付补丁前在隔离 worktree 上重跑一遍。
 两处共用 :func:`run_command`。build 不在内。
@@ -78,25 +78,69 @@ def _rel(repo: Path, root: Path) -> str:
     return repo.relative_to(root).as_posix() if repo != root else "."
 
 
-def _workspace_dirs(repo: Path, pkg: dict) -> list[Path]:
-    """yarn / npm / pnpm workspace 子包目录（含根包）。"""
-    dirs = [repo]
-    patterns = pkg.get("workspaces")
+def workspace_dirs(repo: Path, pkg: dict) -> list[Path]:
+    """Discover declared packages without traversing other repositories or dependencies."""
+    patterns = pkg.get("workspaces", [])
     if isinstance(patterns, dict):
-        patterns = patterns.get("packages")
-    if not isinstance(patterns, list):
-        return dirs
+        patterns = patterns.get("packages", [])
+    patterns = list(patterns) if isinstance(patterns, list) else []
+    pnpm = repo / "pnpm-workspace.yaml"
+    if pnpm.is_file():
+        # Only the simple packages list. Do not infer packages from other YAML sections.
+        lines = pnpm.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_packages = False
+        for line in lines:
+            line = line.split("#", 1)[0].rstrip()
+            if line.lstrip().startswith("- ") and in_packages:
+                patterns.append(line.strip()[2:].strip(" '\""))
+            elif line and not line[0].isspace():
+                in_packages = line == "packages:"
+    found = {repo: None}
+    excluded = set()
     for pattern in patterns:
-        if not isinstance(pattern, str) or "*" not in pattern:
+        if not isinstance(pattern, str):
             continue
-        head, _, tail = pattern.partition("*")
-        parent = repo / head
-        if not parent.is_dir():
+        name = pattern.removeprefix("!").strip("/")
+        if not name or Path(pattern.lstrip("!")).anchor or ".." in Path(name).parts or "**" in name:
             continue
-        for child in sorted(parent.iterdir()):
-            if child.is_dir() and (child / "package.json").is_file():
-                dirs.append(child)
-    return dirs
+        for child in sorted(repo.glob(name)):
+            if (any(part in _SKIP_DIRS for part in child.relative_to(repo).parts)
+                    or not child.resolve().is_relative_to(repo.resolve()) or not (child / "package.json").is_file()):
+                continue
+            if pattern.startswith("!"):
+                excluded.add(child)
+            else:
+                found[child] = None
+    return [p for p in found if p not in excluded]
+
+
+def _package_manager(pkg_dir: Path, repo: Path) -> str:
+    for directory in dict.fromkeys((pkg_dir, repo)):
+        package = _read_json(directory / "package.json") or {}
+        name = str(package.get("packageManager", "")).partition("@")[0]
+        if name in {"npm", "pnpm", "yarn", "bun"}:
+            return name
+        for lock, manager in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"),
+                              ("bun.lockb", "bun"), ("package-lock.json", "npm")):
+            if (directory / lock).is_file():
+                return manager
+    return "pnpm" if (repo / "pnpm-workspace.yaml").is_file() else "npm"
+
+
+# Only one-shot unit tests. No dev server, snapshot update, watch or generic e2e scripts.
+_UNIT_TEST = re.compile(
+    r"(?:vitest run|jest|vue-cli-service test:unit|node --test)"
+    r"(?: (?:--ci|--runInBand|--silent|--no-cache|--watch=false|(?:\./)?[\w][\w./-]*))*"
+)
+
+
+def _unit_script(scripts: dict, name: str) -> bool:
+    body = scripts.get(name)
+    return (
+        name in {"test", "test:unit", "test:bugfix"}
+        and isinstance(body, str) and bool(_UNIT_TEST.fullmatch(body.strip()))
+        and ".." not in body and not scripts.get("pre" + name) and not scripts.get("post" + name)
+    )
 
 
 _NPM_RUN = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn|bun)\s+run\s+([\w@/:.-]+)")
@@ -119,7 +163,10 @@ def expand_scripts(command: str, cwd: Path, *, depth: int = 0) -> str:
         body = scripts.get(match.group(1))
         if not isinstance(body, str):
             return match.group(0)
-        return f" {expand_scripts(body, cwd, depth=depth + 1)} "
+        name = match.group(1)
+        parts = (scripts.get("pre" + name), body, scripts.get("post" + name))
+        return " " + " && ".join(expand_scripts(part, cwd, depth=depth + 1)
+                                   for part in parts if isinstance(part, str)) + " "
 
     return _NPM_RUN.sub(replace, command)
 
@@ -147,11 +194,24 @@ def _package_commands(pkg_dir: Path, *, repo: Path, root: Path) -> list[VerifyCo
             repoPath=repo_rel, cwd=cwd, source=source, note=note,
         ))
 
+    manager = _package_manager(pkg_dir, repo)
+    test_name = next((name for name in ("test:bugfix", "test:unit", "test") if _unit_script(scripts, name)), None)
     for name in sorted(scripts):
+        if not re.fullmatch(r"[\w:.-]+", name):
+            continue
         kind = _script_kind(name)
+        if name == test_name:
+            kind = "test"
         if kind is None:
             continue
         body = str(scripts[name]).strip()
+        if re.match(r"^(?:vue-)?tsc(?:\s|$)", body) and "--noEmit" not in body.split():
+            # Compiling without --noEmit can create output files in the source checkout.
+            continue
+        if kind == "lint" and body in {"vue-cli-service lint", "vue-cli-service lint --no-fix"}:
+            if "@vue/cli-service" in _deps(pkg) or _installed(pkg_dir, "@vue/cli-service"):
+                add("lint", "vue-cli-service lint --no-fix", source="script")
+            continue
         if _FIX_FLAG.search(body):
             # 带 --fix 的脚本不能经 npm run 调用（会把 --fix 一起跑掉）。脚本是
             # 「<工具> <参数>」这种直接形态时改为直接调工具并去掉 --fix，其余不取。
@@ -163,17 +223,17 @@ def _package_commands(pkg_dir: Path, *, repo: Path, root: Path) -> list[VerifyCo
                 continue
             add(kind, f"{tool} {args}", source="script",
                 note=f"package.json script {name!r} declares --fix; run without it")
-        elif unsafe_reason(f"npm run {name}", pkg_dir):
+        elif unsafe_reason(f"{manager} run {name}", pkg_dir):
             # 正文里串了修复 / 改写 / git 写命令，名字看不出来；宁可不取，不在源仓上跑。
             continue
         else:
-            add(kind, f"npm run {name}", source="script")
+            add(kind, f"{manager} run {name}", source="script")
     return out
 
 
 _ESLINT_CONFIGS = (".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml",
                    ".eslintrc.yaml", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs")
-_TSCONFIGS = ("tsconfig.json", "jsconfig.json")
+_TSCONFIGS = ("tsconfig.json",)
 
 
 def _config_commands(pkg_dir: Path, *, repo: Path, root: Path, files: list[Path]) -> list[VerifyCommand]:
@@ -199,6 +259,8 @@ def _config_commands(pkg_dir: Path, *, repo: Path, root: Path, files: list[Path]
     if any((pkg_dir / name).is_file() for name in _ESLINT_CONFIGS) and has("eslint"):
         targets = sorted({p.relative_to(pkg_dir).parts[0] for p in files
                           if p.is_relative_to(pkg_dir) and p.suffix in _SOURCE_EXTS})
+        if not all(re.fullmatch(r"[\w.][\w.-]*", target) for target in targets):
+            targets = []
         add("lint", "eslint " + " ".join(targets) if targets else "eslint .")
     return out
 
@@ -224,8 +286,8 @@ def detect_verify_commands(work_dir: Path | str, repos: list[Path]) -> list[Veri
     for repo in repos:
         pkg = _read_json(repo / "package.json")
         files = list(_walk_sources(repo))
-        if pkg:
-            for pkg_dir in _workspace_dirs(repo, pkg):
+        if pkg or (repo / "pnpm-workspace.yaml").is_file():
+            for pkg_dir in workspace_dirs(repo, pkg or {}):
                 script_cmds = _package_commands(pkg_dir, repo=repo, root=root)
                 covered = {c.kind for c in script_cmds}
                 out.extend(script_cmds)
@@ -253,7 +315,7 @@ def _decode(data: bytes) -> str:
 
 
 # 命令首词 → 本地安装时所在的包（``node_modules/.bin`` 里的名字可能与包名不同）。
-_TOOL_PACKAGES = {"eslint": "eslint", "tsc": "typescript", "vue-tsc": "vue-tsc", "npm": None}
+_TOOL_PACKAGES = {"vue-cli-service": "@vue/cli-service", "eslint": "eslint", "tsc": "typescript", "vue-tsc": "vue-tsc", "npm": None}
 
 
 def _bin_dirs(cwd: Path, repo_root: Path | None = None) -> list[Path]:
@@ -292,11 +354,29 @@ _STARTUP_FAILURE = re.compile(
     r"(?:not recognized as an internal or external command|"
     r"不是内部或外部命令|"
     r"command not found|"
-    r"No such file or directory|"
+    r"No such file or directory|Traceback \(most recent call last\):|"
     r"无法将“[^”]+”项识别为|"
-    r"is not recognized)",
+    r"is not recognized|ESLint couldn't (?:find|determine)|Oops! Something went wrong|"
+    r"(?:failed to load|cannot find) (?:config|plugin|parser|module)|"
+    r"error TS(?:5058|5083|18003|5023|6046)\b)",
     re.I,
 )
+
+
+# 只认带源码位置的诊断。配置错误、工具崩溃或帮助文本不能作为存量问题。
+_SOURCE_DIAGNOSTIC = re.compile(
+    r"(?:\S+:\d+(?::\d+)?:?\s+(?:error|warning)\b|"
+    r"^\s*\d+:\d+\s+(?:error|warning)\b|"
+    r"\(\d+,\d+\):\s+error TS\d+|"
+    r'^\s*File ".+\.py", line \d+)',
+    re.I | re.M,
+)
+
+
+def recognizable_diagnostics(text: str) -> bool:
+    return bool(_SOURCE_DIAGNOSTIC.search(text) or re.search(
+        r"^\s*(?:FAIL\s+\S+|not ok \d+\b|✖ .+ \(\d+.*ms\))", text, re.M,
+    )) and not _STARTUP_FAILURE.search(text)
 
 
 def startup_failure(output: str, exit_code: int | None) -> bool:
@@ -362,9 +442,17 @@ def run_command(
     text = _decode((done.stdout or b"") + (done.stderr or b""))
     if done.returncode == 0:
         return "passed", done.returncode, text
-    if startup_failure(text, done.returncode):
+    if startup_failure(text, done.returncode) or not recognizable_diagnostics(text):
         return "blocked", done.returncode, text
     return "failed", done.returncode, text
+
+
+def empty_test_result(output: str) -> bool:
+    return bool(re.search(
+        r"no test(?: files|s)? found|^\s*(?:#|ℹ)\s*pass\s+0\b|^\s*Tests:\s+.*\b0 passed\b|"
+        r"^\s*(?:Tests|Test Suites):?\s+\d+ skipped(?:,\s*\d+ total)?\s*$",
+        output, re.I | re.M,
+    ))
 
 
 def trial_run(
@@ -373,8 +461,13 @@ def trial_run(
     """建图时在源仓上把每条命令试跑一遍，记录能否在当前环境执行。"""
     out: list[VerifyCommand] = []
     for command in commands:
+        # 建图后校准重跑时替换原试跑结论，保留命令来源说明。
+        note = re.sub(r"(?:^|; )trial (?:blocked|failed): .*", "", command.note)
+        command = command.model_copy(update={"note": note})
         cwd = _command_dir(work_dir, command)
-        if not cwd.is_dir():
+        repo_root = Path(work_dir) / command.repoPath
+        if (not repo_root.resolve().is_relative_to(Path(work_dir).resolve())
+                or not cwd.resolve().is_relative_to(repo_root.resolve()) or not cwd.is_dir()):
             out.append(command.model_copy(update={
                 "trial": "blocked", "note": _join(command.note, "cwd does not exist"),
             }))
@@ -385,10 +478,11 @@ def trial_run(
                 "trial": "blocked", "note": _join(command.note, problem),
             }))
             continue
-        repo_root = Path(work_dir) if command.repoPath in {"", "."} else Path(work_dir) / command.repoPath
         trial, _code, output = run_command(
             expanded, cwd, timeout=timeout, env={"CI": "1"}, repo_root=repo_root,
         )
+        if command.kind == "test" and trial == "passed" and empty_test_result(output):
+            trial, output = "blocked", "no tests executed"
         note = command.note
         if trial != "passed":
             note = _join(note, f"trial {trial}: {_first_line(output)}")
@@ -402,6 +496,11 @@ def expand(command: VerifyCommand, cwd: Path) -> tuple[str, Optional[str]]:
     工具对不存在的目标会静默成功（实测 ``compileall`` 对缺失目录 exit 0），
     那样的「通过」是假的。``files`` 非空时把匹配文件显式追加到命令末尾。
     """
+    if command.kind == "test":
+        match = re.fullmatch(r"(?:npm|pnpm|yarn|bun) run (test|test:unit|test:bugfix)", command.command)
+        scripts = (_read_json(cwd / "package.json") or {}).get("scripts")
+        if not match or not isinstance(scripts, dict) or not _unit_script(scripts, match[1]) or command.files:
+            return command.command, "unit test script missing or no longer a one-shot check"
     if not command.files:
         return command.command, None
     found = sorted(
@@ -435,6 +534,8 @@ def merge_verify_commands(
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             continue
         key = item["id"]
+        if item.get("kind") == "test" or (key in by_id and by_id[key].kind == "test"):
+            continue
         if item.get("remove") is True:
             by_id.pop(key, None)
             continue

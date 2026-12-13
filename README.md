@@ -2,7 +2,7 @@
 
 本地 **三 Agent 缺陷分析** 工作流（Python ≥ 3.11）。Agent-1 在图外（skill + Claude Code / `prepare-batch`）；LangGraph 只编排 Agent-2→3。默认**只分析、不出 MR**。
 
-[架构与恢复链路](docs/architecture.md) · [工程测试](#调试) · [离线评测](evals/README.md) · [构建发布](#打包) · [实测归档](docs/field-eval/archive.md)
+[架构与恢复链路](docs/architecture.md) · [文档索引](docs/README.md) · [工程测试](#调试) · [离线评测](evals/README.md) · [构建发布](#打包) · [实测归档](docs/field-eval/archive.md)
 
 ```text
 source (CSV/JSON/xlsx)
@@ -28,7 +28,7 @@ source (CSV/JSON/xlsx)
 |------|------|------|--------|
 | 契约 SSOT | `contracts/bugfix_contracts/` | Pydantic 校验三段 artifact；两边唯一共享代码 | ✅ |
 | Agent-1 | `agent1/bugfix_agent1/` + `agent1/skills/defect-batch-prepare/` | 图外：入口映射 → 蒸馏 / 筛选 / 分簇 → `defect-batch` | ✅ 规则管线 + skill |
-| Agent-2 | `platform/bugfix_platform/agents/cartographer/` + `sdk/` + `platform/skills/code-cartography/` | 调用方仓型 + 形态化架构图 + 路径软匹配（候选≤3；无 token 不得用入口文件填票）+ overlay skill + 可选 SDK 加厚仓图/弱匹配 → `code-knowledge` | 逐票调查、有限补查和诊断已接入，真实 SDK 待验 |
+| Agent-2 | `platform/bugfix_platform/agents/cartographer/` + `sdk/` + `platform/skills/code-cartography/` | 调用方仓型 + 形态化架构图 + 路径软匹配（候选≤3；无 token 不得用入口文件填票）+ overlay skill + SDK 调查仓图和弱匹配 → `code-knowledge` | 逐票调查、有限补查和诊断已接入，真实 SDK 待验 |
 | Agent-3 | `platform/bugfix_platform/agents/analyst/` + `sdk/` | 全程 SDK 分析出完整报告；`--apply-fix` 才 worktree 改码（默认关） | 🟡 报告路径可用，改码默认关 |
 | 父编排 | `platform/bugfix_platform/workflow/` | LangGraph：`validate_batch→agent2→agent3` + 门禁（不含 Agent-1） | ✅ |
 | HTTP（S4） | `platform/bugfix_platform/http/` | FastAPI：`POST/GET /v1/runs`（入参 `defectBatch`）、`GET /health` | ✅ 兼容壳 |
@@ -36,7 +36,7 @@ source (CSV/JSON/xlsx)
 
 **松耦合约定：** Agent 之间只交换落盘 JSON；禁止跨产品 import。父图只调用各包公开的 `run_*` + `validate_*`。
 
-正式规格：[docs/superpowers/specs/2026-11-03-three-agent-architecture.md](docs/superpowers/specs/2026-11-03-three-agent-architecture.md)
+正式规格：[三 Agent 架构](docs/superpowers/specs/2026-11-03-three-agent-architecture.md) · [规格索引](docs/superpowers/README.md) · [历史归档](docs/archive/README.md)
 
 ---
 
@@ -49,7 +49,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"     # 两边开发：pydantic / openpyxl / langgraph + pytest
 pip install -e ".[agent1]"  # 只装 Agent-1（openpyxl）
 pip install -e ".[platform]" # 只装平台（langgraph）
-pip install -e ".[sdk]"     # 可选：Agent-2/3 Claude Agent SDK（需本机 Claude Code CLI）
+pip install -e ".[sdk]"     # Agent-2/3 使用 Claude Agent SDK（需本机 Claude Code CLI）
 pip install -e ".[http]"    # 可选：FastAPI + uvicorn（S4）
 pip install -e ".[build]"   # 要跑 packaging/build.py 编译 exe 时必须（PyInstaller）
 ```
@@ -58,7 +58,7 @@ pip install -e ".[build]"   # 要跑 packaging/build.py 编译 exe 时必须（P
 
 ```bash
 cp .env.example .env
-# 常用：ANTHROPIC_API_KEY、BUGFIX_ANALYZE_MODE、BUGFIX_CARTOGRAPHY_MODE、BUGFIX_SKILLS_DIR
+# 常用设置包括 ANTHROPIC_API_KEY 和 BUGFIX_SKILLS_DIR
 ```
 
 CLI 启动时读取 **CWD 下的 `.env`**（`bugfix-agent` / `bugfix-platform` 都读，实现见
@@ -70,13 +70,11 @@ CLI 启动时读取 **CWD 下的 `.env`**（`bugfix-agent` / `bugfix-platform` �
 
 | 变量 | 说明 |
 |------|------|
-| `ANTHROPIC_API_KEY` | 有则 Agent-2 cartography / Agent-3 analyze 默认走 SDK |
+| `ANTHROPIC_API_KEY` | Agent-2 和 Agent-3 共用模型凭据，也可提供 ANTHROPIC_AUTH_TOKEN 或平台注入的 OPENAI_API_KEY |
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` | 可选网关 / 模型覆盖 |
-| `BUGFIX_ANALYZE_MODE` | Agent-3：`heuristic` \| `sdk`（显式覆盖默认） |
 | `BUGFIX_ANALYZE_LIMIT` | 单次 run 最多 enrich 几张软定位票（空=不限） |
-| `BUGFIX_APPLY_FIX` | Agent-3 是否在报告后改码（`1`/`true`；默认关；等价 `--apply-fix`） |
+| `BUGFIX_APPLY_FIX` | Agent-3 是否在逐票分析后改码（`1`/`true`；默认关；等价 `--apply-fix`） |
 | `BUGFIX_ANALYZE_MAX_TURNS` | Agent-3 SDK 回合上限（默认 24） |
-| `BUGFIX_CARTOGRAPHY_MODE` | Agent-2：`heuristic` \| `sdk`（有 key 时默认 sdk） |
 | `BUGFIX_SKILLS_DIR` | Agent-2/3 额外 overlay skill 根目录（`os.pathsep` 分隔；与 `--skills-dir` 合并，overlay 优先） |
 
 > 本机若仍有历史 `node_modules/`，可直接删掉（TS 时代残留，不是源码；该目录已不随仓库管理）。
@@ -120,44 +118,30 @@ bugfix-agent apply-review \
 
 脱敏样本目录：`缺陷拉取/脱敏/`（若已入库）。夹具：`tests/fixtures/defect-batch/`。
 
-### 2）LangGraph 跑 Agent-2→3（需要已有 defect-batch）
+### 2）运行 Agent-2 和 Agent-3
+
+平台固定使用 SDK。产品线和筛选模式从 Agent-1 批次读取。CLI 只要求工作目录和缺陷批次，建议同时指定仓型。
 
 ```bash
-bugfix-platform run \
-  --work-dir ./path/to/target-repos \
-  --product-line hc \
-  --defect-batch /tmp/defect-batch.json \
-  --posture alpha \
-  --cartography-profile micro_frontend \
-  --cartography-mode heuristic \
-  --skills-dir ./line-skills \
-  --analyze-mode heuristic \
-  --out-dir /tmp/bugfix-out
+bugfix-platform run --work-dir ./repos --defect-batch /tmp/defect-batch.json \
+  --cartography-profile micro_frontend --apply-fix
 ```
 
-`--out-dir` 在成功或失败时都会尽量写入已产出的 artifact：
+| 参数 | 用途 |
+|---|---|
+| `--cartography-profile` | 指定 `electron_node`、`micro_frontend` 或 `device_web`。省略时仓型为 `unknown`，仍探测技术栈与检查命令 |
+| `--apply-fix` | 授权在隔离工作区修复。默认仅分析，部署也可通过 `BUGFIX_APPLY_FIX` 设置 |
+| `--ticket-ids` | 只处理逗号分隔的票号，默认处理整个批次 |
+| `--out-dir` | 指定产物目录，默认在工作目录的 `.bugfix-runs` 下 |
+| `--skills-dir` / `--repair-skill` | 分别提供两阶段共享的业务规则或 Agent-3 专用规则 |
 
-- `defect-batch.json`
-- `code-knowledge.json`
-- `analysis-report.json`
+先看 `analysis-report.md`。机器可读取 `defect-batch.json`、`code-knowledge.json` 和 `analysis-report.json`。stdout 打印批次摘要。
 
-stdout 会打印摘要：`ok` / `stage` / `funnel` / `profile` / `summary`。
+旧调用中的显式 SDK 配置仍可使用。CLI 和 HTTP 已停用离线模式、跳过阶段及开 MR 参数。旧的 `BUGFIX_ANALYZE_MODE` 和 `BUGFIX_CARTOGRAPHY_MODE` 环境变量不再生效。离线评测请使用测试桩或 `evals/` 下的脚本。
 
-常用开关：
+需要临时调整分析预算时可传 `--agent3-max-turns N`，默认 24，最小 2。格式纠错独立计数。
 
-| 参数 | 含义 |
-|------|------|
-| `--product-line` / `--posture alpha\|beta` | 可省略。提供时须与 `defect-batch.json` 中的 `productLine` / `posture` 一致。要改变批次的产品线或筛选模式，重新运行 Agent1 的 `prepare-batch`。 |
-| `--cartography-profile electron_node\|micro_frontend\|device_web\|unknown` | Agent-2 仓型（调用方给定，不探测；省略则为 `unknown`） |
-| `--cartography-mode heuristic\|sdk` | Agent-2 enrich 模式 |
-| `--skills-dir DIR` | Agent-2/3 注入仓特异性 skill（可重复；overlay 优先于包内置；见 `docs/prompts/agent2/`） |
-| `--agent3-mcp-tool MCP_TOOL` | 为本次 Agent 3 运行授权一个业务 MCP 工具，可重复传入 |
-| `--analyze-mode heuristic\|sdk` | Agent-3 enrich 模式（产品路径是 sdk；heuristic 留给无 key 测试） |
-| `--apply-fix` | Agent-3 在完整报告之后跑 worktree 改码（默认关） |
-| `--skip-agent2` / `--skip-agent3` | 调试跳过；`skip-agent2` 必须与 `skip-agent3` 同开（Agent-3 依赖 code-knowledge） |
-| `--open-mr` | 仅改报告 `integrateMode` 标志；**必须同时 `--apply-fix`**；当前不会真正开 MR |
-
-Agent 3 使用 SDK 模式时，可为本次运行批准业务仓 `.mcp.json` 中的具体工具。CLI 使用 `--agent3-mcp-tool mcp__business_docs__search`，HTTP 使用 `options.agent3McpTools`，Python 库和 LangGraph 输入使用 `agent3_mcp_tools`。工具名列表默认为空。
+可为本次运行批准业务仓 `.mcp.json` 中的具体工具。CLI 使用 `--agent3-mcp-tool mcp__business_docs__search`，HTTP 使用 `options.agent3McpTools`，Python 库和 LangGraph 输入使用 `agent3_mcp_tools`。工具名列表默认为空。
 
 ### 3）HTTP 服务（S4）
 
@@ -171,15 +155,8 @@ curl -sS -X POST http://127.0.0.1:8787/v1/runs \
   -H 'content-type: application/json' \
   -d '{
     "workDir": "/abs/path/to/repos",
-    "productLine": "hc",
     "defectBatch": "/abs/path/to/defect-batch.json",
-    "posture": "alpha",
-    "options": {
-      "analyzeMode": "heuristic",
-      "cartographyMode": "heuristic",
-      "cartographyProfile": "micro_frontend",
-      "skillsDirs": ["./line-skills"]
-    }
+    "options": {"cartographyProfile": "micro_frontend"}
   }'
 
 # 轮询（需带同一 workDir）
@@ -205,12 +182,8 @@ batch = run_defect_batch_prepare(
 )
 result = run_three_agent_workflow(
     work_dir="./repos",
-    product_line="hc",
     defect_batch=batch,
-    posture="alpha",
     cartography_profile="micro_frontend",
-    analyze_mode="heuristic",
-    extra_skill_dirs=["./line-skills"],
 )
 assert result.ok and result.stage == "done"
 knowledge = result.artifacts.code_knowledge
@@ -220,12 +193,8 @@ report = result.artifacts.analysis_report
 graph = create_three_agent_graph()
 final = graph.invoke({
     "work_dir": "./repos",
-    "product_line": "hc",
-    "posture": "alpha",
     "defect_batch": batch.model_dump(),
-    "open_mr": False,
-    "skip_agent2": False,
-    "skip_agent3": False,
+    "cartography_profile": "micro_frontend",
 })
 ```
 
@@ -283,9 +252,6 @@ pytest -q tests/platform/test_workflow.py tests/platform/test_langgraph_workflow
 bugfix-agent prepare-batch --source ./your.csv --out /tmp/db.json
 python -c "import json;print(json.load(open('/tmp/db.json'))['funnel'])"
 
-# 强制不走 LLM，便于本地联调
-bugfix-platform run ... --analyze-mode heuristic --out-dir /tmp/out
-
 # 段失败时看 stdout 的 stage / error（agent2|agent3）
 # 注入假 Agent 做单测：run_three_agent_workflow(..., agent2=..., agent3=...)
 ```
@@ -296,7 +262,7 @@ SDK analyze 排障：
 
 1. `pip install -e ".[sdk]"` 且本机可跑 Claude Code CLI  
 2. `.env` 中配置 `ANTHROPIC_API_KEY`  
-3. 失败会 **fallback 到 heuristic**，并在票的 `localization.notes` 里标注 `analyze=sdk_fallback`
+3. 分析失败时保留可用证据，待查票不自动改码。在票的 `localization.notes` 中查看 `analyze=sdk_fallback` 和具体原因。
 
 ---
 
@@ -358,11 +324,51 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 
 ---
 
+## 无人值守修复与业务规则
+
+先配置模型凭据，并让目标仓库具备本地检查所需的依赖。以下示例使用 Electron 项目，执行时按业务仓选择 `--cartography-profile`。每轮新批次使用独立的产物目录。
+
+```bash
+bugfix-agent prepare-batch --source ./raw-defects.json --product-line hc --out ./batch.json
+bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
+  --cartography-profile electron_node \
+  --out-dir ./out --apply-fix
+```
+
+一次启动即可无人值守运行。示例中的 `--apply-fix` 授权 Agent-3 在隔离分支改码。省略它会保留只分析模式。运行期间无需回答问题或选择技术方案。
+
+- **信息不足时只停当前票。** Agent-2 结合票面、附件和项目规则判断能否确定修复目标。缺少关键事实就记录缺口及影响，Agent-3 保留为 `needs_ticket_info`，其余票继续。仅缺少某个可选字段时仍可使用现有证据。后续补充事实可单独续跑。
+- **目标明确时直接改码。** Agent-3 选定一个符合项目约定的最小修复方案，通过证据和源码一致性检查后直接执行。每票分析和每次改码会话各有 1800 秒时限，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。分析的补查、重试、收尾和格式纠错共享截止时间。
+- **验证使用业务仓现有环境。** 业务侧负责提前装好依赖，保证命令可执行。平台发现仓根和声明的 workspace 子包，按改动范围运行[适用检查](docs/contracts/v0.1/code-knowledge.md#verifycommands)。可在业务仓提供一次性 `test:bugfix` 脚本，例如 `vitest run`。平台不会为验证安装依赖或启动应用。
+- **提交需同时满足语义复核通过和有效检查通过。** 模型须引用当前票的验收目标和最终补丁中的真实增删行，说明该改动如何影响复现步骤。缺少依据时，有可用会话的模型可补交一次只读报告。复核仍不完整、检查受阻或超时会保留原因和已有诊断补丁，恢复本票基线。若无法确认批次仓库状态则停止，保护已有提交。隔离分支的候选仍需业务验收。详见[架构与验收状态](docs/architecture.md#验收状态)。
+
+业务调优是可选的，`run` 和 `resume` 都支持以下参数。续跑只执行 Agent-3，需要沿用的命令行参数请再次传入。
+
+- 团队通用规则放在 `./line-skills/preview/SKILL.md`，传入 `--skills-dir ./line-skills`。也可放在工作目录的 `.bugfix/skills/preview/SKILL.md` 中自动发现。例如约定“预览页按钮文案使用已有 i18n 键，先查项目词表，修改后验证中文和西班牙语，不改动其他页面”。
+- 单次指定 Agent-3 优先采用的业务规范可用 `--repair-skill ./rules/preview/SKILL.md`。只选择可信文件或已安装的 Skill。报告的 `skillDiscovery` 记录选用情况，是否遵守规则需结合实际差异和检查结果判断。
+- 需要更多探索空间时可加 `--agent3-max-turns 32`。默认总预算为 24，普通票首轮最多 18，信息不足票最多 5。未产出完整分析时的收尾占分析预算。对已有候选只纠正格式时，每票最多尝试 3 次，每次最多 3 轮，费用仍计入账单。
+
 ## 反馈、续跑与提交
 
 运行和发布范围见[当前验收状态](docs/architecture.md#验收状态)。需要继续处理历史版本的工单时，请从原始输入重新生成当前版本产物（defect-batch `0.5.0`）。
 
-填写该轮产物中的 `feedback-form.md`，用 `bugfix-platform feedback --root <产物目录> --file <反馈表>` 导入。随后用 `bugfix-platform resume --root <产物目录> --defect-id <票号> --execute` 更新报告。默认只预览续跑决策，使用 `--apply-fix` 才授权生成候选补丁。
+先看 `out/analysis-report.md`。从清单点击票号，可查看处理依据、修改文件、验证结果和补丁。已在隔离分支提交的候选仍需业务验收。非当前仓库职责、当前版本无需改码、未定位和信息不足分别统计。
+
+批次无人值守运行。需要补充关键信息的票会自动生成 `out/defects/<票号>/feedback-form.md`。其他票也可主动反馈，例如指定业务规则或纠正仓库归属。用以下命令为指定票号生成表单，已有答案会保留。
+
+```bash
+bugfix-platform feedback --root ./out --create-form BGCM001
+```
+
+在表单相应的 `ANSWER` 标记之间填写答案并保存。以下命令自动处理已填表的票和已导入但尚未处理的新反馈，无需列票号。其他票沿用原结果。
+
+```bash
+bugfix-platform resume --root ./out --execute --apply-fix
+```
+
+也可单独导入反馈。填写该轮产物中的 `feedback-form.md`，用 `bugfix-platform feedback --root <产物目录> --file <反馈表>` 导入。随后执行上面的续跑命令即可。只处理指定票时可添加 `--defect-id <票号>`，多票可重复传入。CLI 默认只预览，`--execute` 单独使用只更新分析，续跑改码需同时提供 `--execute --apply-fix`。
+
+使用 Nexas 时，常规续跑改码只需 `{"action":"resume","apply_fix":true}`。可省略 `ticket_ids`，也可传 `[]`、`null` 或空字符串。首跑默认处理批次，续跑默认按反馈选票。仅需限定范围时才传票号数组，详见 [Nexas 参数说明](packaging/platform/README.md)。
 
 候选补丁的 `patch.commitMessage` 由修复模型根据实际差异生成，平台再统一成 `<type>(<scope>): <subject> (<票号>)`：票号一律用批次里的真值，模型写进标题、scope 或正文的票号都会去掉。验收逐票补丁后，在业务仓库暂存这张票的变更，再运行：
 

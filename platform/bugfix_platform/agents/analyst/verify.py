@@ -25,7 +25,7 @@ from typing import Iterator, Optional
 
 from bugfix_contracts.code_knowledge import CodeKnowledge, VerifyCommand
 from bugfix_contracts.repair import VerificationRun
-from bugfix_platform.agents.cartographer.verify import expand, run_command
+from bugfix_platform.agents.cartographer.verify import empty_test_result, expand, recognizable_diagnostics, run_command
 
 SYNTAX_SCRIPT = Path(__file__).resolve().parents[1] / "cartographer" / "scripts" / "check-syntax.mjs"
 SOURCE_EXTENSIONS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue"})
@@ -122,7 +122,8 @@ def syntax_check(
     ``files`` 是 ``(仓相对路径, 仓内文件)``。同一批文件先在源仓（改动前）上跑一遍
     作为基准，再在 worktree（改动后）上跑一遍；只有新增的解析错误才算失败。
     """
-    wanted = [(repo, path) for repo, path in files if Path(path).suffix in SOURCE_EXTENSIONS]
+    wanted = [(repo, path) for repo, path in files
+              if Path(path).suffix in SOURCE_EXTENSIONS and (checkout / repo / path).is_file()]
     if not wanted:
         return []
     node = _node()
@@ -155,13 +156,13 @@ def syntax_check(
             continue
         unchecked = (after_payload or {}).get("uncheckedTemplates") or []
         note = _syntax_report(after_payload or {})
-        runs.append(_run(
-            [node, "check-syntax.mjs", *paths], after, note or "no new syntax problem", work,
-        ))
+        if not unchecked or after == "failed":
+            runs.append(_run(
+                [node, "check-syntax.mjs", *paths], after, note or "no new syntax problem", work,
+            ))
         if unchecked:
-            runs[-1] = runs[-1].model_copy(update={
-                "coverage": "; ".join([runs[-1].coverage, *(f"template unchecked: {p}" for p in unchecked)])[:400],
-            })
+            runs.append(_run([node, "check-syntax.mjs"], "blocked",
+                             "Vue compiler unavailable for " + ", ".join(unchecked), work))
     return runs
 
 
@@ -178,6 +179,10 @@ def _run(command: list[str], result: str, note: str, work: Path) -> Verification
 _POSITION = re.compile(r":\d+(?::\d+)?(?=\s|$)|\bline\s+\d+\b|\bcolumn\s+\d+\b|[(\[]\d+,\d+[)\]]", re.I)
 
 
+# ESLint stylish prints the file once above all line:column diagnostics.
+_STYLISH_POSITION = re.compile(r"^\d+:\d+\s+(?=(?:error|warning)\b)", re.I)
+
+
 def _problems(output: str) -> "Counter[str]":
     """把检查输出归一成「问题 → 出现次数」。
 
@@ -185,10 +190,16 @@ def _problems(output: str) -> "Counter[str]":
     按原文比较会把它们全部误判成新增。
     """
     counter: Counter[str] = Counter()
+    heading = ""
     for line in output.splitlines():
-        text = _POSITION.sub("", " ".join(line.split()))
-        if text:
-            counter[text] += 1
+        text = " ".join(line.split())
+        if not text:
+            continue
+        if match := _STYLISH_POSITION.match(text):
+            text = f"{heading} {text[match.end():]}"
+        else:
+            heading = text
+        counter[_POSITION.sub("", text)] += 1
     return counter
 
 
@@ -216,17 +227,12 @@ def _added_problems(before: str, after: str) -> list[str]:
     return out
 
 
-def _recognizable_diagnostics(output: str) -> bool:
-    """输出里是否有可比较的诊断行（而不是空输出或纯启动失败）。"""
-    return bool(_problems(output or ""))
-
-
 def _executed(outcome: tuple[str, int | None, str]) -> bool:
     """两侧都真正跑起来了才允许做存量比较。"""
     status, _code, text = outcome
     if status == "blocked":
         return False
-    if status == "failed" and not _recognizable_diagnostics(text):
+    if status == "failed" and not recognizable_diagnostics(text):
         return False
     return True
 
@@ -249,7 +255,11 @@ def command_check(
     for label, root in (("before", source), ("after", checkout)):
         cwd = _command_root(root, command)
         repo_root = root if command.repoPath in {"", "."} else root / command.repoPath
-        expanded, problem = (None, f"cwd does not exist") if not cwd.is_dir() else expand(command, cwd)
+        if (not repo_root.resolve().is_relative_to(root.resolve())
+                or not cwd.resolve().is_relative_to(repo_root.resolve()) or not cwd.is_dir()):
+            expanded, problem = None, "cwd missing or outside repository"
+        else:
+            expanded, problem = expand(command, cwd)
         if problem or expanded is None:
             outcome = ("blocked", None, problem or "cwd does not exist")
         else:
@@ -266,7 +276,11 @@ def command_check(
         _without_root(before[2], _command_root(source, command)),
         _without_root(after[2], _command_root(checkout, command)),
     ) if executed else []
-    if not executed:
+    if command.kind == "test" and any(
+        status == "passed" and empty_test_result(output) for status, _, output in (before, after)
+    ):
+        result, note = "blocked", "no tests executed"
+    elif not executed:
         result = "blocked"
         note = "check could not be executed: " + "; ".join(
             f"{label}: {_first_line(outcome[2]) or outcome[0]}"
@@ -274,8 +288,11 @@ def command_check(
             if not _executed(outcome)
         )
     elif after[0] == "passed":
-        result, note = "passed", ""
-    elif added:
+        result = "passed"
+        note = "test failed before, passed after" if command.kind == "test" and before[0] == "failed" else ""
+    elif command.kind == "test" and before[0] == "failed":
+        result, note = "blocked", "existing failing tests cannot establish a passing regression"
+    elif before[0] == "passed" or added:
         result, note = "failed", "new problems introduced by the change: " + "; ".join(added[:5])
     else:
         result, note = "passed", "failed before the change too; no new problem (pre-existing errors)"
@@ -313,11 +330,26 @@ def platform_checks(
     """
     touched = {repo for repo, _ in changed}
     runs: list[VerificationRun] = []
-    with linked_dependencies(checkout, source, tuple(Path(repo) for repo in sorted(touched))):
+    commands = []
+    folders = {Path(repo) for repo in touched}
+    for command in knowledge.verifyCommands:
+        if command.repoPath not in touched:
+            continue
+        scope = Path(command.cwd)
+        if scope.is_absolute() or ".." in scope.parts:
+            raise ValueError("check directory outside repository")
+        if not any(repo == command.repoPath and Path(path).is_relative_to(scope) for repo, path in changed):
+            continue
+        folder = Path(command.repoPath) / scope
+        if not (checkout / folder).resolve().is_relative_to(checkout.resolve()):
+            raise ValueError("check directory outside worktree")
+        if (checkout / folder).is_dir():
+            folders.add(folder)
+        commands.append(command)
+    with linked_dependencies(checkout, source, tuple(sorted(folders))):
         runs.extend(syntax_check(checkout, source, changed, scratch / "syntax"))
-        for command in knowledge.verifyCommands:
-            if command.repoPath in touched:
-                runs.append(command_check(
-                    command, checkout, source, scratch / f"cmd-{command.id}", timeout=timeout,
-                ))
+        for index, command in enumerate(commands):
+            runs.append(command_check(
+                command, checkout, source, scratch / f"cmd-{index}", timeout=timeout,
+            ))
     return runs

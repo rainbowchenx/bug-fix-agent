@@ -1,7 +1,7 @@
 # 报告型分析 Agent：决策跟进分析
 
 > 基线：`main` @ `e01cc6a`（2026-10-29）。
-> 前置：[落地前决策备忘](2026-10-23-report-agent-decision-memo.md)（`Q-*` / `U-*` / `J-*` / `R-*`）、[报告型分析 Agent 设计](2026-10-23-report-agent-design.md)。
+> 前置：[落地前决策备忘](../../archive/specs/2026-10-23-report-agent-decision-memo.md)（`Q-*` / `U-*` / `J-*` / `R-*`）、[报告型分析 Agent 设计](../../archive/specs/2026-10-23-report-agent-design.md)。
 > 触发：产品负责人对备忘录给出四条方向性答复（见 §1）。本文**闭合已答项、推演架构冲击、列出由此新开的问题**。不含实现。
 > 编号：沿用备忘录；新增 `ANS-*`（已确认答复）、`IMP-*`（冲击）、`NQ-*`（由此新开的问题）。
 

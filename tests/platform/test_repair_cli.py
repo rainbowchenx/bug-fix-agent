@@ -209,16 +209,16 @@ def test_resume_cli_rejects_stale_revision_and_keeps_latest_parent(tmp_path, mon
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", analyze)
     args = ["resume", "--root", str(root), "--defect-id", "D1"]
     assert main(args + ["--revision-id", "D1:f1"]) == 0  # Historical preview is still available.
-    for mode in ("--execute", "--apply-fix"):
-        assert main(args + [mode, "--revision-id", "D1:f1"]) == 1
+    for mode in (["--execute"], ["--execute", "--apply-fix"]):
+        assert main(args + [*mode, "--revision-id", "D1:f1"]) == 1
     assert not calls
     assert "current revision: D1:f2" in capsys.readouterr().err
 
-    assert main(args + ["--apply-fix", "--revision-id", "D1:f2"]) == 0
+    assert main(args + ["--execute", "--apply-fix", "--revision-id", "D1:f2"]) == 0
     assert calls[-1]["revisions"]["D1"].expected == "agreed"
     assert calls[-1]["parent_attempt_ids"] == {"D1": "a3"}
 
     import_feedback(root, Feedback(defectId="D1", feedbackId="f3", attemptId="a2", expected="stale parent"))
-    assert main(args + ["--apply-fix"]) == 1
+    assert main(args + ["--execute", "--apply-fix"]) == 1
     assert len(calls) == 1
     assert "current attempt: a3" in capsys.readouterr().err

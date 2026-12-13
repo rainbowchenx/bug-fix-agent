@@ -174,18 +174,41 @@ def batch_branch(product_line: str, tickets: int, *, now: datetime | None = None
 
 
 def _branch_head(repo: Path, branch: str) -> str:
-    return _git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", check=False).strip()
+    # 空结果才表示不存在，读取 Git 失败必须上抛。
+    ref = f"refs/heads/{branch}"
+    rows = _git(repo, "for-each-ref", "--format=%(objectname) %(refname)", ref)
+    return next((sha for row in rows.splitlines() for sha, name in [row.split(" ", 1)] if name == ref), "")
 
 
-def _delete_branch_if(repo: Path, branch: str, expected: str) -> bool:
-    """Remove a branch only when it still points at the baseline we used for add."""
+def _registration(repo: Path, destination: Path) -> list[str] | None:
+    for record in _git(repo, "worktree", "list", "--porcelain", "-z").split("\0\0"):
+        fields = record.split("\0")
+        if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == destination.resolve():
+            return fields
+    return None
+
+
+def _rollback_join(repo: Path, destination: Path, branch: str, expected: str) -> None:
+    """Only undo this add. A changed branch or ambiguous checkout stops the batch."""
     current = _branch_head(repo, branch)
-    if not current:
-        return True
-    if current != expected:
-        return False
-    _git(repo, "branch", "-D", branch, check=False)
-    return True
+    registered = _registration(repo, destination)
+    if current and current != expected:
+        raise BatchStateError(f"Branch moved during checkout: {branch} in {repo}")
+    if registered is not None:
+        if f"branch refs/heads/{branch}" not in registered or f"HEAD {expected}" not in registered:
+            raise BatchStateError(f"Unconfirmed worktree ownership: {destination}")
+        _git(repo, "worktree", "remove", "--force", str(destination))
+        if _registration(repo, destination) is not None:
+            raise BatchStateError(f"Worktree is still registered: {destination}")
+    if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+        raise BatchStateError(f"Checkout files remain at {destination}")
+    if current:
+        # Git refuses to delete a branch still in use by another worktree.
+        if _branch_head(repo, branch) != expected:
+            raise BatchStateError(f"Branch changed during rollback: {branch}")
+        _git(repo, "branch", "-D", branch)
+        if _branch_head(repo, branch):
+            raise BatchStateError(f"Branch remains after rollback: {branch}")
 
 
 def _source_heads(source: Path, repos: tuple[Path, ...]) -> dict[str, str]:
@@ -322,25 +345,14 @@ class BatchWorktree:
         created_parents: list[Path] = []
         join_heads = dict(locations)
         pre_source_heads = _source_heads(source, tuple(Path(p) for p in join_heads))
-        branch_conflict = (
-            "Branch {branch} already exists in {repo}; refusing to reuse or delete it. "
-            "Inspect it first, then remove it yourself "
-            '(git -C "{repo}" branch -D {branch}) or rerun with a different batch.'
-        )
         try:
             for relative, head in added.items():
                 repo = source / relative
                 destination = root / relative
                 if _branch_head(repo, branch):
-                    msg = branch_conflict.format(branch=branch, repo=repo)
-                    if existing is not None and relative.as_posix() not in existing_heads:
-                        if _join_recoverable(
-                            existing=existing,
-                            existing_heads=existing_heads,
-                            pre_source_heads=pre_source_heads,
-                        ):
-                            raise BatchJoinError(msg)
-                    raise BatchStateError(msg)
+                    raise RuntimeError(f"Branch {branch} already exists in {repo}; refusing to reuse or delete it.")
+                if _registration(repo, destination) is not None:
+                    raise BatchStateError(f"Worktree already registered: {destination}")
                 # 父仓 checkout 会为 submodule 预留一个空目录，那是合法落点；只有目录
                 # 里已经有东西（或不是目录）才拒绝。
                 if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -364,33 +376,28 @@ class BatchWorktree:
                 }), encoding="utf-8")
                 temp.replace(manifest)
         except BaseException as err:
-            rollback_ok = True
+            failures = []
             for relative in reversed(attempted):
-                repo = source / relative
-                head = join_heads[relative]
-                _git(repo, "worktree", "remove", "--force", str(root / relative), check=False)
-                if not _delete_branch_if(repo, branch, head):
-                    rollback_ok = False
-                # add 中途失败可能留下目录已消失的注册项；prune 只丢「目录已不在」的
-                # 注册，不动还在的 worktree。
-                if not (root / relative).exists():
-                    _git(repo, "worktree", "prune", check=False)
+                try:
+                    _rollback_join(source / relative, root / relative, branch, join_heads[relative])
+                except (RuntimeError, OSError) as cleanup_error:
+                    failures.append(f"{root / relative}: {cleanup_error}")
             for parent in created_parents:
                 try:
                     parent.rmdir()
                 except OSError:
                     pass
-            if (
-                existing is not None
-                and attempted
-                and rollback_ok
-                and not isinstance(err, BatchStateError)
-                and _join_recoverable(
-                    existing=existing,
-                    existing_heads=existing_heads,
-                    pre_source_heads=pre_source_heads,
-                )
-            ):
+            if failures:
+                raise BatchStateError("Could not roll back checkout: " + "; ".join(failures)) from err
+            if existing is not None and isinstance(err, (RuntimeError, OSError)) and not isinstance(err, BatchStateError):
+                try:
+                    healthy = _join_recoverable(
+                        existing=existing, existing_heads=existing_heads, pre_source_heads=pre_source_heads,
+                    )
+                except (RuntimeError, OSError) as check_error:
+                    raise BatchStateError(f"Cannot verify batch after checkout failure: {check_error}") from err
+                if not healthy:
+                    raise BatchStateError(f"Batch changed during checkout: {err}") from err
                 raise BatchJoinError(str(err)) from err
             raise
         return batch

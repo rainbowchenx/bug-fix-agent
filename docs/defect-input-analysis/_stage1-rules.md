@@ -1,21 +1,23 @@
 # 第一阶段（只看缺陷单）完整流程与规则
 
-2026-10-29 定稿。对应代码 `src/defects/*.ts`（1250 行，纯函数、无 IO）。
+2026-10-29 定稿；现行实现为 Python Agent-1（`agent1/bugfix_agent1/defect_batch/`，筛池规则与 `expectQuality` 以本文 + 代码为准）。
+旧 TypeScript `src/defects/*.ts` 路径已退役，下文「复现」只保留 Python 入口。
 
 ## 本文档的权威范围
 
 **① 缺陷单分析（只看单、不看代码）的规则、实现、四条线实测数 —— 一律以本文为准。**
+Skill 引用路径固定为本文件：`docs/defect-input-analysis/_stage1-rules.md`。
 
 | 内容 | 权威出处 |
 |---|---|
 | **① 全部规则 / profile 开关 / 四条线 ① 数字** | **本文** |
-| 四口径阶梯 / 十四个坑 / 产品线差异表 / 交付物清单 | `_pipeline.md` |
-| ② 代码级复核、③ 补信息推演的结论 | `{hc,配套-交通项目,led-客户端,hcp}.md` |
-| 单条缺陷的落点 / 改动 / 缺口 | `规则提取/{产品线}/tier3-*.csv` |
-| 历史设计与逐条证据 | `规则提取/{产品线}/rules.md` + `evidence.md` |
-| **缺陷单该改什么（改革清单 / 模板 v2）** | `_defect-ticket-reform.md` |
+| 四口径阶梯 / 十四个坑 / 产品线差异表 / 交付物清单 | [归档：defect-input-pipeline](../archive/notes/defect-input-pipeline.md)（历史草稿） |
+| ② 代码级复核、③ 补信息推演的结论 | 历史资料（原 `{hc,配套-交通项目,led-客户端,hcp}.md`，未迁入本仓现行树） |
+| 单条缺陷的落点 / 改动 / 缺口 | 历史 `规则提取/` 产物（未随现行仓分发） |
+| **缺陷单该改什么（改革清单 / 模板 v2）** | 历史 `_defect-ticket-reform.md`（未迁入） |
+| 筛池 / 分簇产品口径 | [defect-screen-cluster-design](../superpowers/specs/2026-10-30-defect-screen-cluster-design.md) |
 
-与 `_pipeline.md` 冲突时以本文为准。已知已修冲突：`Delay原因` ——旧版 `_pipeline.md` 列为「禁用闭环字段」，
+与归档 pipeline 草稿冲突时以本文为准。已知已修冲突：`Delay原因` ——旧版 pipeline 列为「禁用闭环字段」，
 但 hcp 实测 25 条全是 `A bug`（已知 bug 延期），**不是**不可修信号 → 本文按**可用字段**处理。
 
 ---
@@ -62,7 +64,7 @@
 >   → 连带：`LED_PROFILE.clusterFrom` 已从 `moduleTag` 改为 `titleTag`（LED 无 `测试模块` 列，创建时无法分簇）
 > - 新增可用项：`测试模块`（100% / 52 种，97.3% 等于标题前缀，**比正则更准**）
 >
-> 详见 [`hc-缺陷表结构-1029.md`](hc-缺陷表结构-1029.md)。
+> 详见 `hc-缺陷表结构-1029.md`（历史文件，未随仓库分发）。
 
 | 组 | 字段 | 处置 | 理由 |
 |---|---|---|---|
@@ -467,7 +469,7 @@ D1 且无缺口 → 可达 high
 | **led-客户端** | 319 | **312（97.8%）** | **220（69.0%）** | 98% |
 
 > ⚠️ **①-a 已爬到 97% 以上、而 ①-b 不动甚至下降**（hcp 96.9→97.6 但 67.3→62.7）。
-> 两个数走势相反 = ①-a 正在失去区分度。**对外只能报 ①-b**，①-a 只能当「没被规则拦下」的流水账（见 `_pipeline.md` 坑 11）。
+> 两个数走势相反 = ①-a 正在失去区分度。**对外只能报 ①-b**，①-a 只能当「没被规则拦下」的流水账（见[归档 pipeline](../archive/notes/defect-input-pipeline.md) 坑 11）。
 
 > 上表是 **2026-10-29 G7 + hc `disabledNotcode:["plugin","browser"]` 两处规则改动之后**的值。
 > 改动前：hcp 151/104 · hc 185/101 · 配套 171/69 · led 312/220。
@@ -507,28 +509,14 @@ S8  42.8%       事后能否被自动认出来（下界，已剔 30 条噪音假
 
 ---
 
-## 复现
+## 复现（现行 Python Agent-1）
 
 ```bash
-npx tsx 规则提取/hcp/run.ts                              # hcp（安全单自动剔除）
-npx tsx 规则提取/{hc,配套-交通项目,led-客户端}/check-consistency.ts [--verbose]
-
-# 四条线同时跑
-cat > /tmp/v.ts <<'EOF'
-import { readFileSync } from "node:fs";
-import { classifyDefects, HC_PROFILE, LED_PROFILE, TRAFFIC_PROFILE } from "./src/defects/index.js";
-for (const [n,f,p] of [["hcp","规则提取/hcp/fixtures/defects.json",HC_PROFILE],
-                       ["hc","规则提取/hc/fixtures/hc-defects.json",HC_PROFILE],
-                       ["配套","规则提取/配套-交通项目/fixtures/defects.json",TRAFFIC_PROFILE],
-                       ["led","规则提取/led-客户端/fixtures/defects.json",LED_PROFILE]]) {
-  const j = JSON.parse(readFileSync(f,"utf-8"));
-  let raw = Array.isArray(j) ? j : j.defects;
-  if (n === "hcp") raw = raw.filter(d => !d.title.startsWith("[安全]"));
-  const s = classifyDefects(raw, p);
-  console.log(n, s.total, s.byVerdict.FIXABLE, s.strictFixable, s.byExpectQuality);
-}
-EOF
-npx tsx /tmp/v.ts
+pip install -e ".[dev]"
+bugfix-agent preflight --source raw.csv
+bugfix-agent prepare-batch --product-line hc --source raw.json --out /tmp/defect-batch.json
+pytest -q tests/agent1/
 ```
 
-单测：`test/unit/defects-rules.test.ts`（25 用例）· `defects-expect-quality.test.ts`（13 用例）· `defects-{led,traffic}-profile.test.ts`
+夹具与规则回归在 `tests/agent1/`、`tests/fixtures/defect-batch/`。
+历史 TypeScript `npx tsx 规则提取/...` 复现路径已退役，数字快照仅作对照，不以旧脚本为准。

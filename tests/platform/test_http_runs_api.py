@@ -42,10 +42,6 @@ def test_create_and_get_run_sync(tmp_path: Path):
             "productLine": "hc",
             "defectBatch": str(batch_path),
             "posture": "alpha",
-            "options": {
-                "analyzeMode": "heuristic",
-                "cartographyMode": "heuristic",
-            },
         },
     )
     assert created.status_code == 202
@@ -83,8 +79,6 @@ def test_create_run_forwards_cartography_profile(tmp_path: Path):
             "defectBatch": minimal_defect_batch().model_dump(),
             "posture": "alpha",
             "options": {
-                "skipAgent2": True,
-                "skipAgent3": True,
                 "cartographyProfile": "device_web",
             },
         },
@@ -116,7 +110,6 @@ def test_create_run_with_injected_workflow(tmp_path: Path):
             "productLine": "hc",
             "defectBatch": minimal_defect_batch().model_dump(),
             "posture": "alpha",
-            "options": {"skipAgent2": True, "skipAgent3": True},
         },
     )
     assert created.status_code == 202

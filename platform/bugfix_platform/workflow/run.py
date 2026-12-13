@@ -25,7 +25,7 @@ from bugfix_contracts import (
     DefectBatch,
 )
 from bugfix_platform.sdk.fix import apply_fix_from_env
-from bugfix_platform.workflow.gates import ArtifactValidationError
+from bugfix_platform.workflow.gates import ArtifactValidationError, ticket_selection
 from bugfix_platform.workflow.graph import (
     AnalystFn,
     CartographerFn,
@@ -113,6 +113,7 @@ def run_three_agent_workflow(
     # --- 预检（不过图，直接失败关闭） ---
     try:
         batch = load_defect_batch(defect_batch)
+        selected = ticket_selection(ticket_ids, batch=batch)
     except Exception as err:  # noqa: BLE001
         return ThreeAgentWorkflowResult(
             ok=False,
@@ -149,6 +150,7 @@ def run_three_agent_workflow(
         "skip_agent2": skip_agent2,
         "skip_agent3": skip_agent3,
         "defect_batch": batch.model_dump(),
+        "ticket_ids": selected,
         "project_integrations": project_integrations,
         "repair_skill_path": str(repair_skill_path) if repair_skill_path is not None else None,
         "ok": True,
@@ -172,8 +174,6 @@ def run_three_agent_workflow(
     initial["artifact_dir"] = str(artifact_dir)
     if resume_dir is not None:
         initial["resume_dir"] = str(resume_dir)
-    if ticket_ids:
-        initial["ticket_ids"] = [str(x) for x in ticket_ids]
 
     # 有桩 / checkpointer / thread_id 时需要重新 compile。
     needs_custom = (

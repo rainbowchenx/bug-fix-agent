@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from shutil import copyfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -115,6 +114,14 @@ def _form_has_user_text(path: Path) -> bool:
 _FORM_ATTEMPT = re.compile(r"^attemptId:[ \t]*(\S*)", re.M)
 
 
+def form_attempt_id(path: Path) -> str | None:
+    try:
+        found = _FORM_ATTEMPT.search(read_form_text(path))
+    except OSError:
+        return None
+    return found.group(1) if found else None
+
+
 def _should_reset_form(latest_form: Path, attempt_id: str) -> bool:
     """票级表单代表「当前这一轮待填」；绑定到旧 attempt 的表单必须让位。
 
@@ -124,12 +131,7 @@ def _should_reset_form(latest_form: Path, attempt_id: str) -> bool:
         return True
     if not _form_has_user_text(latest_form):
         return True
-    try:
-        text = read_form_text(latest_form)
-    except OSError:
-        return True
-    found = _FORM_ATTEMPT.search(text)
-    return found is None or found.group(1) != attempt_id
+    return form_attempt_id(latest_form) != attempt_id
 
 
 def _archive_consumed_form(base: Path, defect_id: str, latest_form: Path) -> Path:
@@ -140,6 +142,45 @@ def _archive_consumed_form(base: Path, defect_id: str, latest_form: Path) -> Pat
     temporary = dest / f"consumed-{stamp}.md.tmp"
     write_form_text(temporary, read_form_text(latest_form))
     return temporary.replace(dest / f"consumed-{stamp}.md")
+
+
+def needs_feedback_form(entry: dict[str, Any]) -> bool:
+    if entry.get("outcome") in {"needs_ticket_info", "needs_design_input"}:
+        return True
+    return any(
+        question.get("kind") in {"blocking", "choice"}
+        and question.get("status", "open") in {"open", "reopened"}
+        for question in (entry.get("rootCause") or {}).get("questions") or []
+    )
+
+
+def create_feedback_form(root: Path, defect_id: str) -> Path:
+    """Materialize the current form on request, never overwrite filled answers."""
+    from bugfix_platform.agents.analyst.feedback_document import render_feedback_form
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+
+    if not defect_id or defect_id in {".", ".."} or Path(defect_id).name != defect_id or "\\" in defect_id:
+        raise ValueError("无效票号")
+    with store_lock(root):
+        attempt = load_latest_attempt(root, defect_id)
+        if not attempt:
+            raise ValueError(f"未找到 {defect_id} 的有效分析记录")
+        snapshot = load_analysis_snapshot(root, defect_id, attempt.attemptId)
+        if (snapshot.ticketReport.defectId != defect_id or snapshot.ticketReport.attemptId != attempt.attemptId
+                or snapshot_digest(snapshot.model_dump()) != snapshot.digest
+                or (attempt.analysisDigest and attempt.analysisDigest != snapshot.digest)):
+            raise ValueError("分析快照与当前票据不一致")
+        dest = root / "defects" / defect_id / "feedback-form.md"
+        if _form_has_user_text(dest):
+            bound = form_attempt_id(dest)
+            if bound != attempt.attemptId:
+                from bugfix_platform.agents.analyst.feedback_document import stale_form_message
+                raise ValueError(stale_form_message(defect_id, bound or "?", attempt.attemptId))
+        else:
+            staged = dest.with_suffix(".md.tmp")
+            write_form_text(staged, render_feedback_form(snapshot))
+            staged.replace(dest)
+        return dest
 
 
 def _complete_commit(
@@ -162,15 +203,6 @@ def _complete_commit(
         saved = save_attempt(base, bound, already_locked=True, update_latest=False)
     else:
         saved = attempt_path
-    form = dest.parent / "feedback-form.md"
-    if not form.exists():
-        text = form_text
-        if not text:
-            from bugfix_platform.agents.analyst.feedback_document import render_feedback_form
-            text = render_feedback_form(AnalysisSnapshot.model_validate(payload))
-        tmp_form = form.with_suffix(".md.tmp")
-        write_form_text(tmp_form, text)
-        tmp_form.replace(form)
     if not promote:
         return ref
     from bugfix_platform.agents.analyst.attempt_store import _write_latest
@@ -197,9 +229,20 @@ def _complete_commit(
     if not advance:
         return ref
     keep_form = preserve_filled_form and _form_has_user_text(latest_form)
-    if not keep_form and _should_reset_form(latest_form, attempt.attemptId):
+    def template() -> str:
+        from bugfix_platform.agents.analyst.feedback_document import render_feedback_form
+        return form_text or render_feedback_form(AnalysisSnapshot.model_validate(payload))
+
+    if keep_form and _should_reset_form(latest_form, attempt.attemptId):
+        # A stale, filled ticket form must be preserved. Only this conflict needs a second template.
+        current = dest.parent / "feedback-form.md"
+        if not current.exists():
+            write_form_text(current, template())
+    # Keep an existing feedback channel usable for older batches and repeat feedback.
+    if not keep_form and (latest_form.exists() or form_text or needs_feedback_form(payload["ticketReport"])) \
+            and _should_reset_form(latest_form, attempt.attemptId):
         staged = latest_form.with_suffix(".md.tmp")
-        copyfile(form, staged)
+        write_form_text(staged, template())
         old_form = latest_form.read_bytes() if latest_form.is_file() else None
         archived = (
             _archive_consumed_form(base, attempt.defectId, latest_form)

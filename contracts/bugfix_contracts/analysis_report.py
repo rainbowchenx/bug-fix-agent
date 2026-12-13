@@ -24,6 +24,8 @@ TicketOutcome = Literal[
     "needs_test_env",
     "needs_ticket_info",
     "needs_design_input",
+    "outside_workspace",
+    "no_change_needed",
     "not_code",
     "config_or_dependency",
     "unlocalized",
@@ -135,6 +137,13 @@ class SdkUsage(BaseModel):
     billingSessionTokens: dict[str, dict[str, int]] = Field(default_factory=dict)
 
     def plus(self, other: Self) -> Self:
+        # Older reports and external runners can have totals without session maps.
+        # Keep that portion additive through repeated merges and mark its cost uncertain.
+        usages = (self, other)
+        untracked = sum(
+            max(0.0, (item.costUsd or 0.0) - sum(item.billingSessionCosts.values()))
+            for item in usages
+        )
         costs = dict(self.billingSessionCosts)
         for sid, value in other.billingSessionCosts.items():
             costs[sid] = max(costs.get(sid, 0.0), float(value))
@@ -143,9 +152,10 @@ class SdkUsage(BaseModel):
             turns[sid] = max(turns.get(sid, 0), int(value))
         tokens = dict(self.billingSessionTokens)
         for sid, value in other.billingSessionTokens.items():
-            tokens[sid] = dict(value)
+            previous = tokens.get(sid, {})
+            tokens[sid] = {**previous, **{key: max(previous.get(key, 0), n) for key, n in value.items()}}
         counted = {
-            key: int(getattr(self, key) or 0) + int(getattr(other, key) or 0)
+            key: int(getattr(self, key) or 0) + int(getattr(other, key, 0) or 0)
             for key in self.model_dump()
             if key not in {
                 "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
@@ -160,18 +170,20 @@ class SdkUsage(BaseModel):
             billingSessionTokens=tokens,
             costComplete=self.costComplete and other.costComplete,
         )
-        if costs:
-            merged.costUsd = float(sum(costs.values()))
-        totals = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-        for session_totals in tokens.values():
-            for token_key, amount in session_totals.items():
-                totals[token_key] = totals.get(token_key, 0) + int(amount)
-        if turns:
-            merged.turns = int(sum(turns.values()))
-        merged.inputTokens = totals["input"]
-        merged.outputTokens = totals["output"]
-        merged.cacheReadTokens = totals["cache_read"]
-        merged.cacheWriteTokens = totals["cache_write"]
+        if costs or any(item.costUsd is not None for item in usages):
+            merged.costUsd = float(sum(costs.values())) + untracked
+        if untracked > 1e-10 or any(item.costUsd is not None and not item.billingSessionCosts for item in usages):
+            merged.costComplete = False
+        merged.turns = sum(turns.values()) + sum(
+            max(0, item.turns - sum(item.billingSessionTurns.values())) for item in usages
+        )
+        for attr, key in (("inputTokens", "input"), ("outputTokens", "output"),
+                          ("cacheReadTokens", "cache_read"), ("cacheWriteTokens", "cache_write")):
+            total = sum(values.get(key, 0) for values in tokens.values())
+            for item in usages:
+                tracked = sum(values.get(key, 0) for values in item.billingSessionTokens.values())
+                total += max(0, getattr(item, attr) - tracked)
+            setattr(merged, attr, total)
         if merged.costMissingSegments:
             merged.costComplete = False
         return merged

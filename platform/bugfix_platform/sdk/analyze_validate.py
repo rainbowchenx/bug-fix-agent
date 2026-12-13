@@ -9,8 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Collection, Optional
 
+from pydantic import ValidationError
+
+from bugfix_contracts.analysis_report import RootCause, TicketReport
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_platform.sdk.analyze_refs import coerce_string_lists, normalize_analysis_refs
+from bugfix_platform.sdk.analyze_refs import normalize_analysis_refs
 
 
 @dataclass(frozen=True)
@@ -118,9 +121,20 @@ def feedback_prompt(candidate: dict[str, Any], errors: list[ValidationErrorDetai
         "Return one complete corrected JSON analysis object. "
         "Do not invent certainty, delete unresolved blocking/choice questions, "
         "fabricate evidence, change the fix target, or raise confidence. "
-        "Only fix the listed representation/reference errors.\n"
+        "Only fix the listed representation/reference errors. For invalid claim status/role "
+        "use unverified/hypothesis, for invalid question status/kind use open/blocking.\n"
         + json.dumps(payload, ensure_ascii=False)
     )
+
+
+def _field_errors(error: ValidationError, prefix: str = "") -> list[ValidationErrorDetail]:
+    details = []
+    for item in error.errors()[:6]:
+        path = prefix
+        for part in item["loc"]:
+            path += f"[{part}]" if isinstance(part, int) else ("." if path else "") + part
+        details.append(ValidationErrorDetail(path or "<root>", item.get("input"), item["msg"]))
+    return details
 
 
 def validate_analysis_candidate(
@@ -135,45 +149,35 @@ def validate_analysis_candidate(
     upstream: Optional[dict[str, dict[str, Any]]] = None,
 ) -> ValidationResult:
     """校验一份候选分析；失败时带字段级错误，成功时带回合并后的 payload。"""
-    from bugfix_contracts.analysis_report import TicketReport, normalize_root
     from bugfix_platform.sdk.analyze import _merge_with_routed
-    from pydantic import ValidationError
 
-    data = normalize_analysis_refs(coerce_string_lists(dict(raw)), upstream_ids=upstream_ids)
+    try:
+        data = normalize_analysis_refs(raw, upstream_ids=upstream_ids)
+    except (ValueError, TypeError, AttributeError) as err:
+        path, _, message = str(err).partition(": ")
+        return ValidationResult(False, [ValidationErrorDetail(
+            path if message else "localization", None, message or str(err),
+        )], raw=raw)
     root = data.get("rootCause") if isinstance(data.get("rootCause"), dict) else {}
-    errors = _quality_errors(root) + _duplicate_claim_errors(root) + _unknown_claim_errors(root)
+    errors = _quality_errors(root) or (_duplicate_claim_errors(root) + _unknown_claim_errors(root))
     if errors:
         return ValidationResult(valid=False, errors=errors, raw=data)
 
     try:
         # 复用既有证据资格降级逻辑。
         from bugfix_platform.sdk.analyze import _normalize_payload
-        normalized = _normalize_payload(data, upstream_ids)
+        normalized = _normalize_payload(data, upstream_ids, refs_normalized=True)
+    except ValidationError as err:
+        # normalize_root validates each item separately, so recover its index on failure.
+        try:
+            RootCause.model_validate(root)
+        except ValidationError as nested:
+            return ValidationResult(False, _field_errors(nested, "rootCause"), raw=data)
+        return ValidationResult(False, _field_errors(err, "rootCause"), raw=data)
     except (ValueError, TypeError, AttributeError) as err:
         return ValidationResult(
             valid=False,
             errors=[ValidationErrorDetail(path="<rootCause>", actual=None, message=str(err))],
-            raw=data,
-        )
-
-    root = normalized.get("rootCause") if isinstance(normalized.get("rootCause"), dict) else {}
-    # normalize_root 已在 _normalize_payload 内跑过；再抓一遍未知引用以防漏网。
-    try:
-        normalize_root(dict(root))
-    except ValueError as err:
-        message = str(err)
-        if "unknown claim" in message:
-            return ValidationResult(valid=False, errors=_unknown_claim_errors(root) or [
-                ValidationErrorDetail(path="rootCause.questions", actual=None, message=message,
-                                      availableIds=_claim_ids(root))
-            ], raw=data)
-        if "duplicate" in message:
-            return ValidationResult(valid=False, errors=_duplicate_claim_errors(root) or [
-                ValidationErrorDetail(path="rootCause.claims", actual=None, message=message)
-            ], raw=data)
-        return ValidationResult(
-            valid=False,
-            errors=[ValidationErrorDetail(path="rootCause", actual=None, message=message)],
             raw=data,
         )
 
@@ -193,68 +197,52 @@ def validate_analysis_candidate(
     try:
         TicketReport.model_validate(probe)
     except ValidationError as err:
-        details = []
-        for item in err.errors()[:6]:
-            loc = ".".join(str(x) for x in item.get("loc") or ()) or "<root>"
-            details.append(ValidationErrorDetail(
-                path=loc, actual=item.get("input"), message=str(item.get("msg") or "invalid"),
-            ))
-        return ValidationResult(valid=False, errors=details, raw=data, payload=merged)
+        return ValidationResult(False, _field_errors(err), raw=data, payload=merged)
     return ValidationResult(valid=True, payload=merged, raw=data)
 
 
 def repair_weakened(
-    before: dict[str, Any],
-    after: dict[str, Any],
+    before: dict[str, Any], after: dict[str, Any], errors: list[ValidationErrorDetail],
 ) -> list[str]:
-    """比较纠错前后：拒绝删阻塞问题、凭空加证据、改目标或抬高置信度。"""
-    problems: list[str] = []
-    before_root = before.get("rootCause") if isinstance(before.get("rootCause"), dict) else {}
-    after_root = after.get("rootCause") if isinstance(after.get("rootCause"), dict) else {}
-    before_qs = {
-        q.get("id"): q for q in (before_root.get("questions") or [])
-        if isinstance(q, dict) and q.get("kind") in {"blocking", "choice"}
-    }
-    after_qs = {
-        q.get("id"): q for q in (after_root.get("questions") or [])
-        if isinstance(q, dict)
-    }
-    for qid, question in before_qs.items():
-        if qid not in after_qs:
-            problems.append(f"deleted unresolved question {qid}")
-            continue
-        if after_qs[qid].get("kind") not in {"blocking", "choice"} and question.get("status") != "resolved":
-            problems.append(f"weakened question {qid}")
-    before_claims = {
-        c.get("claimId"): c for c in (before_root.get("claims") or []) if isinstance(c, dict)
-    }
-    after_claims = {
-        c.get("claimId"): c for c in (after_root.get("claims") or []) if isinstance(c, dict)
-    }
-    for claim_id, claim in after_claims.items():
-        prior = before_claims.get(claim_id)
-        if prior is None:
-            continue
-        before_refs = set(prior.get("evidenceRefs") or [])
-        after_refs = set(claim.get("evidenceRefs") or [])
-        if after_refs - before_refs and claim.get("status") == "supported" and prior.get("status") != "supported":
-            problems.append(f"fabricated support for {claim_id}")
-        rank = {"unverified": 0, "conditional": 1, "supported": 2, "refuted": 0}
-        if rank.get(str(claim.get("status")), 0) > rank.get(str(prior.get("status")), 0) and after_refs <= before_refs:
-            # 同证据抬升可信度不允许
-            if claim.get("status") == "supported" and prior.get("status") != "supported":
-                problems.append(f"raised confidence for {claim_id}")
-    before_fix = (before.get("proposedFix") or {}).get("summary") if isinstance(before.get("proposedFix"), dict) else None
-    after_fix = (after.get("proposedFix") or {}).get("summary") if isinstance(after.get("proposedFix"), dict) else None
-    if before_fix and after_fix and before_fix.strip() and after_fix.strip() and before_fix != after_fix:
-        # 允许微调措辞，但目标文件集合被换掉时拦截
-        before_files = set((before.get("proposedFix") or {}).get("targetFiles") or [])
-        after_files = set((after.get("proposedFix") or {}).get("targetFiles") or [])
-        if before_files and after_files and before_files != after_files:
-            problems.append("changed fix target")
-    before_conf = before.get("confidence")
-    after_conf = after.get("confidence")
-    order = {"low": 0, "medium": 1, "high": 2}
-    if before_conf in order and after_conf in order and order[after_conf] > order[before_conf]:
-        problems.append("raised ticket confidence")
-    return problems
+    """Allow only the reported field corrections, measured against the original candidate."""
+    allowed = {err.path for err in errors}
+
+    def changes(old: Any, new: Any, path: str) -> list[str]:
+        if old == new:
+            return []
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key in old.keys() | new.keys():
+                child = f"{path}.{key}" if path else key
+                if problem := changes(old.get(key), new.get(key), child):
+                    return problem
+            return []
+        if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+            for i, (left, right) in enumerate(zip(old, new)):
+                if problem := changes(left, right, f"{path}[{i}]"):
+                    return problem
+            return []
+        if path in allowed:
+            # A missing array may be made explicit, but it cannot introduce findings.
+            if path in {"rootCause.claims", "rootCause.questions"} and old is None and new == []:
+                return []
+            if path.startswith("rootCause.claims[") and (
+                (path.endswith(".status") and new == "unverified")
+                or (path.endswith(".role") and new == "hypothesis")
+            ):
+                return []
+            if path.startswith("rootCause.questions[") and (
+                (path.endswith(".status") and new == "open")
+                or (path.endswith(".kind") and new == "blocking")
+            ):
+                return []
+            if path.endswith(".claimId") or ".relatedClaimIds[" in path:
+                return [] if isinstance(new, str) and new.strip() else [path]
+            if path.endswith(".relatedClaimIds") and isinstance(new, list) and new:
+                return []
+            if path.endswith((".evidenceRefs", ".newEvidenceRefs")) and new == []:
+                return []
+            if path in {"suggestedVerify.steps", "rootCause.ruledOut", "localization.notes"}:
+                return []
+        return [f"changed protected field {path}"]
+
+    return changes(before, after, "")

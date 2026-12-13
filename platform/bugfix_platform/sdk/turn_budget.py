@@ -9,6 +9,9 @@ MAX_TICKET_TURNS = 24
 class TicketTurnBudget:
     configured_limit: int | None = None
     used: int = field(init=False, default=0)
+    format_attempts: int = field(init=False, default=0)
+    cost_exhausted: bool = field(init=False, default=False)
+    analysis_deadline: float | None = field(init=False, default=None)
 
     @property
     def remaining(self) -> int:
@@ -16,7 +19,7 @@ class TicketTurnBudget:
 
     @property
     def can_start(self) -> bool:
-        return self.remaining >= 2
+        return not self.cost_exhausted and self.remaining >= 2
 
     def offer(self, requested: int) -> int:
         # Claude CLI can count the terminal turn on top of max_turns after a tool call.

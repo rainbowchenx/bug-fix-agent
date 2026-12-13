@@ -12,7 +12,6 @@ import pytest
 from bugfix_platform.agents.cartographer.investigation_store import (
     DEFAULT_TRANSCRIPT_LIMIT,
     InvestigationRecorder,
-    save_format_repair,
 )
 from bugfix_platform.sdk.cartography import CartographyRequest
 from bugfix_platform.agents.cartographer.handoff import run_claude_cartography
@@ -36,13 +35,12 @@ def test_recorder_keeps_structured_and_candidates(tmp_path: Path):
     recorder = InvestigationRecorder(tmp_path, "g1", "call-1")
     envelope = _envelope()
     recorder.save_response(envelope)
-    recorder.save_parse_inputs(envelope["parse_candidates"])
     recorder.finalize(status="saved", stop_reason="completed")
     dest = tmp_path / "agent2" / "groups" / "g1" / "attempts" / "call-1"
     response = json.loads((dest / "response.json").read_text(encoding="utf-8"))
     assert response["structured_output"]["defectCodeMatches"][0]["defectId"] == "D1"
     assert len(response["parse_candidates"]) == 2
-    assert (dest / "parse-candidates.json").is_file()
+    assert not (dest / "parse-candidates.json").exists()
     manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["callId"] == "call-1"
     latest = json.loads((tmp_path / "agent2" / "groups" / "g1" / "latest.json").read_text(encoding="utf-8"))
@@ -50,21 +48,15 @@ def test_recorder_keeps_structured_and_candidates(tmp_path: Path):
 
 
 def test_format_repair_does_not_overwrite_initial_response(tmp_path: Path):
-    InvestigationRecorder(tmp_path, "g1", "call-1").save_response(_envelope())
-    save_format_repair(
-        tmp_path,
-        "g1",
-        "call-1",
-        before='{"broken":',
-        after='{"defectCodeMatches":[]}',
-    )
-    dest = tmp_path / "agent2" / "groups" / "g1" / "attempts" / "call-1"
-    initial = json.loads((dest / "response.json").read_text(encoding="utf-8"))
-    repair = json.loads((dest / "format-repair.json").read_text(encoding="utf-8"))
-    assert "parse_candidates" in initial
-    assert repair["before"] == '{"broken":'
-    assert repair["after"].startswith("{")
-    assert initial.get("after") is None
+    rec = InvestigationRecorder(tmp_path, "g1", "call-1")
+    initial = _envelope()
+    rec.save_response(initial)
+    repaired = _envelope(parse_candidates=['{"defectCodeMatches":[]}'])
+    rec.save_response(repaired, repair=True)
+    dest = rec.attempt_dir
+    assert json.loads((dest / "response.json").read_text(encoding="utf-8")) == initial
+    assert json.loads((dest / "repair-response.json").read_text(encoding="utf-8")) == repaired
+    assert not (dest / "format-repair.json").exists()
 
 
 def test_stream_events_survive_later_exception(tmp_path: Path):
@@ -107,12 +99,12 @@ def test_secret_env_not_echoed_in_manifest(tmp_path: Path, monkeypatch):
 def test_transcript_truncation_keeps_parse_input(tmp_path: Path):
     rec = InvestigationRecorder(tmp_path, "g1", "call-big", transcript_limit=64)
     rec.append_event({"kind": "assistant", "text": "x" * 200})
-    rec.save_parse_inputs(["COMPLETE-JSON-CANDIDATE"])
+    rec.save_response(_envelope(parse_candidates=["COMPLETE-JSON-CANDIDATE"]))
     rec.finalize(status="saved", stop_reason="completed", truncated=True)
     manifest = json.loads((rec.attempt_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["transcriptTruncated"] is True
     assert manifest["status"] == "saved"
-    candidates = json.loads((rec.attempt_dir / "parse-candidates.json").read_text(encoding="utf-8"))
+    candidates = json.loads((rec.attempt_dir / "response.json").read_text(encoding="utf-8"))["parse_candidates"]
     assert "COMPLETE-JSON-CANDIDATE" in candidates
 
 

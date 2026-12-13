@@ -13,6 +13,7 @@ from bugfix_contracts.analysis_report import AnalysisReport
 from bugfix_contracts.repair import InputRevision, TaskContext
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy, store_lock
 from bugfix_platform.agents.analyst.sessions import SessionDecision
+from bugfix_platform.agents.analyst.analysis_store import create_feedback_form as create_feedback_form
 
 
 class ResumeRequestError(ValueError):
@@ -43,6 +44,7 @@ class _BatchInputs:
     execute: bool
     on_decision: Optional[Callable[[SessionDecision], None]]
     agent3_mcp_tools: Sequence[str]
+    extra_skill_dirs: Sequence[str | Path] | None
     repair_skill_path: Optional[str | Path]
     project_integrations: bool
     analyze_mode: Optional[str]
@@ -59,6 +61,7 @@ def resume_defects(
     apply_fix: bool = False,
     on_decision: Callable[[SessionDecision], None] | None = None,
     agent3_mcp_tools: Sequence[str] = (),
+    extra_skill_dirs: Sequence[str | Path] | None = None,
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
@@ -67,18 +70,23 @@ def resume_defects(
 ) -> AnalysisReport | None:
     """批量续跑：只重算有反馈的票，未填的票保留上一轮结果。
 
-    ``defect_ids`` 省略时扫描 ``defects/<票号>/feedback-form.md``，取所有
-    用户已填写且绑定最新 attempt 的票。每票都会带上它自己的上一轮结论
+    未指定票号时，选择已填写表单或已导入新反馈的票。
+    每票都会带上它自己的上一轮结论
     （``previousAttempt``），不是从零重跑。
     """
-    ids = list(dict.fromkeys(_require_file_id(x) for x in defect_ids)) if defect_ids is not None else None
+    from bugfix_platform.workflow.gates import ticket_selection
+    try:
+        selection = ticket_selection(defect_ids, "defect_ids")
+    except ValueError as exc:
+        raise ResumeRequestError(str(exc)) from exc
+    ids = [_require_file_id(x) for x in selection] if selection else None
     with store_lock(Path(root)):
         return _resume_locked(
             Path(root), ids,
             _BatchInputs(
                 apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
-                repair_skill_path=repair_skill_path,
+                extra_skill_dirs=extra_skill_dirs, repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
                 agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=True,
@@ -96,6 +104,7 @@ def resume_defect(
     on_decision: Callable[[SessionDecision], None] | None = None,
     agent3_mcp_tools: Sequence[str] = (),
     feedback_file: Path | None = None,
+    extra_skill_dirs: Sequence[str | Path] | None = None,
     repair_skill_path: str | Path | None = None,
     project_integrations: bool = False,
     analyze_mode: str | None = None,
@@ -112,7 +121,7 @@ def resume_defect(
             _BatchInputs(
                 apply_fix=apply_fix, execute=execute,
                 on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
-                repair_skill_path=repair_skill_path,
+                extra_skill_dirs=extra_skill_dirs, repair_skill_path=repair_skill_path,
                 project_integrations=project_integrations, analyze_mode=analyze_mode,
                 agent3_max_turns=agent3_max_turns,
                 on_round=on_round, batch=False,
@@ -164,17 +173,24 @@ def _import_feedback_file(
 
 
 def filled_ticket_ids(root: Path | str) -> list[str]:
-    """Select filled forms for validation, including stale forms that need an error."""
+    """Include pending imports as well as filled forms. Validate per ticket under the store lock."""
     from bugfix_platform.agents.analyst.analysis_store import _form_has_user_text
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt, load_revision
 
-    ids: list[str] = []
-    for form in sorted((Path(root) / "defects").glob("*/feedback-form.md")):
+    ids = []
+    defects = Path(root) / "defects"
+    for folder in sorted({p.parent for name in ("feedback-form.md", "feedback-latest.json")
+                          for p in defects.glob(f"*/{name}")}):
         try:
-            pending = _form_has_user_text(form)
-        except OSError:
-            pending = True  # Let the per-ticket planner report the read failure.
+            pending = _form_has_user_text(folder / "feedback-form.md")
+            if not pending and (folder / "feedback-latest.json").is_file():
+                latest = load_latest_attempt(Path(root), folder.name)
+                revision = load_revision(Path(root), folder.name)
+                pending = revision is not None and (not latest or latest.revisionId != revision.revisionId)
+        except (OSError, ValueError, KeyError):
+            pending = True  # Isolate read errors during planning so other tickets proceed.
         if pending:
-            ids.append(form.parent.name)
+            ids.append(folder.name)
     return ids
 
 
@@ -216,7 +232,7 @@ def _resume_locked(
     requested = list(defect_ids) if defect_ids is not None else filled_ticket_ids(base)
     if not requested:
         raise ResumeRequestError(
-            "没有可续跑的票：请在 defects/<票号>/feedback-form.md 的 ANSWER 标记之间填写后重试"
+            "没有可续跑的票，请填写票级反馈表或导入新的反馈"
         )
     known = {t.defectId for t in batch.tickets} if batch is not None else None
     if known is not None and defect_ids is not None:
@@ -257,7 +273,7 @@ def _resume_locked(
                 revision_id=revision_id, feedback_file=feedback_file,
                 require_form=defect_ids is None,
             )
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, KeyError) as err:
             if not options.batch:
                 raise ResumeRequestError(f"{defect_id}: {err}") from err
             round_result.failed[defect_id] = str(err)
@@ -277,6 +293,7 @@ def _resume_locked(
             artifact_dir=base,
             already_locked=True,
             agent3_mcp_tools=options.agent3_mcp_tools,
+            extra_skill_dirs=options.extra_skill_dirs,
             repair_skill_path=options.repair_skill_path,
             project_integrations=options.project_integrations,
             analyze_mode=options.analyze_mode,
@@ -343,9 +360,9 @@ def _plan_ticket(
     else:
         revision = _import_ticket_form(base, defect_id, parent_id)
         if revision is None:
-            if require_form:
-                raise ResumeRequestError("feedback form is empty or missing")
             revision = load_revision(base, defect_id)
+            if require_form and (not revision or (latest and latest.revisionId == revision.revisionId)):
+                raise ResumeRequestError("feedback form is empty or missing, no new feedback imported")
     current_id = revision.revisionId if revision is not None else None
     if revision_id is not None and revision_id != current_id:
         raise ResumeRequestError(f"stale or unknown revision {revision_id}; current revision: {current_id or 'none'}")

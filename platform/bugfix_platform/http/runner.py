@@ -93,12 +93,7 @@ def enqueue_run(
                 "product_line": request.productLine,
                 "defect_batch": request.defectBatch,
                 "posture": request.posture,
-                "open_mr": opts.openMr,
                 "apply_fix": opts.applyFix,
-                "skip_agent2": opts.skipAgent2,
-                "skip_agent3": opts.skipAgent3,
-                "analyze_mode": opts.analyzeMode,
-                "cartography_mode": opts.cartographyMode,
             }
             if opts.cartographyProfile:
                 call_kwargs["cartography_profile"] = opts.cartographyProfile

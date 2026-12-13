@@ -167,7 +167,7 @@ class Capabilities(BaseModel):
     runtimeVerify: bool = False
 
 
-VerifyKind = Literal["syntax", "compile", "lint"]
+VerifyKind = Literal["syntax", "compile", "lint", "test"]
 VerifyTrial = Literal["passed", "failed", "blocked"]
 
 
@@ -245,6 +245,8 @@ def mutating_reason(command: str) -> str | None:
     只是静态判断：覆盖常见写法，不是保证。执行方还要按 package.json 展开脚本正文再判一次。
     """
     text = " ".join((command or "").lower().split())
+    if (command or "").strip() == "vue-cli-service lint --no-fix":
+        return None
     for pattern, reason in _MUTATING_REASONS:
         if pattern.search(text):
             return reason
@@ -276,7 +278,7 @@ class CodeKnowledge(BaseModel):
     specAtlas: SpecAtlas = Field(default_factory=SpecAtlas)
     capabilities: Capabilities = Field(default_factory=Capabilities)
     verifyCommands: list[VerifyCommand] = Field(default_factory=list)
-    """改码后必须通过的语法 / 编译 / lint 命令，由 Agent-2 建图时发现并试跑。"""
+    """改码后必须通过的语法 / 编译 / lint / 单测命令，由 Agent-2 建图时发现并试跑。"""
     defectCodeMatches: list[DefectCodeMatch] = Field(default_factory=list)
 
 

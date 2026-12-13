@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from bugfix_contracts.analysis_report import SdkUsage
 
@@ -35,8 +36,7 @@ def reconcile_sdk_usage(usage: SdkUsage) -> None:
 def absorb_result_billing(usage: SdkUsage, message: Any, *, totals: dict[str, int] | None = None) -> None:
     """Apply one ``ResultMessage`` without double-counting resumed cumulative bills."""
     sid = _session_key(message)
-    anon_key = f"__anon_{usage.sdkResults + 1}"
-    bucket = sid or anon_key
+    bucket = sid or f"__anon_{uuid4().hex}"
     turns = getattr(message, "num_turns", None)
     if isinstance(turns, int) and turns >= 0:
         # 同会话的 num_turns / cost 是累计快照：只升不降，避免 stub 乱序或重读冲掉已知值。
@@ -47,20 +47,32 @@ def absorb_result_billing(usage: SdkUsage, message: Any, *, totals: dict[str, in
         for key, value in totals.items():
             merged[key] = max(int(previous.get(key, 0)), int(value))
         usage.billingSessionTokens[bucket] = merged
-    cost = getattr(message, "total_cost_usd", None)
-    if isinstance(cost, (int, float)):
-        usage.billingSessionCosts[bucket] = max(usage.billingSessionCosts.get(bucket, 0.0), float(cost))
-    elif sid and sid in usage.billingSessionCosts:
-        usage.costComplete = False
-    else:
-        usage.costMissingSegments += 1
-        usage.costComplete = False
+    record_cost(usage, message, bucket=bucket)
     reconcile_sdk_usage(usage)
 
 
+def record_cost(usage: SdkUsage, message: Any, *, bucket: str | None = None) -> None:
+    """Monetary snapshots include format corrections, unlike analysis turns."""
+    sid = _session_key(message)
+    if not sid:
+        usage.costComplete = False
+    cost = getattr(message, "total_cost_usd", None)
+    if isinstance(cost, (int, float)):
+        key = bucket or sid or f"__anon_{uuid4().hex}"
+        usage.billingSessionCosts[key] = max(usage.billingSessionCosts.get(key, 0.0), float(cost))
+        usage.costUsd = sum(usage.billingSessionCosts.values())
+    else:
+        usage.costMissingSegments += 1
+        usage.costComplete = False
+
+
 def usage_cost_payload(usage: SdkUsage | None) -> dict[str, Any] | None:
-    if usage is None or usage.costUsd is None:
+    if usage is None:
         return None
+    if usage.costUsd is None:
+        if usage.costComplete:
+            return None
+        return {"aggregate": "unknown", "costComplete": False, "missingCostSegments": usage.costMissingSegments}
     aggregate = "sum" if usage.costComplete else "partial"
     payload: dict[str, Any] = {"aggregate": aggregate, "cost": usage.costUsd}
     if not usage.costComplete:

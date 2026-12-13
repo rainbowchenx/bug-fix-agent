@@ -8,10 +8,8 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from copy import deepcopy
 from typing import Any
-
-_REF_FIELDS = ("relatedClaimIds", "evidenceRefs", "newEvidenceRefs")
-
 
 def normalize_id_list(value: Any, *, available: Collection[str]) -> list[str]:
     """把模型偶发的裸字符串 / 逗号串归一成 ID 列表。
@@ -26,12 +24,14 @@ def normalize_id_list(value: Any, *, available: Collection[str]) -> list[str]:
     """
     known = {str(item) for item in available}
     if isinstance(value, list):
+        if not all(isinstance(item, str) for item in value):
+            raise ValueError("expected a flat array of string references")
         out: list[str] = []
         for item in value:
             out.extend(normalize_id_list(item, available=known))
         return out
     if not isinstance(value, str):
-        return []
+        raise ValueError("expected string or array of string references")
     text = value.strip()
     if not text:
         return []
@@ -70,41 +70,26 @@ def normalize_analysis_refs(
     *,
     upstream_ids: Collection[str] = (),
 ) -> dict[str, Any]:
-    """就地归一化引用字段，返回同一份 dict。"""
+    """Normalize a copy so feedback and archives retain the original response."""
+    data = deepcopy(data)
     root = data.get("rootCause")
     if not isinstance(root, dict):
         return data
+    for name in ("claims", "questions"):
+        if root.get(name) is not None and not isinstance(root[name], list):
+            raise ValueError(f"rootCause.{name}: expected array")
     claim_ids = _claim_ids(root)
     evidence_ids = _evidence_aliases(data, upstream_ids)
-    for claim in root.get("claims") or []:
-        if not isinstance(claim, dict):
-            continue
-        if "evidenceRefs" in claim:
-            claim["evidenceRefs"] = normalize_id_list(claim.get("evidenceRefs"), available=evidence_ids)
-    for question in root.get("questions") or []:
-        if not isinstance(question, dict):
-            continue
-        if "relatedClaimIds" in question:
-            question["relatedClaimIds"] = normalize_id_list(
-                question.get("relatedClaimIds"), available=claim_ids,
-            )
-        if "newEvidenceRefs" in question:
-            question["newEvidenceRefs"] = normalize_id_list(
-                question.get("newEvidenceRefs"), available=evidence_ids,
-            )
+    for group, fields in (("claims", ("evidenceRefs",)), ("questions", ("relatedClaimIds", "newEvidenceRefs"))):
+        for index, item in enumerate(root.get(group) or []):
+            if not isinstance(item, dict):
+                raise ValueError(f"rootCause.{group}[{index}]: expected object")
+            for name in fields:
+                if name not in item:
+                    continue
+                available = claim_ids if name == "relatedClaimIds" else evidence_ids
+                try:
+                    item[name] = normalize_id_list(item[name], available=available)
+                except ValueError as err:
+                    raise ValueError(f"rootCause.{group}[{index}].{name}: {err}") from err
     return data
-
-
-def coerce_string_lists(node: Any, fields: Collection[str] = _REF_FIELDS) -> Any:
-    """在 pydantic / 迭代之前，把指定字段的裸字符串收成单元素列表。"""
-    if isinstance(node, list):
-        return [coerce_string_lists(item, fields) for item in node]
-    if not isinstance(node, dict):
-        return node
-    out = dict(node)
-    for key, value in list(out.items()):
-        if key in fields and isinstance(value, str):
-            out[key] = [value] if value.strip() else []
-        else:
-            out[key] = coerce_string_lists(value, fields)
-    return out

@@ -1,37 +1,90 @@
 # 当前项目架构
 
-后续改造见[三类项目的自适应缺陷调查与修复架构](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[36 项实施计划与验收清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。两份文档均为待实施方案。
+2026-12-13 复核范围为本地 `main@e1bdb48` 及工作区的 P0/P1 补充修复。下文区分当前代码、历史现场结果和改进建议。
 
-Agent1 独立导入和整理缺陷并输出 `DefectBatch`。Platform 消费这份产物，通过 Agent2 调查代码并通过 Agent3 交付报告。Pydantic 契约位于 `contracts/bugfix_contracts/`。
+**适用场景是批量调查和生成待验收的候选补丁。** 票面预期明确、代码可定位、本地有可执行回归检查时，系统可以从导入一路运行到隔离分支提交，无需用户中途确认。对于设备行为、外部依赖、运行时界面或有争议的业务规则，还需要相应环境或人工验收。现有数据不足以承诺稳定的业务修复率和交付时间。
 
 ## 正式链路
 
-- **首跑**由 CLI 或 HTTP 调用 `workflow/run.py` 的 `run_three_agent_workflow`。LangGraph 部署复用 `workflow/graph.py` 的同一张图。图校验输入和 Agent 产物，并调用统一报告发布。
-- **调查交接**由 `agents/cartographer/run.py` 调度。分组和续跑进度在 `investigation.py`。SDK 在会话和预算允许时对漏票或重复 ID 做一次最多两轮的补查，`handoff.py` 保留已接受结果并校验补查内容。
-- **证据复用**贯穿 Agent3 首跑和续跑。Agent2 SDK 对入选票调查相关执行路径，已验证引用以稳定 ID 交接。Agent3 以当前源码校验引用并绑定结论，复用已提供的源码范围和同参搜索结果，优先用 CodeGraph 补查。
-- **反馈和续跑**由 `workflow/resume.py` 接收。它持有产物锁，导入反馈或确定续接方式和父轮。首跑和续跑都通过 `agents/analyst/run.py` 调用 `attempt.py` 的逐票尝试。逐票流程决定编辑资格、验证和当轮状态。
+```mermaid
+flowchart TD
+    I[原始工单和附件] --> A[Agent-1 整理和分簇]
+    A --> B[defect-batch.json]
+    subgraph G[Platform 首跑 · LangGraph]
+        B --> V[校验输入]
+        V --> C[Agent-2 建图和分组调查]
+        C --> K[校验 code-knowledge.json]
+        K --> D[Agent-3 逐票分析]
+        D --> J{授权且满足编辑条件}
+        J -->|是| E[隔离工作区改码和检查]
+        J -->|否| F[保留方案、问题或阻塞原因]
+        E --> H[批次分支提交或保留诊断补丁]
+        H --> R[校验并发布 analysis-report.json 和 Markdown]
+        F --> R
+    end
+    R -. 可选反馈 .-> U[导入修订，选择需要继续的票]
+    U --> T[复用 Agent-3 逐票流程并合并报告]
+```
+
+图中 Agent-3 内部步骤由同一个顶层节点调用。CLI 和 HTTP 的首跑共用[工作流入口](../platform/bugfix_platform/workflow/run.py)和[图定义](../platform/bugfix_platform/workflow/graph.py)。三个阶段通过 [Pydantic 产物契约](../contracts/bugfix_contracts/)交接，Agent-1 可独立安装和运行。
+
+| 阶段 | 当前实现 | 影响质量和速度的关键点 |
+|---|---|---|
+| [Agent-1 输入](../agent1/bugfix_agent1/defect_batch/prepare.py) | 提取票面、筛选、意图分类、分池和分簇，保留复现步骤、预期和附件引用 | 票面是否有明确验收目标，决定后面能否自主推进。分簇影响调查复用 |
+| [Agent-2 调查](../platform/bugfix_platform/agents/cartographer/run.py) | 根据指定仓型发现仓库、建立地图、试跑检查命令，结合启发式候选、CodeGraph 和 SDK 调查代码 | SDK 默认按簇分组，每组上限 8 票、并发 2 组。固定分组只支持串行。可按[调查进度](../platform/bugfix_platform/agents/cartographer/investigation.py)复用符合条件的结果 |
+| [Agent-3 分析](../platform/bugfix_platform/agents/analyst/attempt.py) | 对照当前源码[复核引用](../platform/bugfix_platform/sdk/analyze_evidence.py)，补查证据，形成根因、修复方案和问题清单 | 首跑等 Agent-2 产物校验后才开始。[逐票串行执行](../platform/bugfix_platform/agents/analyst/run.py)，后票可能基于前票已提交的代码 |
+| [Agent-3 修复](../platform/bugfix_platform/agents/analyst/loop.py) | 获得授权且通过[编辑条件](../platform/bugfix_platform/agents/analyst/evidence.py)后，按需检出 [Git worktree](../platform/bugfix_platform/agents/analyst/batch_worktree.py)，收集差异，执行模型复核及[平台检查](../platform/bugfix_platform/agents/analyst/verify.py) | 外层最多 3 次编辑尝试。同一候选摘要复用检查结果。批次分支累计提交，未交付时恢复本票基线。无法确认批次状态时停止 |
+| [发布与续跑](../platform/bugfix_platform/workflow/resume.py) | 保存逐票记录与快照，自动选中已填表或已导入且尚未处理的反馈，也可指定票号续跑 Agent-3，合并未重跑票的结果 | 常规反馈续跑无需重新建图。若源码或仓库范围显著变化，需要重新评估调查是否仍适用 |
+
+## 自动推进和业务调优
+
+- **运行授权。** 默认生成分析报告。开启 `--apply-fix` 后可在隔离分支提交。执行成功不代表已合并到业务主分支，也不代表业务已经验收。
+- **缺失事实。** Agent-2 已完成且保存的调查若明确要求用户提供关键事实，有未决问题且没有新反馈，Agent-3 会直接保留为 `needs_ticket_info` 并继续其他票。普通实现取舍交给模型结合源码和项目规则判断。若 Agent-2 错把技术选择列为业务阻塞，这张票可能过早停止。
+- **无需本地改码的判断。** Agent-2 只提供线索。Agent-3 优先寻找本地可修路径，并核对调用边界、验收目标及反例。平台[校验证据](../platform/bugfix_platform/agents/analyst/disposition.py)后才接受跨仓或无需改码的结论。仅有包名、配置数据或说明文档不足以确认应用行为，需引用使用这些数据的实现或调用边界。证据不足时在剩余分析预算内最多补查一次，最多 4 轮。找到本地修复路径就继续正常流程，无法证实时保留为未定位。分析中断或源码发生变化时保留诊断并阻止改码。
+- **输出纠错。** [分析入口](../platform/bugfix_platform/sdk/analyze.py)先归一化引用，再做[契约校验](../platform/bugfix_platform/sdk/analyze_validate.py)。已有完整候选时，平台可在原会话发起最多 3 次、每次最多 3 轮的定向纠错，禁止继续检索或改码。纠错单列 `formatRepairUsage`，仍消耗时间和费用。没有形成完整候选时，收尾占用分析预算。失败保留可验证字段，禁止自动改码。
+- **预算。** 默认每票分析预算 24，普通票首次最多 18，信息不足票首次最多 5。可用 `--agent3-max-turns` 或 `BUGFIX_ANALYZE_MAX_TURNS` 调整。每票分析、补查、收尾、重试和格式纠错共用 1800 秒时限，可用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 调整。超时保留已有定位和用量，阻止该票改码并继续批次。[改码会话](../platform/bugfix_platform/sdk/fix.py)单独计时。每次编辑默认最多 1800 秒，可用 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。同一次编辑的启动重试和报告补交共用截止时间。平台检查另有超时。
+- **项目规则。** 通过 `.bugfix/skills/` 或 `--skills-dir` 让调查和分析都看到模块归属、禁改范围、预期行为及验证命令。仅传 `--repair-skill` 时，指定规则作用于 Agent-3，无法帮助 Agent-2 提前消除疑问。选用记录可在 `skillDiscovery` 查询，实际遵守情况需检查差异和验证结果。见[运行示例](../README.md#无人值守修复与业务规则)。
 
 ## 状态和恢复
 
-- LangGraph checkpoint 保存批次编排位置，Claude SDK session 提供可选的对话续接。
-- Agent2 在 `agent2/progress.json` 保存按唯一票统计的阶段和中断记录。每组的 `parse-result.json` 保存字段诊断和原始引用，首轮和补查响应分别归档。调查协议变化后，旧完成缓存失效。
-- 已提交的逐票 attempt、分析快照及 latest 指针保存业务进展。汇总损坏后由 `agents/analyst/report_store.py` 从已提交快照恢复。
-- 报告 JSON 和 Markdown 通过共享发布路径写出。首跑与续跑在同一产物根内使用同一排他锁协调逐票提交和汇总发布。
-- 用户自己应用和验收补丁。报告默认不编辑，续跑使用显式授权开启编辑。
-- 本地 `commit` 核对当前逐票快照、报告、补丁摘要和 Git 暂存内容。缺少补丁摘要的旧候选需要重新生成。
-
-工程回归在 `tests/`，共用夹具在 `tests/fixtures/`。依赖方向由 `tests/test_package_boundaries.py` 检查。离线评分见 [evals](../evals/README.md)，构建入口为 `python packaging/build.py`。
+| 保存位置 | 用途 |
+|---|---|
+| LangGraph checkpoint 与 SDK session | 配置 checkpoint 时保存编排位置。会话可用时续接模型上下文。实际交付依据仍是逐票产物和 Git 状态 |
+| `agent2/progress.json` 和分组 `parse-result.json` | 保存调查阶段、已接收结果、字段诊断和原始响应引用。解析候选随原始响应保存，纠错响应也可追溯，取消重复的候选与纠错副本。复用前检查输入与调查协议 |
+| `defects/<票号>/` | 保存 attempt、分析快照和最新指针。缺少关键信息时生成票级反馈表，其他票按需生成。保留历史答案，仅在保留已填旧表导致冲突时额外生成当轮模板。使用 `resume --execute` 仅继续已填表的票。需改码时再次授权 |
+| `analysis-report.json` 和 Markdown | 首跑和续跑共用产物锁和[报告发布逻辑](../platform/bugfix_platform/agents/analyst/report_store.py)。汇总损坏时可从已提交快照重建 |
+| Git 批次分支和补丁 | 记录基线与修复 SHA。独立的本地 `commit` 命令另行核对快照、补丁摘要及业务仓暂存内容 |
 
 ## 验收状态
 
-当前可用于人工复核的只读试点。最近一次代码全量离线回归为 568 项通过、5 项跳过。跳过项依赖本地脱敏 CSV 和 peitao 仓。正式工作流的受控 SDK 冒烟和 Platform 打包校验均已通过。正式自动修复和提交仍待验收。
+### 交付质量
 
-工程验收还需完成 SDK 端统一 JSON Schema 和独立离线重放入口。补查前后的 SDK 账单分别保存，累计或增量口径未确认时，合计为未知。 [Agent2 调查保全与 Agent3 反馈收敛实施计划](superpowers/plans/2026-11-17-agent2-lossless-handoff-agent3-convergence-plan.md#交付检查表)
+12 月 13 日的本地实验曾复现未执行语义复核也能提交的问题。[编辑循环](../platform/bugfix_platform/agents/analyst/loop.py)现要求最终差异获得明确的 `passed`。[复核报告](../platform/bugfix_platform/sdk/fix.py)须引用当前票验收目标的原文（`targetQuote`）和实际增删行（`changedLine`），并说明改动如何修复触发行为。优先采用反馈更新后的期望，缺失时依次使用现象、标题。引用缺失或不匹配时，复用会话最多补交一次报告，禁止再次编辑。仍缺依据时仅保留诊断补丁。引用匹配只能证明出处，不能证明业务逻辑正确。实际改码时由[交付逻辑](../platform/bugfix_platform/agents/analyst/attempt.py)同时校验候选、检查结果和 Git 状态。
 
-实仓和部署环境待验事项：
+| 最终状态 | 无人值守处理 |
+|---|---|
+| 有关键事实缺口或业务目标冲突 | 保留具体缺口，停止本票，不生成虚构根因或修复计划 |
+| 复核明确通过，至少一项有效检查且所有适用检查通过 | 可提交到隔离批次分支，记录 `repairShas` |
+| 复核缺失、状态不明或未执行 | 有可用会话时只补交一次报告，禁止工具和编辑。仍未通过则保留诊断补丁 |
+| 复核失败或项目检查发现新问题 | 带着失败原因重修，每票合计最多 3 次编辑 |
+| 会话超时、检查不可执行或无有效检查 | 记录原因，保留已有差异供诊断，恢复本票基线 |
 
-- 在 peitao、transport、hcp 用部署配置验证实际 SDK 工具路由的只读限制、同会话补查、逐票交接质量，以及回合和费用口径。
-- 在部署环境中断调查组后重启，核对产物仍可访问、完成组可复用、中断组可续跑，以及阶段计数和原始引用可追溯。
-- 用 8–12 张真实反馈票验证 Agent3 的答案消费、重复提问和补丁推进，再用至少 20 张独立标注的可修票验证补丁应用和业务回归。 [业务验收标准](superpowers/specs/2026-11-17-agent2-lossless-handoff-agent3-convergence-design.md#b-模型与真实业务验收不得由a代替)
+[无人值守回归用例](../tests/platform/test_unattended.py)使用模拟 SDK、临时 Git 仓库和本机 Node。用例验证未复核、超时后不提交，并实际运行同一条单测检查失败到通过及反向回归。Vue 2 和 Vue 3 的编译器选择使用模拟包验证。模型复核、语法检查和通用项目单测无法单独证明某张业务票已解决。
 
-历史样本、业务评估和交付包见[实测归档](field-eval/archive.md)。
+### 速度与现场表现
+
+| 历史批次 | 实际记录 | 解释范围 |
+|---|---|---|
+| [12 月 4 日 transport](field-eval/company-pilot/2026-12-04-transport-run-findings.md) | 10 票，6 票产出候选，整批 133.5 分钟。Agent-3 分析会话合计 73.4 分钟，改码 29.2 分钟 | 整批折合每小时处理约 4.5 票、产出约 2.7 份候选。该批报告估计模型生成占墙钟时间的 81.4%。不能据此推出单票延迟或业务验收率 |
+| [12 月 11 日 hitoolsdelivery](field-eval/company-pilot/2026-12-11-hitoolsdelivery-run-findings.md) | 11 票，1 票交付，6 票被基础设施或契约阻塞，3 票合理分流，1 票预算不足。唯一交付票的 lint 未有效执行 | [P0/P1 补充修复](field-eval/company-pilot/2026-12-12-hitoolsdelivery-p0-p1-repair-plan.md)发生在此后。缺少同一批次修复后重放，无法量化当前提速或交付提升 |
+
+两批业务仓、输入和模型配置不同。不要将交付数相除后视为版本间的好坏对比。当前的主要串行等待发生在 Agent-2 整批调查结束前、Agent-3 逐票分析及改码期间。优先测量重复读码、模型生成、重试和检查分别花了多久。若确认分析最慢，先在独立仓或互不影响的模块试验并行只读分析，保留串行写入与提交前的基线复核。
+
+### 下一轮如何验收
+
+1. 固定原 11 票、仓库 SHA、附件、模型路由和检查环境，用新产物目录重放。分别统计平台阻塞、缺业务事实、有效分流、候选交付及实际解决，核对原有 6 张阻塞票和唯一交付票。
+2. 按[试点清单](field-eval/company-pilot/data-and-acceptance.md)准备至少 20 张独立标注的可修票，另外选 8–12 张真实反馈票。首轮不介入，二轮只对需要反馈的票补充信息。人工记录原样解决、人工辅助解决、未解决和未验收。按[现有评测口径](field-eval/agent3/README.md)保留未验收状态。
+3. 同时记录首份候选等待时间、逐票耗时中位数和 P90、整批耗时、每小时原样解决票数、每张已解决票成本及缺账数。与相同样本的人工或旧版本基线对照。速度改善以业务原样解决率不下降、无新增回归为前提。
+4. 在部署环境验证调查中断恢复、会话不可用时的行为和工作区清理。工程回归、真实 SDK 运行和业务验收分开记录。
+
+相关资料包括[工程评测入口](../evals/README.md)、[实测归档](field-eval/archive.md)、[自适应调查设计](superpowers/specs/2026-12-06-adaptive-repair-design.md)和[实施清单](superpowers/plans/2026-12-06-adaptive-repair-plan.md)。设计和计划中的事项需按当前代码逐项确认。

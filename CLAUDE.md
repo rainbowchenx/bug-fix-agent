@@ -22,10 +22,11 @@ validate_batch → Agent-2 → validate → Agent-3 → validate
 - 旧 TypeScript 簇级 BugFix / npm LangGraph 路径已退役
 
 设计文档：
-- `docs/superpowers/specs/2026-11-03-three-agent-architecture.md` — 正式架构
+- `docs/architecture.md` — 当前架构与验收状态（随代码复核）
+- `docs/superpowers/` — 正式规格与进行中计划（索引见该目录 `README.md`）
 - `docs/cartography/` — 仓型分析（`README.md` 索引 + 每类一份完整走读：micro-frontend / device-web / electron）
-- `docs/contracts/v0.1/` — 契约
-- `docs/superpowers/specs/2026-10-23-report-agent-decision-followup.md` — 语言栈 / 去 SWE / 退役 TS 决策
+- `docs/contracts/v0.1/` — 契约（defect-batch 0.5.0；其余产物 0.4.0）
+- `docs/archive/` — 已完成/过时的历史设计与调研（不作为实现依据）
 
 ## 常用命令
 

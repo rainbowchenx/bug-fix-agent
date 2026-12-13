@@ -240,6 +240,8 @@ def _delivery(
         (Path(req.worktree_path) / "src" / "a.js").write_text(body, encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": "fix: correct a",
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": body.splitlines()[-1],
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
             "semanticReview": "a is now correct",
         })

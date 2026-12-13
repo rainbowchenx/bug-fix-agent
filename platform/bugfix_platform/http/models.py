@@ -2,12 +2,27 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CreateRunOptions(BaseModel):
-    analyzeMode: Optional[Literal["heuristic", "sdk"]] = None
-    cartographyMode: Optional[Literal["heuristic", "sdk"]] = None
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_legacy_defaults(cls, data: Any) -> Any:
+        """Accept old SDK payloads without silently running former offline or skipped jobs."""
+        if not isinstance(data, dict):
+            return data
+        options = data.copy()
+        for key in ("analyzeMode", "cartographyMode"):
+            if key in options and options[key] in ("sdk", None):
+                options.pop(key)
+        for key in ("skipAgent2", "skipAgent3", "openMr"):
+            if options.get(key) is False:
+                options.pop(key)
+        return options
+
     cartographyProfile: Optional[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]
     ] = None
@@ -19,9 +34,6 @@ class CreateRunOptions(BaseModel):
         default_factory=list,
         description="Exact repository MCP tool names approved for this Agent 3 run",
     )
-    skipAgent2: bool = False
-    skipAgent3: bool = False
-    openMr: bool = False
     applyFix: bool = False
 
 

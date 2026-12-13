@@ -40,6 +40,9 @@ def _cmd_resume(
     execute: bool = False,
     agent3_mcp_tools: list[str] | None = None,
     trace_mode: TraceMode | None = None,
+    extra_skill_dirs: list[str] | None = None,
+    repair_skill_path: str | None = None,
+    agent3_max_turns: int | None = None,
 ) -> int:
     from bugfix_platform.workflow.resume import (
         AttemptStoreBusy, ResumeRequestError, SessionDecision, resume_defect, resume_defects,
@@ -58,6 +61,8 @@ def _cmd_resume(
                 report = resume_defect(
                     Path(root), defect_ids[0], revision_id, apply_fix=apply_fix, execute=execute,
                     on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                    extra_skill_dirs=extra_skill_dirs,
+                    repair_skill_path=repair_skill_path, agent3_max_turns=agent3_max_turns,
                 )
             else:
                 if revision_id is not None:
@@ -66,9 +71,11 @@ def _cmd_resume(
                 report = resume_defects(
                     Path(root), defect_ids, apply_fix=apply_fix, execute=execute,
                     on_decision=print_decision, agent3_mcp_tools=agent3_mcp_tools or (),
+                    extra_skill_dirs=extra_skill_dirs,
+                    repair_skill_path=repair_skill_path, agent3_max_turns=agent3_max_turns,
                 )
             if display.mode == "detailed" and report is not None:
-                display.write("\n" + render_analysis_markdown(report))
+                display.write("\n" + render_analysis_markdown(report, root=Path(root)))
     except (AttemptStoreBusy, ResumeRequestError, ProjectMcpConfigError) as err:
         print(str(err), file=sys.stderr)
         return 1
@@ -87,104 +94,89 @@ def main(argv: list[str] | None = None) -> int:
 
     run_p = sub.add_parser(
         "run",
-        help="LangGraph Agent-2→3 (requires defect-batch from prepare-batch / skill)",
+        help="使用 SDK 调查并分析已准备的缺陷批次",
+        description="产品线和筛选模式从批次读取。Agent-2 和 Agent-3 固定使用 SDK。",
     )
-    run_p.add_argument("--work-dir", required=True)
-    run_p.add_argument("--product-line", help="If supplied, must match defect-batch.productLine")
+    run_p.add_argument("--work-dir", required=True, metavar="DIR", help="业务仓库或多仓工作目录")
+    # Old batch guards are still checked. Explicit offline jobs must never turn into paid runs.
+    run_p.add_argument("--product-line", help=argparse.SUPPRESS)
+    run_p.add_argument("--posture", choices=["alpha", "beta"], help=argparse.SUPPRESS)
+    for name in ("--cartography-mode", "--analyze-mode"):
+        run_p.add_argument(name, choices=["sdk"], help=argparse.SUPPRESS)
     run_p.add_argument(
         "--defect-batch",
         required=True,
-        help="Path to defect-batch.json from Agent-1 prepare-batch",
+        metavar="FILE", help="Agent-1 生成的缺陷批次 JSON",
     )
-    run_p.add_argument("--posture", choices=["alpha", "beta"], help="If supplied, must match defect-batch.posture")
-    run_p.add_argument("--open-mr", action="store_true")
     run_p.add_argument(
         "--apply-fix",
         action="store_true",
-        help="Agent-3: after the report, run a worktree fix session (default off)",
-    )
-    run_p.add_argument("--skip-agent2", action="store_true")
-    run_p.add_argument("--skip-agent3", action="store_true")
-    run_p.add_argument(
-        "--analyze-mode",
-        choices=["heuristic", "sdk"],
-        default=None,
-        help="Agent-3 analyze: heuristic (default without API key) or Claude Agent SDK",
-    )
-    run_p.add_argument(
-        "--cartography-mode",
-        choices=["heuristic", "sdk"],
-        default=None,
-        help="Agent-2 cartography enrich: heuristic or Claude Agent SDK",
+        help="授权通过检查的票在隔离工作区内改码",
     )
     run_p.add_argument(
         "--cartography-profile",
         choices=["electron_node", "micro_frontend", "device_web", "unknown"],
         default=None,
-        help=(
-            "Agent-2 repo type (caller-supplied; not detected). "
-            "Omit to leave cartographyProfile=unknown."
-        ),
+        help="指定业务仓型，省略时为 unknown",
     )
-    run_p.add_argument(
-        "--skills-dir",
-        action="append",
-        default=None,
-        dest="skills_dirs",
-        metavar="DIR",
-        help=(
-            "Extra Agent-2/3 overlay skill root (repeatable). Merged after "
-            ".claude/skills and workDir/.bugfix/skills; overlay outranks "
-            "package SOP. Also reads BUGFIX_SKILLS_DIR."
-        ),
-    )
-    run_p.add_argument("--out-dir", default=None, help="Write artifacts JSON here")
-    run_p.add_argument("--resume-dir", default=None, help="Agent-2 progress journal to resume")
-    run_p.add_argument("--ticket-ids", default=None, help="Comma-separated defect IDs to investigate/analyze")
+    run_p.add_argument("--ticket-ids", metavar="IDS", help="仅处理指定票号，多个用逗号分隔")
+    run_p.add_argument("--out-dir", metavar="DIR", help="产物目录，默认写入工作目录下的 .bugfix-runs")
+    run_p.add_argument("--resume-dir", metavar="DIR", help="复用指定目录中 Agent-2 已保存的调查进度")
 
     fb_p = sub.add_parser(
         "feedback",
-        help="Import a feedback JSON file into an artifact root (no auto-run)",
+        help="Import a feedback form or JSON file into an artifact root (no auto-run)",
     )
     fb_p.add_argument("--root", required=True, help="Artifact / report root")
-    fb_p.add_argument("--file", required=True, help="Feedback JSON file")
+    feedback_action = fb_p.add_mutually_exclusive_group(required=True)
+    feedback_action.add_argument("--file", help="Filled feedback-form.md or feedback JSON")
+    feedback_action.add_argument("--create-form", metavar="DEFECT_ID", help="Generate a ticket feedback form")
 
     resume_p = sub.add_parser(
         "resume",
-        help="Choose resume/new for one defect from stored attempt + imported revision",
+        help="按已填写的反馈表或指定票号续跑 Agent-3",
     )
-    resume_p.add_argument("--execute", action="store_true", help="Run another report-only analysis")
+    resume_p.add_argument("--execute", action="store_true", help="执行续跑，省略时只预览")
     resume_p.add_argument("--root", required=True, help="Artifact / report root")
     resume_p.add_argument(
         "--defect-id",
         action="append",
         dest="defect_ids",
         default=None,
-        help="Defect to continue (repeatable). Omit to continue every ticket whose feedback form is filled.",
+        help="指定票号，可重复。省略时处理所有已填反馈表的票。",
     )
     resume_p.add_argument(
         "--all-filled",
         action="store_true",
-        help="Continue every ticket whose defects/<id>/feedback-form.md has user text",
+        help=argparse.SUPPRESS,
     )
     resume_p.add_argument(
         "--revision-id",
         default=None,
-        help="Imported InputRevision id; omit to use the latest feedback file",
+        help="指定已导入的反馈版本，默认使用最新反馈",
     )
     resume_p.add_argument(
         "--apply-fix",
         action="store_true",
-        help="Run the next analyze/edit/check turn after writing the session decision",
+        help="本次续跑授权改码，需同时提供 --execute",
     )
-    for command in (run_p, resume_p):
+    for parser_for_action in (run_p, resume_p):
+        command = parser_for_action.add_argument_group("业务规则与调优（可选）")
+        command.add_argument(
+            "--skills-dir", action="append", dest="skills_dirs", metavar="DIR",
+            help="共享的业务规则目录，可重复。也可设置 BUGFIX_SKILLS_DIR。",
+        )
+        command.add_argument("--repair-skill", metavar="NAME_OR_PATH",
+                             help="指定 Agent-3 使用的可信修复规则")
+        command.add_argument("--agent3-max-turns", type=int, metavar="N",
+                             help="单票分析轮次预算，最小为 2")
         command.add_argument(
             "--trace-mode", choices=["off", "summary", "detailed"],
-            help="SDK progress on stderr; defaults to BUGFIX_TRACE or summary",
+            help="日志详细程度，默认 summary",
         )
         command.add_argument(
             "--agent3-mcp-tool", action="append", default=[], metavar="MCP_TOOL",
-            help="Approve an exact mcp__<server>__<tool> from the business repo for this Agent 3 run (repeatable)",
+            help="授权 Agent-3 使用指定的项目 MCP 工具，可重复",
         )
 
     commit_p = sub.add_parser("commit", help="Commit a staged Agent-3 candidate locally")
@@ -199,6 +191,10 @@ def main(argv: list[str] | None = None) -> int:
     ver.set_defaults(cmd="version")
 
     args = parser.parse_args(argv)
+    if args.cmd in {"run", "resume"} and args.agent3_max_turns is not None and args.agent3_max_turns < 2:
+        parser.error("--agent3-max-turns must be at least 2")
+    if args.cmd == "resume" and args.apply_fix and not args.execute:
+        parser.error("续跑改码需要同时提供 --execute 和 --apply-fix")
     if args.cmd == "version":
         from bugfix_platform import __version__
 
@@ -223,6 +219,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "feedback":
+        if args.create_form is not None:
+            from bugfix_platform.workflow.resume import AttemptStoreBusy, create_feedback_form
+
+            try:
+                print(create_feedback_form(Path(args.root), args.create_form))
+            except (OSError, ValueError, AttemptStoreBusy) as err:
+                print(str(err), file=sys.stderr)
+                return 1
+            return 0
         return _cmd_feedback(args.root, args.file)
 
     if args.cmd == "resume":
@@ -235,6 +240,12 @@ def main(argv: list[str] | None = None) -> int:
         mcp_kwargs = {"agent3_mcp_tools": args.agent3_mcp_tool} if args.agent3_mcp_tool else {}
         if args.trace_mode is not None:
             mcp_kwargs["trace_mode"] = args.trace_mode
+        if args.skills_dirs:
+            mcp_kwargs["extra_skill_dirs"] = args.skills_dirs
+        if args.repair_skill:
+            mcp_kwargs["repair_skill_path"] = args.repair_skill
+        if args.agent3_max_turns is not None:
+            mcp_kwargs["agent3_max_turns"] = args.agent3_max_turns
         return _cmd_resume(
             args.root,
             ids,
@@ -255,21 +266,20 @@ def main(argv: list[str] | None = None) -> int:
             product_line=args.product_line,
             defect_batch=args.defect_batch,
             posture=args.posture,
-            open_mr=args.open_mr,
             apply_fix=True if args.apply_fix else None,
-            skip_agent2=args.skip_agent2,
-            skip_agent3=args.skip_agent3,
-            analyze_mode=args.analyze_mode,
-            cartography_mode=args.cartography_mode,
             cartography_profile=args.cartography_profile,
             extra_skill_dirs=args.skills_dirs,
+            repair_skill_path=args.repair_skill,
+            agent3_max_turns=args.agent3_max_turns,
             agent3_mcp_tools=args.agent3_mcp_tool,
             artifact_dir=args.out_dir,
             resume_dir=getattr(args, "resume_dir", None),
-            ticket_ids=[x for x in (args.ticket_ids or "").split(",") if x] or None,
+            ticket_ids=args.ticket_ids.split(",") if args.ticket_ids and args.ticket_ids.strip() else None,
         )
         if display.mode == "detailed" and result.artifacts.analysis_report is not None:
-            display.write("\n" + render_analysis_markdown(result.artifacts.analysis_report))
+            display.write("\n" + render_analysis_markdown(
+                result.artifacts.analysis_report, root=Path(result.artifact_dir) if result.artifact_dir else None,
+            ))
     payload = {
         "ok": result.ok,
         "stage": result.stage,

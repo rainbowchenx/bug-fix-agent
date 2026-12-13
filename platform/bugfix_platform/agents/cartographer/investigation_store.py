@@ -68,22 +68,6 @@ def load_group_progress(root: Path | str) -> dict[str, Any] | None:
     return None
 
 
-def save_format_repair(
-    root: Path | str,
-    group_id: str,
-    call_id: str,
-    *,
-    before: str,
-    after: str,
-) -> Path:
-    dest = attempt_dir(root, group_id, call_id) / "format-repair.json"
-    _atomic_write(
-        dest,
-        json.dumps({"before": before, "after": after}, ensure_ascii=False, indent=2),
-    )
-    return dest
-
-
 class InvestigationRecorder:
     """流式增量保全：异常退出时已收到的可见文本仍可读。"""
 
@@ -148,12 +132,6 @@ class InvestigationRecorder:
             json.dumps(response, ensure_ascii=False, indent=2, default=str),
         )
         self.responses[filename] = RawResponseRef(path=filename, digest=_digest(response), callId=self.call_id)
-
-    def save_parse_inputs(self, candidates: list[str]) -> None:
-        _atomic_write(
-            self.attempt_dir / "parse-candidates.json",
-            json.dumps(candidates, ensure_ascii=False, indent=2),
-        )
 
     def _write_parse_status(self, status: str, detail: str = "", diagnostics: dict[str, Any] | None = None) -> None:
         payload = {**(diagnostics or {}), "status": status, "detail": detail, "callId": self.call_id}

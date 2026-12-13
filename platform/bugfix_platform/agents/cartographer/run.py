@@ -69,7 +69,7 @@ def run_cartographer(
     Args:
         work_dir: 目标代码根（其下可有多个仓）。
         defect_batch: 已通过 ``validate_defect_batch`` 的批次。
-        cartography_mode: ``heuristic`` / ``sdk``；``None`` 时看环境变量。
+        cartography_mode: 默认 SDK，离线评测可显式指定 heuristic。
         extra_skill_dirs: 用户注入的 overlay skill 根目录。与仓内
             ``.claude/skills``、``workDir/.bugfix/skills``、
             ``BUGFIX_SKILLS_DIR`` 合并；同名后者覆盖。加载
@@ -183,12 +183,12 @@ def run_cartographer(
         }
     )
 
-    # 4) 可选 LLM 加厚（无 key / SDK 失败时回退 heuristic）；SDK 挂 CodeGraph MCP。
-    runner = cartography_fn or create_cartography_runner(
-        cartography_mode_from_env(cartography_mode)
-    )
+    # 4) SDK 调查。测试和离线评测可以显式注入本地实现。
+    mode = cartography_mode_from_env(cartography_mode)
+    runner = cartography_fn or create_cartography_runner(mode)
+    use_sdk = cartography_fn is None and mode == "sdk"
     persist_root = Path(artifact_dir) if artifact_dir else None
-    if persist_root is None and cartography_fn is None and cartography_mode_from_env(cartography_mode) == "sdk":
+    if persist_root is None and use_sdk:
         persist_root = ensure_runs_root(work_dir) / "agent2"
         try:
             persist_root.mkdir(parents=True, exist_ok=True)
@@ -204,7 +204,7 @@ def run_cartographer(
         project_mcp=load_project_mcp(work_dir, repo_roots, full_access=project_integrations),
         )
     import os
-    if cartography_fn is None and cartography_mode_from_env(cartography_mode) == "sdk":
+    if use_sdk:
         from bugfix_platform.agents.cartographer.investigation import investigate_groups
         grouping = os.environ.get("BUGFIX_INVESTIGATION_GROUPING", "cluster")
         concurrency = int(os.environ.get("BUGFIX_INVESTIGATION_CONCURRENCY", "2" if grouping == "cluster" else "1"))

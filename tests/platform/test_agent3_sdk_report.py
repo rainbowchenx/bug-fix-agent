@@ -334,6 +334,11 @@ def test_apply_fix_on_calls_fix_and_sets_patch_ready(tmp_path: Path):
             source="sdk",
             payload={
                 "outcome": "patch_ready",
+                "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+                "changedLine": "export const preview = 2;",
+                "semanticReviewStatus": "passed",
+                "semanticReviewExecuted": True,
+                "semanticReview": "Guard prevents re-entry.",
                 "patch": {"path": str(patch_path), "summary": "guard re-entry"},
             },
         )

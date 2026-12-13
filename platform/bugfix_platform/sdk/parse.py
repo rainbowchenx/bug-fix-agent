@@ -5,7 +5,6 @@ import re
 from typing import Any, Optional
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
-_BUDGET_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
 
 
 def message_text(message: Any) -> str:
@@ -27,10 +26,14 @@ def message_text(message: Any) -> str:
     return "\n".join(bits)
 
 
+def cost_exhausted(message: Any) -> bool:
+    return (getattr(message, "subtype", "") == "error_max_budget_usd"
+            or getattr(message, "terminal_reason", "") == "max_budget_usd")
+
+
 def budget_exhausted(message: Any) -> bool:
-    subtype = str(getattr(message, "subtype", "") or "")
-    terminal = str(getattr(message, "terminal_reason", "") or "")
-    return subtype in _BUDGET_SUBTYPES or terminal in {"max_turns", "max_budget_usd"}
+    return (cost_exhausted(message) or getattr(message, "subtype", "") == "error_max_turns"
+            or getattr(message, "terminal_reason", "") == "max_turns")
 
 
 def unsupported_schema(error: Exception) -> bool:
