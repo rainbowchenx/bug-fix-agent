@@ -467,6 +467,105 @@ def _validate(params: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 前置检查：工作区不干净就在第一个模型调用之前退出
+# ---------------------------------------------------------------------------
+
+
+def _preflight_source(params: dict[str, Any]) -> Path | None:
+    """前置检查要看的源目录。
+
+    run 用 ``work_dir``；resume 没给 ``work_dir`` 时回落到产物报告里的 ``workDir``。
+    解析不出来就返回 None——前置检查不该制造新的失败方式，交给下游自己报。
+    """
+    raw = params.get("work_dir")
+    if isinstance(raw, str) and raw.strip():
+        path = Path(raw.strip())
+        return path if path.is_dir() else None
+    if params.get("action") == "resume":
+        try:
+            root = _resolve_artifact_dir(params, for_resume=True)
+            report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        work_dir = report.get("workDir") if isinstance(report, dict) else None
+        if isinstance(work_dir, str) and work_dir.strip():
+            path = Path(work_dir.strip())
+            return path if path.is_dir() else None
+        return None
+    path = Path(_default_work_dir())
+    return path if path.is_dir() else None
+
+
+def _tracked_changes(repo: Path) -> list[str]:
+    """``git status --porcelain`` 里的 tracked 改动路径（未跟踪文件不算）。"""
+    from bugfix_platform.agents.analyst.batch_worktree import _git
+
+    try:
+        status = _git(repo, "status", "--porcelain", "--untracked-files=no",
+                      "--ignore-submodules=all")
+    except RuntimeError:
+        return []
+    return [line[3:].strip() or line.strip() for line in status.splitlines() if line.strip()]
+
+
+def _collect_workspace_problems(repo: Path, relative: Path, source: Path,
+                                problems: list[str], depth: int = 0) -> None:
+    """按交付闸门（``batch_worktree.register``）的同一套规则收集问题。"""
+    from bugfix_platform.agents.analyst.batch_worktree import _git, _gitlinks, _repo_root
+
+    if depth > 8:  # gitlink 不会成环，只防病态输入
+        return
+    dirty = _tracked_changes(repo)
+    if dirty:
+        shown = ", ".join(dirty[:5]) + (f" 等 {len(dirty)} 项" if len(dirty) > 5 else "")
+        problems.append(f"{relative.as_posix()} 有未提交改动：{shown}")
+    try:
+        head = _git(repo, "rev-parse", "HEAD").strip()
+    except RuntimeError:
+        return
+    for child in _gitlinks(repo, head):
+        child_repo = repo / child
+        child_relative = relative / child
+        if not child_repo.resolve().is_relative_to(source.resolve()) or not _repo_root(child_repo):
+            problems.append(f"{child_relative.as_posix()} 子模块未初始化：git submodule update --init")
+            continue
+        _collect_workspace_problems(child_repo, child_relative, source, problems, depth + 1)
+
+
+def _preflight_workspace(params: dict[str, Any]) -> list[str]:
+    """脏工作区的问题清单；空列表 = 可以跑。
+
+    只在**授权改码**（``apply_fix``）时检查：不开 batch worktree 的纯分析不会被
+    交付闸门拦住，前置检查也不该比闸门更严。
+
+    Agent-3 的 batch worktree 闸门（``batch_worktree.py``）到交付阶段才检查工作区，
+    脏工作区会把整轮 Agent-2/Agent-3 的模型开销白花掉：transport 2026-12-14 跑了
+    29 分钟、约 $11.27，3 票全部 plan_only，其中 1 票模型已经 ``patch_ready``。
+    这里在第一个 SDK 调用之前用同一套规则查一遍，脏就直接失败。
+
+    只看 tracked 改动：``.bugfix-runs/``、``defect-batch.json`` 这些未跟踪产物是
+    正常运行产物，不能因此把自己拦下来。
+    """
+    if not params.get("apply_fix"):
+        return []
+    source = _preflight_source(params)
+    if source is None:
+        return []
+    from bugfix_platform.agents.cartographer.detect import NoGitRepoError, discover_repo_roots
+
+    try:
+        roots = discover_repo_roots(source)
+    except NoGitRepoError:
+        return []  # 没有 git 仓：Agent-2 自己会报，别在这里换一种失败方式
+    problems: list[str] = []
+    for root in roots:
+        relative = Path(root.path)
+        repo = source if relative == Path(".") else source / relative
+        _collect_workspace_problems(repo, relative, source, problems)
+    return problems
+
+
+# ---------------------------------------------------------------------------
 # 节点
 # ---------------------------------------------------------------------------
 
@@ -491,6 +590,18 @@ def run_workflow(state: NexasState) -> dict[str, Any]:
         _validate(params)
     except Exception as err:  # noqa: BLE001
         return _failure(f"参数校验失败（{params_origin}）：\n{err}")
+
+    try:
+        problems = _preflight_workspace(params)
+    except Exception as err:  # noqa: BLE001 — 检查自身出错要看得见，不能静默放行
+        return _failure(f"前置检查失败：{err}")
+    if problems:
+        detail = "\n".join(f"  · {p}" for p in problems)
+        return _failure(
+            "工作区不干净，已中止（未调用任何模型）",
+            f"{detail}\n\n处理方式：git commit 或 git stash 这些改动后重跑；"
+            "未跟踪文件不影响，无需处理。",
+        )
 
     try:
         with trace_output(params.get("trace_mode"), nexas=True) as display:
