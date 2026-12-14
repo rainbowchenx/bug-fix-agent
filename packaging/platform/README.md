@@ -82,7 +82,7 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 
 - `repair_skill` 指定可信的业务修复规则。可填写名称、文件路径或包含 `SKILL.md` 的目录。
 - `trace_mode` 控制进度显示，默认 `summary`，需要排障时设为 `detailed`，关闭时设为 `off`。
-- `agent3_max_turns` 调整单票分析预算，默认 24。
+- `agent3_max_turns` 可固定单票分析上限。省略且未配置对应环境变量时，默认 24 轮，符合续查条件时最多 36 轮。
 - `project_integrations` 默认关闭。仅在信任项目配置并希望授权完整 MCP 和插件时开启。
 
 旧任务中值为 `sdk` 的模式字段继续兼容，显式指定 `heuristic` 会在执行前报错。旧参数中的 `product_line` 和 `posture` 仍会核对批次一致性。参数文件支持整行 `//` 注释。
@@ -164,7 +164,7 @@ Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已�
 
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
-在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。省略时，分析沿用默认 24 轮的预算。
+在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。未指定参数及 `BUGFIX_ANALYZE_MAX_TURNS` 时，普通票首轮最多 18 轮。触顶后仍有新增源码证据和具体待查点，才允许在基础 24 轮上追加一次，最多 12 轮。信息不足票首轮最多 5 轮，不追加。
 
 普通票的首轮分析可使用所设预算，并为补救预留轮次。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录分析链的预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
 
@@ -325,6 +325,8 @@ enrich=sdk_fallback; no Anthropic credentials in env ...
 ```
 
 `reason=max_turns` 说明回合用尽。触顶会尝试从会话文本 / 再问一轮 salvage 收 JSON；仍没有则**保留启发式 baseline**，`partial=true`，`source` 仍是 `sdk`（不是 `sdk_fallback`）。
+
+Agent-2 建图默认 24 轮，其中预留 2 轮收尾。`BUGFIX_MAP_MAX_TURNS` 可单独指定正整数，设为 12 可恢复原建图上限。不设时兼容 `BUGFIX_CARTOGRAPHY_MAX_TURNS` 中较小的上限或不限轮次的配置。
 
 Agent-2 默认把匹配池票都送进 enrich（启发式 medium 也过，标 `heuristicUnverified` 并降权），按**进 prompt 的票数**定预算：`max_turns = BASE + PER × n`（默认 `6 + 7×n`，n≤16）。`BUGFIX_CARTOGRAPHY_MAX_TURNS` 设成正整数则改为绝对上限；`0`/`unlimited` 不限制。
 

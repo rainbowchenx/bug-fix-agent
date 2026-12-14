@@ -92,12 +92,27 @@ def prompt_investigation(packet: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         return packet, False
     remaining = _INLINE_QUOTE_CHARS
     compact = []
+    inline: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     deferred = False
     for ref in refs:
         item = {key: value for key, value in ref.items()
                 if key not in {"contentDigest", "revision", "snippet"} and value is not None}
         snippet = ref.get("snippet") or ""
+        source = (ref.get("repoPath", "."), ref["path"], ref.get("contentDigest"))
+        start = ref.get("startLine")
+        if snippet and source[2] and isinstance(start, int):
+            for prior in inline.get(source, []):
+                offset = start - prior["startLine"]
+                lines = snippet.splitlines()
+                if offset >= 0 and prior["snippet"].splitlines()[offset:offset + len(lines)] == lines:
+                    item["quotedIn"] = prior["evidenceId"]
+                    break
+        if "quotedIn" in item:
+            compact.append(item)
+            continue
         if len(snippet) <= remaining:
+            if snippet and source[2] and isinstance(start, int):
+                inline.setdefault(source, []).append(ref)
             item["snippet"] = snippet
             remaining -= len(snippet)
         else:

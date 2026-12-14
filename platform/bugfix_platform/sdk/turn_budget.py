@@ -1,8 +1,12 @@
 """One turn budget shared by every SDK call for a ticket attempt."""
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 MAX_TICKET_TURNS = 24
+EXTENSION_TURNS = 12
 
 
 @dataclass
@@ -12,10 +16,28 @@ class TicketTurnBudget:
     format_attempts: int = field(init=False, default=0)
     cost_exhausted: bool = field(init=False, default=False)
     analysis_deadline: float | None = field(init=False, default=None)
+    extended: bool = field(init=False, default=False)
+    phase_seconds: dict[str, float] = field(init=False, default_factory=dict)
+
+    @contextmanager
+    def measure(self, phase: str) -> Iterator[None]:
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            elapsed = time.monotonic() - started
+            self.phase_seconds[phase] = round(self.phase_seconds.get(phase, 0.0) + elapsed, 3)
+
+    def can_extend(self, now: float) -> bool:
+        return (
+            self.configured_limit is None and not self.extended and not self.cost_exhausted
+            and self.analysis_deadline is not None and now < self.analysis_deadline
+        )
 
     @property
     def remaining(self) -> int:
-        return (self.configured_limit or MAX_TICKET_TURNS) - self.used
+        extra = EXTENSION_TURNS if self.extended else 0
+        return (self.configured_limit or MAX_TICKET_TURNS + extra) - self.used
 
     @property
     def can_start(self) -> bool:

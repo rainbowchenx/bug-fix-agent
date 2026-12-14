@@ -32,6 +32,7 @@ class ThreeAgentState(TypedDict):
     skip_agent3: bool
     analyze_mode: NotRequired[Literal["heuristic", "sdk"]]
     agent3_max_turns: NotRequired[int]
+    batch_started_at: NotRequired[float]
     cartography_mode: NotRequired[Literal["heuristic", "sdk"]]
     cartography_profile: NotRequired[
         Literal["electron_node", "micro_frontend", "device_web", "unknown"]

@@ -36,6 +36,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, RetryPolicy
 
 from pathlib import Path
+import time
 
 from bugfix_platform.agents.analyst.attempt_store import store_lock
 from bugfix_platform.agents.analyst.report_store import publish_analysis_report
@@ -158,6 +159,7 @@ def create_three_agent_graph(
                 "defect_batch": dumped,
                 "artifact_dir": artifact_dir,
                 "ticket_ids": selected,
+                "batch_started_at": time.time(),
                 "ok": True,
                 "stage": "agent2",
                 "error": None,
@@ -278,6 +280,8 @@ def create_three_agent_graph(
             root = Path(artifact_dir)
             with store_lock(root):
                 report = analyst(**call_kwargs, already_locked=True)
+                if started := state.get("batch_started_at"):
+                    report.runtimeProfile["batchSeconds"] = round(max(0, time.time() - started), 3)
                 publish_analysis_report(root, report, already_locked=True)
         else:
             report = analyst(**call_kwargs)

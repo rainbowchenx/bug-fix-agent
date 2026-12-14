@@ -28,7 +28,7 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
     if isinstance(ticket := body.get("ticketReport"), dict):
         added_optional = {
             "baselineShas", "repairShas", "diagnosticPatch", "deliveryError", "repairUsage",
-            "formatRepairUsage", "routeDecision",
+            "formatRepairUsage", "routeDecision", "phaseSeconds",
         }
         ticket = {
             key: value for key, value in ticket.items() if key not in added_optional or value is not None

@@ -235,6 +235,7 @@ class TicketReport(BaseModel):
     repairUsage: Optional[SdkUsage] = None
     formatRepairUsage: Optional[FormatRepairUsage] = None
     sdkTurnBudgetUsed: Optional[int] = None
+    phaseSeconds: Optional[dict[str, float]] = None
     actionability: dict[str, Any] = Field(default_factory=dict)
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")

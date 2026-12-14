@@ -42,7 +42,9 @@ flowchart TD
 - **缺失事实。** Agent-2 已完成且保存的调查若明确要求用户提供关键事实，有未决问题且没有新反馈，Agent-3 会直接保留为 `needs_ticket_info` 并继续其他票。普通实现取舍交给模型结合源码和项目规则判断。若 Agent-2 错把技术选择列为业务阻塞，这张票可能过早停止。
 - **无需本地改码的判断。** Agent-2 只提供线索。Agent-3 优先寻找本地可修路径，并核对调用边界、验收目标及反例。平台[校验证据](../platform/bugfix_platform/agents/analyst/disposition.py)后才接受跨仓或无需改码的结论。仅有包名、配置数据或说明文档不足以确认应用行为，需引用使用这些数据的实现或调用边界。证据不足时在剩余分析预算内最多补查一次，最多 4 轮。找到本地修复路径就继续正常流程，无法证实时保留为未定位。分析中断或源码发生变化时保留诊断并阻止改码。
 - **输出纠错。** [分析入口](../platform/bugfix_platform/sdk/analyze.py)先归一化引用，再做[契约校验](../platform/bugfix_platform/sdk/analyze_validate.py)。已有完整候选时，平台可在原会话发起最多 3 次、每次最多 3 轮的定向纠错，禁止继续检索或改码。纠错单列 `formatRepairUsage`，仍消耗时间和费用。没有形成完整候选时，收尾占用分析预算。失败保留可验证字段，禁止自动改码。
-- **预算。** 默认每票分析预算 24，普通票首次最多 18，信息不足票首次最多 5。可用 `--agent3-max-turns` 或 `BUGFIX_ANALYZE_MAX_TURNS` 调整。每票分析、补查、收尾、重试和格式纠错共用 1800 秒时限，可用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 调整。超时保留已有定位和用量，阻止该票改码并继续批次。[改码会话](../platform/bugfix_platform/sdk/fix.py)单独计时。每次编辑默认最多 1800 秒，可用 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。同一次编辑的启动重试和报告补交共用截止时间。平台检查另有超时。
+- **建图与交接。** [建图预算](../platform/bugfix_platform/sdk/cartography.py)默认 24 轮，其中预留 2 轮收尾。可用 `BUGFIX_MAP_MAX_TURNS` 单独调整。分组调查仍按票数分配。地图提示最多列出本批选中匹配票的 8 个高频模块。建图预算或模块提示变化时重新判断地图能否复用，独立保留逐票调查缓存。复用残缺地图仍标注内容丢失。Agent-3 对同一版本同一文件中完全包含且文本一致的引用只展示一次源码，保留各自的证据编号和结论。
+- **耗时。** [离线统计](../evals/analysis_timing.py)读取已有报告和日志。首跑 `batchSeconds` 从 Agent-2 开始计到 Agent-3 完成，不含发布。分阶段累计时间可能包含并发，`observedSdkSeconds` 只计算日志中可配对的 SDK 时间区间并去重。每份日志的首次分析触顶、收尾返回和报告中最终未完成票数分别统计。
+- **预算。** 默认每票基础预算 24，普通票首次最多 18，信息不足票首次最多 5。仅普通票首次触顶、尚未形成方案且有本轮新增的可核验源码片段和具体技术疑点时，才允许在原会话追加一次，最多 12 轮，总上限 36。重复历史读数、费用耗尽、超时或没有可恢复会话都不追加。显式设置 `--agent3-max-turns` 或 `BUGFIX_ANALYZE_MAX_TURNS` 后采用固定上限。每票分析、补查、收尾、重试和格式纠错共用 1800 秒时限，可用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 调整。超时保留已有定位和用量，阻止该票改码并继续批次。[改码会话](../platform/bugfix_platform/sdk/fix.py)单独计时。每次编辑默认最多 1800 秒，可用 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。同一次编辑的启动重试和报告补交共用截止时间。平台检查另有超时。
 - **项目规则。** 通过 `.bugfix/skills/` 或 `--skills-dir` 让调查和分析都看到模块归属、禁改范围、预期行为及验证命令。仅传 `--repair-skill` 时，指定规则作用于 Agent-3，无法帮助 Agent-2 提前消除疑问。选用记录可在 `skillDiscovery` 查询，实际遵守情况需检查差异和验证结果。见[运行示例](../README.md#无人值守修复与业务规则)。
 
 ## 状态和恢复

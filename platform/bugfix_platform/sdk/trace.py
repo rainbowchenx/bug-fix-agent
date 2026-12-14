@@ -264,9 +264,10 @@ class TraceRecorder:
         return {}
 
     def begin(self, phase: str, prompt: str, *, tickets: list[str]) -> None:
-        if not self.detailed:
-            return
         self._phase = phase
+        if not self.detailed:
+            self._write("request", phase=phase)
+            return
         self._has_text = False
         self._partials.clear()
         self._tools.clear()
@@ -315,6 +316,8 @@ class TraceRecorder:
         if self._fh is None:
             return
         record = {"t": time.strftime("%H:%M:%S"), "kind": kind, **fields}
+        if kind in {"request", "result"}:
+            record["timestamp"] = time.time()
         if self.detailed:
             record["phase"] = self._phase
         try:
@@ -520,7 +523,7 @@ class TraceRecorder:
                 "sessionId": getattr(block, "session_id", None),
                 "errors": getattr(block, "errors", None),
                 "terminalReason": getattr(block, "terminal_reason", None),
-            } if self.detailed else {}
+            } if self.detailed else {"terminalReason": getattr(block, "terminal_reason", None)}
             self._write(
                 "result",
                 subtype=getattr(block, "subtype", None),

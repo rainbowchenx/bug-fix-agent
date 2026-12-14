@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
@@ -83,6 +84,7 @@ def run_cartographer(
     Returns:
         通过 ``validate_code_knowledge`` 的 ``CodeKnowledge``。
     """
+    started = time.monotonic()
     work_dir = str(work_dir)
     profile: CartographyProfile = normalize_cartography_profile(cartography_profile)
     # 1) 扫描目标 workDir 结构（支持多根 monorepo）。
@@ -150,6 +152,9 @@ def run_cartographer(
     )
     # 改码后必须通过的检查命令：程序先发现并在源仓上试跑一次，结果随地图交给模型校准。
     repo_paths = [Path(work_dir) / rr.path for rr in repo_roots]
+    trial_started = time.monotonic()
+    commands = trial_run(work_dir, detect_verify_commands(work_dir, repo_paths))
+    trial_seconds = time.monotonic() - trial_started
     baseline = validate_code_knowledge(
         {
             "schemaVersion": CODE_KNOWLEDGE_SCHEMA_VERSION,
@@ -176,9 +181,7 @@ def run_cartographer(
                 "codeGraph": code_graph,
                 "runtimeVerify": False,
             },
-            "verifyCommands": [
-                c.model_dump() for c in trial_run(work_dir, detect_verify_commands(work_dir, repo_paths))
-            ],
+            "verifyCommands": [c.model_dump() for c in commands],
             "defectCodeMatches": [m.model_dump() for m in defect_code_matches],
         }
     )
@@ -227,6 +230,12 @@ def run_cartographer(
     print(_enrich_line(result.source, result.detail), file=sys.stderr)
     from bugfix_platform.sdk.runtime_profile import runtime_profile, skill_discovery
     knowledge = result.knowledge.model_copy(update={
+        "investigationProgress": {
+            **result.knowledge.investigationProgress,
+            "preparationSeconds": round(trial_started - started, 3),
+            "trialSeconds": round(trial_seconds, 3),
+            "agent2Seconds": round(time.monotonic() - started, 3),
+        },
         "runtimeProfile": runtime_profile().model_dump(),
         "skillDiscovery": skill_discovery(work_dir, result.knowledge.repoRoots, injected, result.skill_reads, profile="cartography"),
     })

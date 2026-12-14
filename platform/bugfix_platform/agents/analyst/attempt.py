@@ -418,7 +418,7 @@ def _run_matched_ticket(
             loc["notes"] = "; ".join(filter(None, [loc.get("notes"), f"analyze={result.source}", result.detail]))
             entry["localization"] = loc
             if (probe or entry.get("outcome") not in NO_EDIT or entry["analysisStatus"] != "completed"
-                    or budget_stopped or not turn_budget.can_start):
+                    or budget_stopped or turn_budget.extended or not turn_budget.can_start):
                 break
             if snapshot.contentDigest and workspace_digest(Path(work_dir)) != snapshot.contentDigest:
                 break
@@ -765,6 +765,8 @@ def _run_matched_ticket(
         attempt = attempt.model_copy(update={"baselineShas": baselines})
     if turn_budget.used:
         entry["sdkTurnBudgetUsed"] = turn_budget.used
+    if turn_budget.phase_seconds:
+        entry["phaseSeconds"] = turn_budget.phase_seconds
     if usage is not None:
         usage.reusedReferences = len(upstream)
         usage.upstreamReferencesUsed = len({
@@ -1087,7 +1089,8 @@ def _run_fix_loop(
         if batch is None or patch is None or not digest:
             return []
         if digest not in platform_runs:
-            platform_runs[digest] = _platform_checks(knowledge, batch, source_dir, patch)
+            with turn_budget.measure("verification"):
+                platform_runs[digest] = _platform_checks(knowledge, batch, source_dir, patch)
         return platform_runs[digest]
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
@@ -1179,7 +1182,8 @@ def _run_fix_loop(
             analysis_session_id=analysis_session_id if state["n"] == 1 else None,
         )
         try:
-            result = fixer(request)
+            with turn_budget.measure("repair"):
+                result = fixer(request)
         except Exception as err:
             if batch is None:
                 raise

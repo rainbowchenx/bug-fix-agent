@@ -250,6 +250,7 @@ def test_effective_budget_matches_first_call(tmp_path, monkeypatch, explicit, en
     from bugfix_platform.sdk import analyze as sdk
 
     monkeypatch.setenv("BUGFIX_ANALYZE_MAX_TURNS", env)
+    monkeypatch.setenv("BUGFIX_MAP_MAX_TURNS", "21")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("BUGFIX_TRACE", "off")
     observed = []
@@ -267,6 +268,8 @@ def test_effective_budget_matches_first_call(tmp_path, monkeypatch, explicit, en
                          analyze_fn=sdk.run_claude_analyze, agent3_max_turns=explicit)
     profile = report.runtimeProfile["budgets"]
     assert observed == [first]
+    assert int(profile["mapMaxTurns"]) == 21
+    assert int(profile["conditionalAnalyzeExtraTurns"]) == (0 if explicit or env else 12)
     assert int(profile["effectiveAnalyzeMaxTurns"]) == total
     assert int(profile["initialAnalyzeMaxTurns"]) == first
     assert int(profile["needsInfoMaxTurns"]) == needs

@@ -1,5 +1,6 @@
 """Cluster-based investigation groups with explicit coverage and snapshot-bound reuse."""
 from dataclasses import replace
+from collections import Counter
 from collections.abc import Generator, Iterable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
@@ -17,7 +18,7 @@ from bugfix_contracts.repair import AnalysisSearchRecord
 from bugfix_platform.workspace_fingerprint import workspace_digest
 from bugfix_platform.sdk.cartography import (
     CartographyRequest, CartographyResult, CartographyRunner,
-    resolve_cartography_max_turns,
+    map_max_turns, resolve_cartography_max_turns,
 )
 from bugfix_platform.agents.cartographer.investigation_store import (
     load_group_progress,
@@ -168,6 +169,16 @@ def investigate_groups(
     identity = _identity(req, exclude_dirs=excluded if clustered else frozenset())
     if clustered:
         identity["grouping"] = "cluster-v1"
+        modules = Counter(
+            " ".join(ticket.testModule.split())[:80]
+            for ticket in (tickets[key] for key in selected)
+            if is_match_pool(ticket.pool) and ticket.testModule and ticket.testModule.strip()
+        )
+        focus = tuple(sorted(modules.items(), key=lambda item: (-item[1], item[0]))[:8])
+        # A changed map focus must not discard saved investigations for unselected tickets.
+        map_key = hashlib.sha256(json.dumps(
+            ["map-v2", map_max_turns(req.max_turns), focus], ensure_ascii=False,
+        ).encode()).hexdigest()
         if req.project_mcp.full_access:
             try:
                 identity["integrationDigest"] = _integration_digest(req)
@@ -338,12 +349,15 @@ def investigate_groups(
             journal_error = str(err)
             return False
         return True
+    map_reused = False
     if clustered and groups:
         cached_map = journal.get("repositoryMap") if identity_ok else None
-        if isinstance(cached_map, dict) and cached_map.get("status") in {"complete", "partial"}:
+        if (isinstance(cached_map, dict) and cached_map.get("cacheKey") == map_key
+                and cached_map.get("status") in {"complete", "partial"}):
             try:
                 knowledge = CodeKnowledge.model_validate(cached_map["knowledge"])
                 repository_map = cached_map
+                map_reused = True
             except (KeyError, ValueError, TypeError):
                 pass
         if repository_map is None and max_groups != 0 and time.monotonic() - started < seconds:
@@ -356,6 +370,7 @@ def investigate_groups(
                     defect_batch=req.defect_batch.model_copy(update={"tickets": []}),
                     baseline=req.baseline.model_copy(deep=True, update={"defectCodeMatches": []}),
                     map_only=True,
+                    module_focus=focus,
                     artifact_dir=artifacts,
                     group_id="repository-map",
                     call_id=map_call_id,
@@ -374,7 +389,7 @@ def investigate_groups(
                     repository_map = {"status": "fallback", "detail": map_result.detail}
             except Exception as err:
                 repository_map = {"status": "fallback", "detail": str(err)}
-            repository_map.update(callId=map_call_id, elapsedSeconds=round(time.monotonic() - map_started, 3),
+            repository_map.update(cacheKey=map_key, callId=map_call_id, elapsedSeconds=round(time.monotonic() - map_started, 3),
                                   turns=map_result.turns if map_result else None, cost=map_result.cost if map_result else None)
             _flush_journal()
 
@@ -631,7 +646,7 @@ def investigate_groups(
                 error = future.exception()
                 finish_group(group, None if error else future.result(), error)
 
-    partial = incomplete or bool(unselected_partial_ids) or any(
+    partial = incomplete or bool(knowledge.contentLoss) or bool(unselected_partial_ids) or any(
         m.investigationStatus in {"not_investigated", "failed", "partial"}
         for m in merged.values()
     )
@@ -649,7 +664,8 @@ def investigate_groups(
         "investigationSearches": list(searches.values()),
         "investigationProgress": {
             **({"grouping": grouping, "concurrency": concurrency, "repositoryMap": {
-                k: v for k, v in (repository_map or {}).items() if k != "knowledge"
+                **{k: v for k, v in (repository_map or {}).items() if k != "knowledge"},
+                "reused": map_reused,
             }} if clustered else {}),
             "counts": _counts(tickets), "stopReason": stop_reason,
             "launchedThisRun": len(launched_this_run), "reusedThisRun": len(reused_this_run),

@@ -232,13 +232,14 @@ def test_map_budget_does_not_shrink_with_ticket_count(monkeypatch):
     from bugfix_platform.sdk.cartography import DEFAULT_MAP_MAX_TURNS, map_max_turns
 
     monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
-    assert DEFAULT_MAP_MAX_TURNS == 12
-    assert map_max_turns() == 12
+    monkeypatch.delenv("BUGFIX_MAP_MAX_TURNS", raising=False)
+    assert DEFAULT_MAP_MAX_TURNS == 24
+    assert map_max_turns() == 24
     assert map_max_turns(6) == 6
-    assert map_max_turns(30) == 12
+    assert map_max_turns(30) == 24
     assert map_max_turns(0) is None
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "64")
-    assert map_max_turns() == 12
+    assert map_max_turns() == 24
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "0")
     assert map_max_turns() is None
 

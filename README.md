@@ -74,7 +74,8 @@ CLI 启动时读取 **CWD 下的 `.env`**（`bugfix-agent` / `bugfix-platform` �
 | `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` | 可选网关 / 模型覆盖 |
 | `BUGFIX_ANALYZE_LIMIT` | 单次 run 最多 enrich 几张软定位票（空=不限） |
 | `BUGFIX_APPLY_FIX` | Agent-3 是否在逐票分析后改码（`1`/`true`；默认关；等价 `--apply-fix`） |
-| `BUGFIX_ANALYZE_MAX_TURNS` | Agent-3 SDK 回合上限（默认 24） |
+| `BUGFIX_MAP_MAX_TURNS` | Agent-2 单独建图上限，默认 24 轮，设为 12 可恢复原值。未设置时兼容旧配置中更小的上限或不限轮次 |
+| `BUGFIX_ANALYZE_MAX_TURNS` | 固定 Agent-3 单票分析上限。留空时基础 24 轮，符合条件时最多 36 轮 |
 | `BUGFIX_SKILLS_DIR` | Agent-2/3 额外 overlay skill 根目录（`os.pathsep` 分隔；与 `--skills-dir` 合并，overlay 优先） |
 
 > 本机若仍有历史 `node_modules/`，可直接删掉（TS 时代残留，不是源码；该目录已不随仓库管理）。
@@ -139,7 +140,7 @@ bugfix-platform run --work-dir ./repos --defect-batch /tmp/defect-batch.json \
 
 旧调用中的显式 SDK 配置仍可使用。CLI 和 HTTP 已停用离线模式、跳过阶段及开 MR 参数。旧的 `BUGFIX_ANALYZE_MODE` 和 `BUGFIX_CARTOGRAPHY_MODE` 环境变量不再生效。离线评测请使用测试桩或 `evals/` 下的脚本。
 
-需要临时调整分析预算时可传 `--agent3-max-turns N`，默认 24，最小 2。格式纠错独立计数。
+需要固定分析上限时可传 `--agent3-max-turns N`，最小 2。显式设置后不自动追加轮次，格式纠错独立计数。
 
 可为本次运行批准业务仓 `.mcp.json` 中的具体工具。CLI 使用 `--agent3-mcp-tool mcp__business_docs__search`，HTTP 使用 `options.agent3McpTools`，Python 库和 LangGraph 输入使用 `agent3_mcp_tools`。工具名列表默认为空。
 
@@ -346,7 +347,8 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 
 - 团队通用规则放在 `./line-skills/preview/SKILL.md`，传入 `--skills-dir ./line-skills`。也可放在工作目录的 `.bugfix/skills/preview/SKILL.md` 中自动发现。例如约定“预览页按钮文案使用已有 i18n 键，先查项目词表，修改后验证中文和西班牙语，不改动其他页面”。
 - 单次指定 Agent-3 优先采用的业务规范可用 `--repair-skill ./rules/preview/SKILL.md`。只选择可信文件或已安装的 Skill。报告的 `skillDiscovery` 记录选用情况，是否遵守规则需结合实际差异和检查结果判断。
-- 需要更多探索空间时可加 `--agent3-max-turns 32`。默认总预算为 24，普通票首轮最多 18，信息不足票最多 5。未产出完整分析时的收尾占分析预算。对已有候选只纠正格式时，每票最多尝试 3 次，每次最多 3 轮，费用仍计入账单。
+- 可用 `python evals/analysis_timing.py ./out` 汇总耗时和触顶情况，也可传历史日志 ZIP。`batchSeconds` 统计首跑从 Agent-2 开始到 Agent-3 完成的实际耗时，不含报告发布。老日志缺失的指标显示为未知，首次触顶不代表最终失败。
+- 默认基础预算为 24 轮，普通票首轮最多 18 轮，信息不足票首轮最多 5 轮。普通票首次触顶、收尾后仍有具体待查点，且本轮取得可核验的新源码证据时，可在时间和费用允许的情况下追加一次，最多 12 轮。未产出完整分析时的收尾占分析预算。对已有候选只纠正格式时，每票最多尝试 3 次，每次最多 3 轮，费用仍计入账单。
 
 ## 反馈、续跑与提交
 

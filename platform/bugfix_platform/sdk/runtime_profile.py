@@ -14,6 +14,8 @@ class RuntimeProfile(BaseModel):
 
 def runtime_profile(agent3_max_turns: int | None = None) -> RuntimeProfile:
     from bugfix_platform.sdk.analyze import analysis_budget, initial_analysis_turns
+    from bugfix_platform.sdk.cartography import map_max_turns
+    from bugfix_platform.sdk.turn_budget import EXTENSION_TURNS
 
     budget = analysis_budget(agent3_max_turns)
     keys = ("BUGFIX_ANALYZE_MAX_TURNS", "BUGFIX_CARTOGRAPHY_MAX_TURNS",
@@ -23,6 +25,8 @@ def runtime_profile(agent3_max_turns: int | None = None) -> RuntimeProfile:
     if agent3_max_turns is not None:
         budgets["agent3MaxTurns"] = str(agent3_max_turns)
     budgets.update(
+        mapMaxTurns=str(map_max_turns() or "unlimited"),
+        conditionalAnalyzeExtraTurns=str(EXTENSION_TURNS if budget.configured_limit is None else 0),
         effectiveAnalyzeMaxTurns=str(budget.remaining),
         initialAnalyzeMaxTurns=str(initial_analysis_turns(budget)),
         needsInfoMaxTurns=str(initial_analysis_turns(budget, needs_info=True)),

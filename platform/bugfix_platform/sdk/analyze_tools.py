@@ -49,6 +49,8 @@ class AnalysisTools:
         self.graph_ranges: dict[Path, list[tuple[int, list[str]]]] = {}
         self.usage = AnalysisUsage()
         self.read_paths: set[str] = set()
+        # Preserve observations through output-only salvage, never restore them from prior sessions.
+        self.fresh_reads: dict[Path, list[tuple[str, str]]] = {}
         self.begin_query()
 
     def resolve(self, path: str) -> Path:
@@ -355,6 +357,8 @@ class AnalysisTools:
             self._read_ranges[path, start, limit] = _file_digest(path) if path.is_relative_to(self.work_dir) else None
             if result := reusable_text(block.content, self.work_dir):
                 self._read_results[path, start, limit] = result
+                if digest := self._read_ranges[path, start, limit]:
+                    self.fresh_reads.setdefault(path, []).append((digest, result))
 
     def finish_query(self) -> None:
         for tool_id, (tool, params) in self._requests.items():

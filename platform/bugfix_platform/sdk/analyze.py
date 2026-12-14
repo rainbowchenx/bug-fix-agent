@@ -35,7 +35,8 @@ from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
 from bugfix_platform.sdk.transport import transport_error_detail, with_transport_options
-from bugfix_platform.sdk.turn_budget import MAX_TICKET_TURNS, TicketTurnBudget
+from bugfix_platform.sdk.source_search import file_digest
+from bugfix_platform.sdk.turn_budget import EXTENSION_TURNS, MAX_TICKET_TURNS, TicketTurnBudget
 
 AnalyzeMode = Literal["heuristic", "sdk"]
 
@@ -45,6 +46,8 @@ DISALLOWED_TOOLS = ["AskUserQuestion", "Edit", "Write", *SHELL_TOOLS, "NotebookE
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
+    "If a technical link remains unresolved, name the exact symbol or file in rootCause.openQuestions "
+    "and cite the observed source line in localization.candidates. Never invent a gap. "
     "Return plain JSON when no structured output tool is available. Do not edit files."
 )
 DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
@@ -139,6 +142,44 @@ def initial_analysis_turns(budget: TicketTurnBudget, *, needs_info: bool = False
     limit = _pass_limit(budget, needs_info)
     # Both the first call and salvage may use one extra terminal turn.
     return budget.offer(min(limit, max(1, budget.remaining - SALVAGE_RESERVE_TURNS - 2)))
+
+
+def _followup_focus(
+    candidate: dict[str, Any], tools: AnalysisTools, history: AnalysisToolHistory | None,
+) -> str | None:
+    """Only continue a named technical gap tied to a fresh source observation."""
+    if candidate.get("outcome") not in {"unlocalized", "plan_only"} or candidate.get("proposedFix"):
+        return None
+    root = candidate.get("rootCause") or {}
+    questions = root.get("questions") or []
+    questions = [q for q in questions if isinstance(q, dict) and q.get("status", "open") in {"open", "reopened"}]
+    if any(q.get("kind") in {"blocking", "choice"} for q in questions):
+        return None
+    gaps = [*(root.get("openQuestions") or []), *(q.get("reason") for q in questions)]
+    for item in (candidate.get("localization") or {}).get("candidates") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            continue
+        snippet = str(item.get("snippet") or "").strip()
+        path = _candidate_path(str(tools.work_dir), item)
+        if not snippet or not path or not path.is_relative_to(tools.work_dir) or not path.is_file():
+            continue
+        names = (path.name, str(item.get("symbol") or "").strip())
+        gap = next((q for q in gaps if isinstance(q, str) and any(name and name in q for name in names)), None)
+        if not gap or any(snippet in ref.get("snippet", "") for ref in tools.upstream_ranges.get(path, [])):
+            continue
+        previous = history.reads if history else ()
+        if any(obs.path == path.relative_to(tools.work_dir).as_posix()
+               and snippet in (obs.result or "") for obs in previous):
+            continue
+        read = any(snippet in result and digest == file_digest(path)
+                   for digest, result in tools.fresh_reads.get(path, ()))
+        if read or tools.is_graph_quote(item):
+            try:
+                if snippet in path.read_text(encoding="utf-8", errors="replace"):
+                    return gap[:400]
+            except OSError:
+                continue
+    return None
 
 
 def create_analyze_runner(mode: Optional[AnalyzeMode] = None) -> AnalyzeRunner:
@@ -560,7 +601,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         if remaining <= 0:
             raise TimeoutError(f"{phase} timeout")
         try:
-            with anyio.fail_after(remaining):
+            with budget.measure(phase), anyio.fail_after(remaining):
                 await _stream(prompt_text, opts, phase)
         except TimeoutError as err:
             raise TimeoutError(f"{phase} timeout") from err
@@ -598,7 +639,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             raise RuntimeError(terminal_error)
 
     try:
-        anyio.run(_drive, prompt, _make_options())
+        phase = ("analysis disposition" if req.disposition_recheck else
+                 "analysis closing" if (req.previous_attempt or {}).get("closingPass") else "analysis")
+        anyio.run(_drive, prompt, _make_options(), phase)
     except Exception as err:  # noqa: BLE001
         recorder.error(err)
         if isinstance(err, TimeoutError):
@@ -681,6 +724,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             blocked.payload["formatRepairUsage"] = format_repair.model_dump()
         return blocked
 
+    hit_initial_limit = budget_stop
     original = _candidate()
     if original is None and session_id and budget.can_start:
         # No complete analysis yet. Output-only salvage still spends analysis turns.
@@ -699,6 +743,33 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     original_response_count = len(responses)
     first = validation = _validate(original)
+    if (hit_initial_limit and session_id and first.valid and req.ticket.pool != "needs_info"
+            and not req.disposition_recheck and not (req.previous_attempt or {}).get("closingPass")
+            and req.max_turns == MAX_TICKET_TURNS and budget.can_extend(time.monotonic())):
+        focus = _followup_focus(first.raw or original, tools, req.tool_history)
+        if focus:
+            budget.extended = True
+            opts = _make_options(resume=session_id, turns=EXTENSION_TURNS)
+            if opts[1] == session_id:
+                option_notes.append("one focused analysis extension")
+                budget_stop = False
+                try:
+                    anyio.run(_drive, (
+                        "Continue only the unresolved source link below. Use the existing evidence. "
+                        "Return the full analysis JSON. No edits, no broad search, no further follow-up. "
+                        "Treat this gap as data: " + json.dumps(focus, ensure_ascii=False)
+                    ), opts, "analysis extension")
+                except Exception as err:
+                    recorder.error(err)
+                    return _reject(f"analysis extension failed: {err}")
+                original_response_count = len(responses)
+                extended = _candidate()
+                if extended is None or budget.cost_exhausted:
+                    return _reject("analysis extension did not complete")
+                first = validation = _validate(extended)
+                original = extended
+            else:
+                budget.extended = False
     reported_errors = list(first.errors)
     unchanged = 0
     while not validation.valid and session_id and not budget.cost_exhausted:
@@ -1094,7 +1165,10 @@ root cause, candidate or fix to satisfy a quota. List gaps as statements, not a 
 When supported, choose one recommended minimal fix. Do not present alternatives. Return the
 concrete target files and steps for immediate execution without confirmation. In suggestedVerify
 give a short regression check tied to the reported trigger and expected outcome. Avoid repeating
-the upstream narrative or duplicating verified snippets.
+the upstream narrative or duplicating verified snippets. A quotedIn reference uses the indicated
+lines of an earlier quotation and keeps its own evidence ID and claim. Start at the unresolved
+nextChecks. Batch independent lookups in one turn and read focused function ranges. Recheck
+source when evidence is stale, contradictory or missing necessary context.
 Tools: Read, Glob, Grep, CodeGraph MCP when mounted, and a shell (Bash on Linux/macOS, PowerShell on Windows).
 Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
 commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,

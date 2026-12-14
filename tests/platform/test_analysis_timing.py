@@ -1,0 +1,77 @@
+import json
+import zipfile
+
+from evals.analysis_timing import summarize_run
+
+
+def test_intervals_overlap_and_unfinished_calls_stay_unknown(tmp_path):
+    def events(start, end=None):
+        yield {"t": start, "kind": "request", "phase": "analysis"}
+        if end:
+            yield {"t": end, "kind": "result", "terminalReason": "max_turns", "phase": "analysis"}
+
+    log = tmp_path / "logs"
+    log.mkdir()
+    for name, rows in {
+        "a": events("23:59:50", "00:00:00"),
+        "b": events("23:59:54", "00:00:04"),
+        "c": events("23:59:54"),
+    }.items():
+        (log / f"agent3-{name}.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    result = summarize_run(tmp_path)
+    assert result["observedSdkSeconds"] == 14
+    assert result["phaseSeconds"]["analysis"] == 20
+    assert result["incompleteCalls"] == 1 and result["initialTurnStops"] == 2
+    assert result["batchSeconds"] is None and result["finalIncompleteTickets"] is None
+    with zipfile.ZipFile(tmp_path / "logs.zip", "w") as z:
+        for f in log.iterdir():
+            z.write(f, f"logs/{f.name}")
+    assert summarize_run(tmp_path / "logs.zip") == result
+
+
+def test_report_metrics_are_distinct_from_historical_trace(tmp_path):
+    (tmp_path / "analysis-report.json").write_text(json.dumps({
+        "runtimeProfile": {"agent3Seconds": 8},
+        "tickets": [{"analysisStatus": "incomplete", "phaseSeconds": {"analysis": 2.25}},
+                    {"analysisStatus": "completed", "phaseSeconds": {"repair": 3}}],
+    }))
+    (tmp_path / "code-knowledge.json").write_text(json.dumps({
+        "investigationProgress": {"agent2Seconds": 3, "trialSeconds": 0.25},
+    }))
+    result = summarize_run(tmp_path)
+    assert result["finalIncompleteTickets"] == 1
+    assert result["agent3Seconds"] == 8 and result["agent2Seconds"] == 3
+    assert result["ticketPhaseSeconds"] == {"analysis": 2.25, "repair": 3}
+    assert result["observedSdkSeconds"] is None
+
+
+def test_count_only_first_analysis_in_each_ticket_trace(tmp_path):
+    events = [
+        {"t": "10:00:00", "kind": "request", "phase": "analysis"},
+        {"t": "10:00:01", "kind": "result", "terminalReason": "max_turns"},
+        {"t": "10:00:03", "kind": "request", "phase": "analysis"},
+        {"t": "10:00:04", "kind": "result", "terminalReason": "max_turns"},
+    ]
+    (tmp_path / "agent3-D1.jsonl").write_text("\n".join(map(json.dumps, events)))
+    result = summarize_run(tmp_path)
+    assert result["initialTurnStops"] == 1
+    assert result["observedSdkSeconds"] == 2
+
+
+def test_legacy_streams_share_a_midnight_boundary(tmp_path):
+    for name, start, end in [("a", "23:59:50", "00:00:10"), ("b", "00:00:05", "00:00:15")]:
+        rows = [{"kind": "request", "t": start}, {"kind": "result", "t": end}]
+        (tmp_path / f"{name}.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    assert summarize_run(tmp_path)["observedSdkSeconds"] == 25
+
+
+def test_summary_trace_times_requests_without_recording_prompt(tmp_path):
+    from bugfix_platform.sdk.trace import TraceRecorder, trace_output
+
+    with trace_output("summary"):
+        recorder = TraceRecorder(tmp_path, "sdk")
+        recorder.begin("analysis", "sensitive content", tickets=["D1"])
+        recorder.close()
+    content = (tmp_path / "sdk.jsonl").read_text(encoding="utf-8")
+    assert "sensitive" not in content
+    assert summarize_run(tmp_path)["incompleteCalls"] == 1

@@ -607,8 +607,9 @@ def test_locked_progress_file_does_not_repeat_saved_investigation(tmp_path, monk
     assert not progress.with_name("progress.recovery.json").exists()
 
 
-def test_map_session_keeps_a_follow_up_after_hitting_max_turns(tmp_path, monkeypatch):
-    """地图预算与票数无关（默认 12）；首轮撞顶后追加 2 轮只输出 JSON 的会话。
+@pytest.mark.parametrize("limit", [None, 1, 2, 12])
+def test_map_session_keeps_a_follow_up_after_hitting_max_turns(tmp_path, monkeypatch, limit):
+    """地图预算与票数无关（默认 24），最多预留 2 轮只输出 JSON。
 
     2026-12-08 实测：地图按 0 张票只拿到 6 轮，撞顶后 ``max_turns - turns`` 为 0，
     补救发不出去，整份地图无产出，后续 6 个调查组只能各自重新摸索入口。
@@ -631,11 +632,14 @@ def test_map_session_keeps_a_follow_up_after_hitting_max_turns(tmp_path, monkeyp
                                 num_turns=2, session_id="map", result=json.dumps(salvaged), total_cost_usd=0.1)
         else:
             yield ResultMessage(subtype="error_max_turns", duration_ms=1, duration_api_ms=1, is_error=True,
-                                num_turns=11, session_id="map", result=None, total_cost_usd=0.4)
+                                num_turns=options.max_turns + 1, session_id="map", result=None, total_cost_usd=0.4)
 
     monkeypatch.setattr(claude_agent_sdk, "query", query)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.delenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", raising=False)
+    monkeypatch.delenv("BUGFIX_MAP_MAX_TURNS", raising=False)
+    if limit:
+        monkeypatch.setenv("BUGFIX_MAP_MAX_TURNS", str(limit))
     base = request(work, 1)
     req = replace(
         base,
@@ -644,7 +648,10 @@ def test_map_session_keeps_a_follow_up_after_hitting_max_turns(tmp_path, monkeyp
     )
     result = run_claude_cartography(req)
 
-    assert calls == [(None, 10), ("map", 2)]
+    if limit in (1, 2):
+        assert calls == [(None, limit)]
+        return
+    assert calls == [(None, (limit or 24) - 2), ("map", 2)]
     assert result.ok and result.source == "sdk", result.detail
     assert result.knowledge.architecture.summary.startswith("salvaged map")
     assert not result.knowledge.partial

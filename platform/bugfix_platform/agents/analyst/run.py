@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,7 @@ def run_analyst(
         通过 ``validate_analysis_report`` 的 ``AnalysisReport``。
     """
     from bugfix_platform.sdk.runtime_profile import runtime_profile, skill_discovery
+    started = time.monotonic()
     if agent3_max_turns is not None and (type(agent3_max_turns) is not int or agent3_max_turns < 2):
         raise ValueError("agent3_max_turns must be an integer >= 2")
     work_dir = str(work_dir)
@@ -203,6 +205,7 @@ def run_analyst(
                 "applied": False, "reason": "required in SDK prompts; application not independently verified",
             })
         profile = runtime_profile(agent3_max_turns).model_dump()
+        profile["agent3Seconds"] = round(time.monotonic() - started, 3)
         report = {
             "runtimeProfile": profile,
             "skillDiscovery": skill_details,
