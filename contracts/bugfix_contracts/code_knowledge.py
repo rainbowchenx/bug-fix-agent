@@ -267,6 +267,14 @@ class CodeKnowledge(BaseModel):
     investigationProgress: dict[str, Any] = Field(default_factory=dict)
     investigationSearches: list[AnalysisSearchRecord] = Field(default_factory=list)
     partial: bool = False
+    contentLoss: list[str] = Field(default_factory=list)
+    """共享字段（architecture / verifyCommands / conventions / techStack / secondaryHints /
+    boundSkills）被解析层 isolate 掉的元素，格式 ``<字段路径>:<原因>``。
+
+    调查轮的 ``partial`` 只看它自己的信号，会把地图轮已经丢过内容的事实盖掉
+    （hcp 2026-12-14：9 个 entryPoints 被 isolate，最终 code-knowledge.partial 仍是
+    false）。有这个列表就必须 ``partial=true``，让产物和 attempt 层的 partial 一致。
+    """
     generatedAt: str = Field(min_length=1)
     repoRoots: list[RepoRoot] = Field(default_factory=list)
     cartographyProfile: CartographyProfile = "unknown"

@@ -740,6 +740,7 @@ Use CodeGraph first for missing structural information. Add only useful correcti
 Keep unknowns in notes. A small or incomplete repository still has a useful map. Return promptly once
 the available boundaries are clear. Keep the repository read-only. Never call Bash or edit tools.
 Return JSON with architecture, optionally techStack, conventions and verifyCommands. Keep the caller's profile.
+architecture.entryPoints is an array of repo-relative path strings, not objects.
 Do not investigate tickets during this pass.
 
 Preserve detected test commands unchanged. Do not invent test scripts.
@@ -814,7 +815,7 @@ How to work:
 
 Return one JSON object (optionally in a ```json fence) with any of:
 secondaryHints, techStack{languages,frameworks,notes},
-architecture{summary,entryPoints,modules[{id,path,role,shared,notes}]},
+architecture{summary,entryPoints (array of repo-relative path strings),modules[{id,path,role,shared,notes}]},
 conventions{fromRules}, boundSkills,
 defectCodeMatches[{defectId,candidates[{repoPath,path,symbol,why,source}],confidence,investigationDisposition,searchedScopes,facts,hypotheses,ruledOut,openQuestions,nextChecks,screenshotClues}],
 partial.

@@ -247,7 +247,8 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
         accepted_ids = [match.defectId for match in covered if match.defectId in accepted_ids
                         and match.acceptanceStatus == "accepted" and (match.candidates or _has_investigation(match))]
         partial = (bool(group.shared.get("partial")) or (budget_stop and response.repair_status != "returned")
-                   or any(match.investigationStatus != "complete" for match in covered if match.defectId in prompt_ids))
+                   or any(match.investigationStatus != "complete" for match in covered if match.defectId in prompt_ids)
+                   or bool(knowledge.contentLoss))
         knowledge = knowledge.model_copy(update={
             "defectCodeMatches": covered, "partial": partial, "investigationSearches": response.searches,
         })
@@ -284,6 +285,27 @@ def _with_drop_detail(
     return f"{billing}; dropped={dropped}" if billing else f"dropped={dropped}"
 
 
+_SHARED_LOSS_FIELDS = ("architecture.", "verifyCommands", "conventions.", "techStack.",
+                       "secondaryHints", "boundSkills")
+
+
+def _shared_content_loss(issues: list[ParseIssue]) -> list[str]:
+    """共享字段（仓图）被解析层 isolate 掉的元素。
+
+    调查轮的 ``partial`` 只看它自己的信号（模型自述 / 预算 / 票级状态），会把地图轮
+    已经丢过内容的事实盖掉；hcp 2026-12-14 就是 9 个 entryPoints 被 isolate、最终
+    ``code-knowledge.partial`` 仍为 false。丢过内容就必须记为 partial。
+    """
+    out: list[str] = []
+    for issue in issues:
+        if issue.action != "isolate":
+            continue
+        path = issue.fieldPath.split("#", 1)[-1]
+        if any(field in path for field in _SHARED_LOSS_FIELDS):
+            out.append(f"{path}:{issue.reason}")
+    return out
+
+
 def _merge_enrichment(
     baseline: CodeKnowledge,
     parsed: dict[str, Any],
@@ -300,6 +322,9 @@ def _merge_enrichment(
             _bump(stats, issue.reason)
     parsed = group.shared
     data = baseline.model_dump()
+    loss = _shared_content_loss(group.issues)
+    if loss or data.get("contentLoss"):
+        data["contentLoss"] = list(dict.fromkeys([*(data.get("contentLoss") or []), *loss]))[:40]
     # Optional top-level overrides that stay within schema.
     # cartographyProfile is caller-supplied; never let the SDK reclassify.
     if isinstance(parsed.get("secondaryHints"), list):
@@ -318,7 +343,7 @@ def _merge_enrichment(
         incoming = parsed["architecture"]
         if isinstance(incoming.get("summary"), str) and incoming["summary"].strip():
             arch["summary"] = incoming["summary"]
-        if isinstance(incoming.get("entryPoints"), list):
+        if isinstance(incoming.get("entryPoints"), list) and incoming["entryPoints"]:
             arch["entryPoints"] = [str(x) for x in incoming["entryPoints"]][:40]
         if isinstance(incoming.get("modules"), list) and incoming["modules"]:
             arch["modules"] = _merge_modules(arch.get("modules") or [], incoming["modules"])

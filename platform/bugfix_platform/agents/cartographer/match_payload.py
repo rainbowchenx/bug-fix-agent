@@ -175,6 +175,8 @@ def _normalize_shared(parsed: dict[str, Any], issues: list[ParseIssue], raw_ref:
                     clean[key] = value
                 else:
                     _issue(issues, field_path, "null_field" if value is None else "bad_type")
+            elif section == "architecture" and key == "entryPoints":
+                clean[key] = _entry_points(value, field_path, issues)
             else:
                 clean[key] = _string_list(value, field_path, issues)
         shared[section] = clean
@@ -310,6 +312,31 @@ def _string_list(raw: Any, path: str, issues: list[ParseIssue]) -> list[str]:
             out.append(value)
         else:
             _issue(issues, f"{path}[{index}]", "bad_string_element")
+    return out
+
+
+def _entry_points(raw: Any, path: str, issues: list[ParseIssue]) -> list[str]:
+    """``architecture.entryPoints`` 允许模型写成 ``{path, role, notes}`` 对象。
+
+    契约是 ``list[str]``，但提示词里 ``modules[{id,path,role,shared,notes}]`` 就在旁边，
+    模型会照着写对象；旧实现把 9 个入口全判 ``bad_string_element`` 丢掉
+    （hcp 2026-12-14，entryPoints 最终为空）。这里只取 ``path``，并记一条
+    ``entry_point_coerced``；仍然拿不到路径的元素继续按原样 isolate。
+    """
+    if not isinstance(raw, list):
+        _issue(issues, path, "null_field" if raw is None else "bad_type")
+        return []
+    out: list[str] = []
+    for index, value in enumerate(raw):
+        if isinstance(value, str) and value.strip():
+            out.append(value)
+            continue
+        candidate = value.get("path") if isinstance(value, dict) else None
+        if isinstance(candidate, str) and candidate.strip():
+            out.append(candidate.strip())
+            _issue(issues, f"{path}[{index}]", "entry_point_coerced", "coerce")
+            continue
+        _issue(issues, f"{path}[{index}]", "bad_string_element")
     return out
 
 
