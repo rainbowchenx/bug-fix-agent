@@ -564,3 +564,53 @@ def test_branch_collision_appends_sequence(tmp_path):
     assert _unique_branch((repo,), base) == f"{base}-2"
     git(repo, "branch", f"{base}-2")
     assert _unique_branch((repo,), base) == f"{base}-3"
+
+
+def test_submodule_checked_out_at_another_commit_is_refused(tmp_path):
+    """父仓 gitlink 决定 worktree 检出哪个提交；源仓检出在别处时必须拒绝，而不是白跑一轮。"""
+    from bugfix_contracts.code_knowledge import RepoRoot
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+
+    source, remote = tmp_path / "source", tmp_path / "remote"
+    init_repo(source, "route.ts", "export const route = 404;\n")
+    init_repo(remote, "index.ts", "export const component = 0;\n")
+    git(source, "-c", "protocol.file.allow=always", "submodule", "add", str(remote), "player")
+    git(source, "commit", "-am", "Add player submodule")
+    (source / "player" / "index.ts").write_text("export const component = 1;\n", encoding="utf-8")
+    git(source / "player", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-am", "drift")
+
+    with pytest.raises(ValueError, match="checked out at"):
+        BatchWorktree.open(source, tmp_path / "art", [RepoRoot(path=".")], create=True,
+                           resume=False, targets=(Path("player/index.ts"),))
+
+    assert git(source, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_cross_repo_change_is_flagged_for_manual_contract_review(tmp_path):
+    """多仓联动的票：各仓检查独立执行，跨仓契约平台验证不了，报告里要写明。"""
+    from bugfix_contracts.code_knowledge import RepoRoot
+    from bugfix_contracts.repair import AttemptRecord, REPAIR_SCHEMA_VERSION
+    from bugfix_platform.agents.analyst.attempt import _deliver_batch_ticket
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+
+    source = tmp_path / "source"
+    init_repo(source / "client", "src/a.ts", "export const a = 1;\n")
+    init_repo(source / "service", "src/b.ts", "export const b = 1;\n")
+    batch = BatchWorktree.open(
+        source, tmp_path / "art", [RepoRoot(path="client"), RepoRoot(path="service")],
+        create=True, resume=False, targets=(Path("client/src/a.ts"), Path("service/src/b.ts")),
+    )
+    bases = batch.heads()
+    (batch.root / "client" / "src" / "a.ts").write_text("export const a = 2;\n", encoding="utf-8")
+    (batch.root / "service" / "src" / "b.ts").write_text("export const b = 2;\n", encoding="utf-8")
+    attempt = AttemptRecord(schemaVersion=REPAIR_SCHEMA_VERSION, attemptId="a1", defectId="D1",
+                            execution="completed", resolution="analysis_only")
+
+    _, entry = _deliver_batch_ticket(
+        batch, bases, None, attempt, {"suggestedVerify": {"steps": ["existing"]}},
+    )
+
+    steps = entry["suggestedVerify"]["steps"]
+    assert steps[0] == "existing"
+    assert any("跨 2 个仓" in step and "client" in step and "service" in step for step in steps)

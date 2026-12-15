@@ -267,3 +267,53 @@ def test_identical_startup_failure_is_blocked_not_preexisting(tmp_path):
     cmd = VerifyCommand(id="lint", kind="lint", command="bugfix-no-such-linter src")
     run = command_check(cmd, checkout, source, tmp_path / "scratch")
     assert run.result == "blocked"
+
+
+def test_nested_packages_are_found_without_a_root_manifest(tmp_path: Path):
+    """Electron 客户端常见形态：仓根没有 package.json，electron/ 与 web/ 各一个包。"""
+    repo = tmp_path / "client"
+    for name, scripts in (("electron", {"type-check": "tsc --noEmit"}),
+                          ("web", {"lint": "eslint src", "type-check": "vue-tsc --noEmit"})):
+        package = repo / name
+        (package / "src").mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({
+            "name": name, "private": True, "scripts": scripts, "devDependencies": {"eslint": "^9"},
+        }), encoding="utf-8")
+        (package / "src" / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (repo / "common").mkdir()
+    (repo / "common" / "type.ts").write_text("export enum E { a }\n", encoding="utf-8")
+
+    commands = detect_verify_commands(tmp_path, [repo])
+
+    assert _shape(commands) == [
+        ("compile", "npm run type-check", "client", "electron"),
+        ("lint", "npm run lint", "client", "web"),
+        ("compile", "npm run type-check", "client", "web"),
+    ]
+
+
+def test_nested_packages_are_ignored_when_a_root_manifest_exists(tmp_path: Path):
+    """有根清单的仓行为不变：嵌套包不会被凭空当成 workspace。"""
+    repo = _repo(tmp_path, scripts={"lint": "eslint src"}, dev={"eslint": "^9"})
+    nested = repo / "examples" / "demo"
+    (nested / "src").mkdir(parents=True)
+    (nested / "package.json").write_text(json.dumps({
+        "name": "demo", "scripts": {"lint": "eslint src"}, "devDependencies": {"eslint": "^9"},
+    }), encoding="utf-8")
+
+    commands = detect_verify_commands(tmp_path, [repo])
+
+    assert _shape(commands) == [("lint", "npm run lint", "app", ".")]
+
+
+def test_nested_git_repository_is_not_treated_as_a_package(tmp_path: Path):
+    repo = tmp_path / "client"
+    (repo / "src").mkdir(parents=True)
+    nested = repo / "vendor"
+    (nested / "src").mkdir(parents=True)
+    (nested / ".git").mkdir()
+    (nested / "package.json").write_text(json.dumps({
+        "name": "vendor", "scripts": {"lint": "eslint src"}, "devDependencies": {"eslint": "^9"},
+    }), encoding="utf-8")
+
+    assert detect_verify_commands(tmp_path, [repo]) == []

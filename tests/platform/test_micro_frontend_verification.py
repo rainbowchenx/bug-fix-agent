@@ -392,3 +392,70 @@ exports.compile = text => ({errors:text.includes('Vue2Error') ? ['vue2 error'] :
     runs = check(project, [(CHILD, "x.vue")], baseline=base)
     assert runs[0].result == "failed"
     assert "vue2 error" in Path(runs[0].logRef).read_text(encoding="utf8")
+
+
+def test_config_field_reference_is_staged(project):
+    """``babelOptions.configFile`` 这类配置字段引用的本地文件也要补进 worktree。"""
+    from bugfix_platform.agents.analyst.check_environment import eslint_helpers
+
+    _, checkout, source = project
+    write(source, "eslint.config.mjs",
+          "export default {parserOptions:{babelOptions:{configFile:'./babel.config.js'}}};")
+    write(source, "babel.config.js", "module.exports = {};")
+
+    with eslint_helpers(source, checkout):
+        assert (checkout / "babel.config.js").is_file()
+    assert not (checkout / "babel.config.js").exists()
+
+
+def test_untracked_config_itself_is_staged(project):
+    """配置本身不在版本库里时，worktree 里连 ESLint 都起不来，必须连配置一起补。"""
+    from bugfix_platform.agents.analyst.check_environment import eslint_helpers
+
+    _, checkout, source = project
+    (checkout / "eslint.config.mjs").unlink()
+
+    with eslint_helpers(source, checkout):
+        assert (checkout / "eslint.config.mjs").is_file()
+        assert (checkout / "build/eslint-plugins/env.js").is_file()
+    assert not (checkout / "eslint.config.mjs").exists()
+    assert not (checkout / "build").exists()
+
+
+def test_dependency_reference_is_never_staged(project):
+    """依赖走目录联接；往联接里写等于改源仓，引用到 node_modules 一律不搬。"""
+    from bugfix_platform.agents.analyst.check_environment import eslint_helpers
+
+    _, checkout, source = project
+    write(source, "eslint.config.mjs", "import './node_modules/evil.js';\nexport default [];")
+    write(source, "node_modules/evil.js", "module.exports = {};")
+
+    with eslint_helpers(source, checkout):
+        assert not (checkout / "node_modules/evil.js").exists()
+
+
+def test_command_whose_file_glob_misses_the_change_is_not_selected(project):
+    """只对 .py 生效的编译命令不该被一次 .vue 改动选中（实测两侧都会 blocked）。"""
+    from bugfix_platform.agents.analyst.verify import check_scope
+
+    knowledge, _, source = project
+    knowledge.verifyCommands = [VerifyCommand(
+        id="compile", kind="compile", command="python -B -m compileall -q", files="**/*.py",
+    )]
+
+    _, selected = check_scope(knowledge, source, [(CHILD, "x.vue")])
+
+    assert not any(command.kind == "compile" for command, _ in selected)
+
+
+def test_python_compile_command_is_machine_independent(tmp_path):
+    """命令会被持久化进 code-knowledge.json，不能写死某台机器的解释器路径。"""
+    import sys
+
+    from bugfix_platform.agents.cartographer.verify import _python_command
+
+    command = _python_command(tmp_path, tmp_path, [tmp_path / "a.py"])
+
+    assert command is not None
+    assert sys.executable not in command.command
+    assert command.command.startswith("python ")

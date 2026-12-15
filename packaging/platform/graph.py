@@ -523,13 +523,76 @@ def _collect_workspace_problems(repo: Path, relative: Path, source: Path,
         head = _git(repo, "rev-parse", "HEAD").strip()
     except RuntimeError:
         return
-    for child in _gitlinks(repo, head):
+    for child, commit in _gitlinks(repo, head).items():
         child_repo = repo / child
         child_relative = relative / child
         if not child_repo.resolve().is_relative_to(source.resolve()) or not _repo_root(child_repo):
             problems.append(f"{child_relative.as_posix()} 子模块未初始化：git submodule update --init")
             continue
+        try:
+            checked_out = _git(child_repo, "rev-parse", "HEAD").strip()
+        except RuntimeError:
+            checked_out = ""
+        if checked_out and checked_out != commit:
+            # 交付闸门按父仓 gitlink 开 worktree，Agent-2/3 读的却是源仓工作树。
+            # 两者不一致时，分析过的文件在 worktree 里可能不存在，整轮模型开销会白花。
+            problems.append(
+                f"{child_relative.as_posix()} 子模块检出的提交 {checked_out[:12]} 与父仓记录的 "
+                f"{commit[:12]} 不一致：先 git submodule update 或提交指针"
+            )
         _collect_workspace_problems(child_repo, child_relative, source, problems, depth + 1)
+
+
+def _preflight_dependencies(params: dict[str, Any]) -> list[str]:
+    """检查工具不可用的问题清单；空列表 = 可以跑。
+
+    项目检查靠仓内的 ``node_modules``。工具找不到时，建图试跑和交付检查都会以
+    「受阻」收场，整轮 Agent-2/Agent-3 的模型开销会白花（led 两个仓实测如此）。
+    这里按命令发现的同一套规则取出候选命令，展开 ``npm run`` 后的首词工具，
+    再用 ``tool_available`` 判一次——只拦「确实跑不起来」的命令，不凭 node_modules
+    是否存在下结论。
+    """
+    if not params.get("apply_fix"):
+        return []
+    source = _preflight_source(params)
+    if source is None:
+        return []
+    from bugfix_platform.agents.cartographer.detect import NoGitRepoError, discover_repo_roots
+    from bugfix_platform.agents.cartographer.verify import (
+        detect_verify_commands, expand_scripts, tool_available,
+    )
+
+    try:
+        roots = discover_repo_roots(source)
+    except NoGitRepoError:
+        return []
+    micro = params.get("cartography_profile") == "micro_frontend"
+    commands = detect_verify_commands(source, [source / root.path for root in roots],
+                                      micro_frontend=micro)
+    problems: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for command in commands:
+        repo = source if command.repoPath in {"", "."} else source / command.repoPath
+        cwd = repo / command.cwd
+        if not cwd.is_dir():
+            continue
+        expanded = expand_scripts(command.command, cwd)
+        parts = expanded.split()
+        if not parts:
+            continue
+        tool = parts[0].strip('"')
+        if tool in {"npm", "pnpm", "yarn", "bun"} or tool_available(tool, cwd, repo_root=repo):
+            continue
+        key = (command.repoPath, command.cwd, tool)
+        if key in seen:
+            continue
+        seen.add(key)
+        where = (Path(command.repoPath) / command.cwd).as_posix()
+        problems.append(
+            f"{where} 的检查命令 `{command.command}` 缺少工具 {tool}：先在该目录安装依赖"
+            "（否则改码后的这项检查会以受阻收场）"
+        )
+    return problems
 
 
 def _preflight_workspace(params: dict[str, Any]) -> list[str]:
@@ -601,6 +664,18 @@ def run_workflow(state: NexasState) -> dict[str, Any]:
             "工作区不干净，已中止（未调用任何模型）",
             f"{detail}\n\n处理方式：git commit 或 git stash 这些改动后重跑；"
             "未跟踪文件不影响，无需处理。",
+        )
+
+    try:
+        missing = _preflight_dependencies(params)
+    except Exception as err:  # noqa: BLE001
+        return _failure(f"前置检查失败：{err}")
+    if missing:
+        detail = "\n".join(f"  · {p}" for p in missing)
+        return _failure(
+            "检查环境不完整，已中止（未调用任何模型）",
+            f"{detail}\n\n处理方式：在对应目录安装依赖后重跑；"
+            "不授权改码（apply_fix）的运行不做这项检查。",
         )
 
     try:

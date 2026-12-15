@@ -313,6 +313,15 @@ class BatchWorktree:
                 raise ValueError(f"Initialize the local Git submodule before running Agent3: {relative}")
             elif _git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").strip():
                 raise ValueError(f"Commit or set aside tracked changes before applying fixes: {relative}")
+            elif (checked_out := _git(repo, "rev-parse", "HEAD").strip()) != head:
+                # 子模块内容干净，但检出在另一个提交上：父仓 gitlink 决定 batch worktree
+                # 检出哪个提交，Agent-2/3 读的却是源仓工作树。分析过的文件在 worktree 里
+                # 可能根本不存在，交付前才会以 baseline differs 拒掉整票。
+                raise ValueError(
+                    f"Submodule {relative.as_posix()} is checked out at {checked_out[:12]} but the parent "
+                    f"records {head[:12]}; the batch worktree would not contain the analyzed files. "
+                    "Run 'git submodule update' or commit the pointer before running Agent3."
+                )
             locations[relative] = head
             for child, commit in _gitlinks(repo, head).items():
                 register(relative / child, commit)

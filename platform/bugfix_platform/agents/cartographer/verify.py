@@ -115,6 +115,29 @@ def workspace_dirs(repo: Path, pkg: dict) -> list[Path]:
     return [p for p in found if p not in excluded]
 
 
+def nested_package_dirs(repo: Path, *, depth: int = 2) -> list[Path]:
+    """仓根没有 package.json 时的兜底：浅层找嵌套包。
+
+    只在「仓根既没有 package.json、也没有 pnpm-workspace.yaml」时使用，所以不会改变
+    已有根清单的仓的行为。跳过依赖 / 产物 / 隐藏目录，也跳过嵌套 git 仓——那是另一个
+    仓根，不是这个仓的包。
+    """
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(repo):
+        current = Path(dirpath)
+        level = len(current.relative_to(repo).parts)
+        if level >= depth:
+            dirnames[:] = []
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in _SKIP_DIRS and not name.startswith(".")
+            and not (current / name / ".git").exists()
+        ]
+        if level and "package.json" in filenames:
+            found.append(current)
+    return sorted(found)
+
+
 def _package_manager(pkg_dir: Path, repo: Path) -> str:
     for directory in dict.fromkeys((pkg_dir, repo)):
         package = _read_json(directory / "package.json") or {}
@@ -275,11 +298,17 @@ def _config_commands(pkg_dir: Path, *, repo: Path, root: Path, files: list[Path]
 
 
 def _python_command(repo: Path, root: Path, files: list[Path]) -> Optional[VerifyCommand]:
-    """Python 仓：用当前解释器逐文件做字节码编译检查，``-B`` 不写 .pyc。"""
+    """Python 仓：逐文件做字节码编译检查，``-B`` 不写 .pyc。
+
+    命令里不能写死 ``sys.executable``：它会被持久化进 ``code-knowledge.json``，
+    换一台机器或换一个虚拟环境就指向不存在的解释器（实测存下过
+    ``…\\.langgraph\\agents\\<uuid>\\venv\\Scripts\\python.exe``）。改用 ``python``，
+    由 ``process_env()`` 把项目本地 ``.bin`` 优先的 PATH 交给子进程解析。
+    """
     if not any(f.suffix == ".py" for f in files):
         return None
     return VerifyCommand(
-        id="compile", kind="compile", command=f'"{sys.executable}" -B -m compileall -q',
+        id="compile", kind="compile", command="python -B -m compileall -q",
         repoPath=_rel(repo, root), cwd=".", source="config", note="python bytecode compile",
         files="**/*.py",
     )
@@ -362,12 +391,17 @@ def detect_verify_commands(work_dir: Path | str, repos: list[Path], *,
         pkg = _read_json(repo / "package.json")
         files = list(_walk_sources(repo))
         if pkg or (repo / "pnpm-workspace.yaml").is_file():
-            for pkg_dir in workspace_dirs(repo, pkg or {}):
-                script_cmds = _package_commands(pkg_dir, repo=repo, root=root, micro_frontend=micro_frontend)
-                covered = {c.kind for c in script_cmds}
-                out.extend(script_cmds)
-                out.extend(c for c in _config_commands(pkg_dir, repo=repo, root=root, files=files)
-                           if c.kind not in covered)
+            package_dirs = workspace_dirs(repo, pkg or {})
+        else:
+            # 没有根清单的仓（Electron 客户端常见：electron/ 与 web/ 各一个包），
+            # 否则仓内所有项目检查都发现不到，改码后只剩平台自带的语法检查。
+            package_dirs = nested_package_dirs(repo)
+        for pkg_dir in package_dirs:
+            script_cmds = _package_commands(pkg_dir, repo=repo, root=root, micro_frontend=micro_frontend)
+            covered = {c.kind for c in script_cmds}
+            out.extend(script_cmds)
+            out.extend(c for c in _config_commands(pkg_dir, repo=repo, root=root, files=files)
+                       if c.kind not in covered)
         py = _python_command(repo, root, files)
         if py is not None and "compile" not in {c.kind for c in out if c.repoPath == py.repoPath}:
             out.append(py)

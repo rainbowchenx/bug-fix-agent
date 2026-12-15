@@ -197,3 +197,91 @@ def test_resume_without_report_is_not_blocked(tmp_path, graph_ns):
     assert graph_ns["_preflight_workspace"](
         {"action": "resume", "artifact_dir": str(root), "apply_fix": True}
     ) == []
+
+
+def test_submodule_checked_out_at_another_commit_blocks(tmp_path, graph_ns):
+    """子模块内容干净但检出在另一个提交上：worktree 会按父仓 gitlink 检出，分析结论落不了地。"""
+    source = _with_submodule(tmp_path)
+    (source / "player" / "player.ts").write_text("export const x = 2;\n", encoding="utf-8")
+    git(source / "player", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-am", "drift")
+
+    problems = graph_ns["_preflight_workspace"](
+        {"action": "run", "work_dir": str(source), "apply_fix": True}
+    )
+
+    assert len(problems) == 1, problems
+    assert "player" in problems[0]
+    assert "不一致" in problems[0]
+
+
+def _package_repo(tmp_path: Path, name: str = "client") -> Path:
+    repo = tmp_path / name
+    (repo / "web" / "src").mkdir(parents=True)
+    (repo / "web" / "package.json").write_text(json.dumps({
+        "name": "web", "scripts": {"type-check": "vue-tsc --noEmit"},
+        "devDependencies": {"vue-tsc": "^2"},
+    }), encoding="utf-8")
+    (repo / "web" / "src" / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    init_repo(repo, "README.md", "client\n")
+    return repo
+
+
+def test_missing_dependencies_block_before_any_model_call(tmp_path, monkeypatch, graph_ns):
+    """依赖没装时，建图试跑和交付检查都会受阻；别等跑完模型才发现。"""
+    repo = _package_repo(tmp_path)
+    batch = tmp_path / "defect-batch.json"
+    batch.write_text("{}", encoding="utf-8")
+
+    def boom(**_kwargs):
+        raise AssertionError("模型工作流不该被调用")
+
+    monkeypatch.setattr("bugfix_platform.workflow.run_three_agent_workflow", boom)
+
+    out = graph_ns["run_workflow"]({"input": json.dumps({
+        "action": "run", "work_dir": str(repo), "defect_batch": str(batch), "apply_fix": True,
+    })})
+
+    assert out["ok"] is False
+    assert "检查环境不完整" in out["summary"]
+    assert "未调用任何模型" in out["summary"]
+    assert "vue-tsc" in out["result"] and "安装依赖" in out["result"]
+
+
+def test_installed_tool_passes(tmp_path, graph_ns):
+    repo = _package_repo(tmp_path)
+    binary = repo / "web" / "node_modules" / ".bin"
+    binary.mkdir(parents=True)
+    (binary / "vue-tsc.cmd").write_text("@echo off\n", encoding="utf-8")
+
+    assert graph_ns["_preflight_dependencies"](
+        {"action": "run", "work_dir": str(repo), "apply_fix": True}
+    ) == []
+
+
+def test_package_without_check_commands_is_not_a_problem(tmp_path, graph_ns):
+    """只声明依赖、没有任何检查命令的包不算环境问题（nexas 用例就是这种仓）。"""
+    repo = tmp_path / "plain"
+    init_repo(repo, "src/app.ts", "export const app = 1;\n")
+    (repo / "package.json").write_text(json.dumps({
+        "name": "x", "dependencies": {"electron": "1"},
+    }), encoding="utf-8")
+
+    assert graph_ns["_preflight_dependencies"](
+        {"action": "run", "work_dir": str(repo), "apply_fix": True}
+    ) == []
+
+
+def test_missing_dependencies_are_ignored_without_apply_fix(tmp_path, graph_ns):
+    repo = _package_repo(tmp_path)
+
+    assert graph_ns["_preflight_dependencies"]({"action": "run", "work_dir": str(repo)}) == []
+
+
+def test_repo_without_manifest_is_not_a_dependency_problem(tmp_path, graph_ns):
+    repo = tmp_path / "plain"
+    init_repo(repo, "src/app.ts", "export const app = 1;\n")
+
+    assert graph_ns["_preflight_dependencies"](
+        {"action": "run", "work_dir": str(repo), "apply_fix": True}
+    ) == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -306,3 +307,100 @@ def test_unexecutable_check_is_recorded_and_blocks_delivery(tmp_path: Path, monk
     blocked = [c for c in ticket.suggestedVerify.commands if c["result"] == "blocked"]
     assert blocked and blocked[0]["coverage"] == "syntax"
     assert any("not executed" in step and "parser not found" in step for step in ticket.suggestedVerify.steps)
+
+
+def _scope_knowledge(source: Path, commands: list[VerifyCommand]) -> object:
+    from bugfix_contracts.code_knowledge import CodeKnowledge, RepoRoot
+
+    return CodeKnowledge(
+        schemaVersion="0.4.0", productLine="x", workDir=str(source), partial=False,
+        generatedAt="2026-01-01T00:00:00Z", repoRoots=[RepoRoot(path=".")],
+        cartographyProfile="electron_node", verifyCommands=commands,
+    )
+
+
+def test_shared_directory_outside_the_package_is_covered_by_tsconfig_include(tmp_path: Path):
+    """仓根的共享目录被包的 tsconfig include 时，类型检查仍要选中（cwd 包含判断会漏）。"""
+    from bugfix_platform.agents.analyst.verify import check_scope
+
+    source = tmp_path / "source"
+    (source / "web" / "src").mkdir(parents=True)
+    (source / "common").mkdir()
+    (source / "web" / "src" / "a.ts").write_text(GOOD, encoding="utf-8")
+    (source / "common" / "type.ts").write_text(GOOD, encoding="utf-8")
+    (source / "web" / "tsconfig.app.json").write_text(json.dumps({
+        "include": ["src/**/*", "../common/*"],
+    }), encoding="utf-8")
+    command = VerifyCommand(id="compile@web", kind="compile", command="npm run type-check",
+                            repoPath=".", cwd="web", source="script")
+    knowledge = _scope_knowledge(source, [command])
+
+    _, selected = check_scope(knowledge, source, [(".", "common/type.ts")])
+
+    assert [(cmd.kind, cmd.cwd, paths) for cmd, paths in selected] == [("compile", "web", [])]
+
+
+def test_file_outside_every_package_stays_uncovered_without_tsconfig_proof(tmp_path: Path):
+    from bugfix_platform.agents.analyst.verify import check_scope
+
+    source = tmp_path / "source"
+    (source / "web" / "src").mkdir(parents=True)
+    (source / "common").mkdir()
+    (source / "common" / "type.ts").write_text(GOOD, encoding="utf-8")
+    (source / "web" / "tsconfig.json").write_text(json.dumps({"include": ["src"]}), encoding="utf-8")
+    command = VerifyCommand(id="compile@web", kind="compile", command="npm run type-check",
+                            repoPath=".", cwd="web", source="script")
+    knowledge = _scope_knowledge(source, [command])
+
+    _, selected = check_scope(knowledge, source, [(".", "common/type.ts")])
+
+    assert selected == []
+
+
+def test_lint_is_not_selected_for_a_file_outside_its_directory(tmp_path: Path):
+    """只有类型检查按 tsconfig 扩覆盖；逐文件 lint 不能越出命令目录。"""
+    from bugfix_platform.agents.analyst.verify import check_scope
+
+    source = tmp_path / "source"
+    (source / "web" / "src").mkdir(parents=True)
+    (source / "common").mkdir()
+    (source / "common" / "type.ts").write_text(GOOD, encoding="utf-8")
+    (source / "web" / "tsconfig.json").write_text(json.dumps({"include": ["src", "../common/*"]}),
+                                                  encoding="utf-8")
+    lint = VerifyCommand(id="lint@web", kind="lint", command="eslint src", repoPath=".", cwd="web")
+    knowledge = _scope_knowledge(source, [lint])
+
+    _, selected = check_scope(knowledge, source, [(".", "common/type.ts")])
+
+    assert selected == []
+
+
+def test_frozen_baseline_is_the_before_side_for_every_profile(tmp_path: Path):
+    """非微前端也用冻结输入副本做「改动前」，多仓联动时源仓被改动不会带偏基准。"""
+    import sys
+
+    from bugfix_contracts.code_knowledge import CodeKnowledge, RepoRoot
+    from bugfix_platform.agents.analyst.verify import platform_checks
+
+    probe = tmp_path / "probe.py"
+    probe.write_text("import os\nprint(os.getcwd())\n", encoding="utf-8")
+    source, base, checkout = (tmp_path / name for name in ("source", "base", "checkout"))
+    for root in (source, base, checkout):
+        (root / "src").mkdir(parents=True)
+        (root / "package.json").write_text('{"name":"x"}', encoding="utf-8")
+        (root / "src" / "a.js").write_text("export const a = 1;\n", encoding="utf-8")
+    (checkout / "src" / "a.js").write_text("export const a = 2;\n", encoding="utf-8")
+    knowledge = CodeKnowledge(
+        schemaVersion="0.4.0", productLine="x", workDir=str(source), partial=False,
+        generatedAt="2026-01-01T00:00:00Z", repoRoots=[RepoRoot(path=".")],
+        cartographyProfile="device_web",
+        verifyCommands=[VerifyCommand(id="lint", kind="lint",
+                                      command=f'"{sys.executable}" "{probe}"', repoPath=".", cwd=".")],
+    )
+
+    runs = platform_checks(knowledge, checkout, source, [(".", "src/a.js")],
+                           tmp_path / "scratch", baseline=base)
+
+    log = Path(runs[-1].logRef).read_text(encoding="utf-8")
+    assert str(base) in log.split("== after")[0]
+    assert str(source) not in log.split("== after")[0].split("== before")[1]

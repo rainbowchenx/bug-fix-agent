@@ -1385,6 +1385,15 @@ def _deliver_batch_ticket(
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     entry["baselineShas"] = bases
     attempt = attempt.model_copy(update={"baselineShas": bases})
+    owners = sorted({owner.as_posix() for owner, _ in batch.changes().values()})
+    if len(owners) > 1:
+        # 各仓检查独立执行，跨仓契约（接口字段、IPC、版本依赖）平台验证不了。
+        verify = dict(entry.get("suggestedVerify") or {})
+        verify["steps"] = [
+            *(verify.get("steps") or []),
+            f"本票改动跨 {len(owners)} 个仓（{', '.join(owners)}）：各仓检查独立执行，跨仓契约需人工核对",
+        ]
+        entry["suggestedVerify"] = verify
     patch = attempt.patchSet
     if patch is None or not patch.patches:
         return attempt, entry

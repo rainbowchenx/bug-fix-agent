@@ -14,6 +14,7 @@ JS / TS / Vue 基础语法检查。worktree 里没有 node_modules，检查期�
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -353,6 +354,119 @@ def _command_root(root: Path, command: VerifyCommand) -> Path:
     return base / command.cwd
 
 
+def _glob_matches(pattern: str, name: str) -> bool:
+    """改动文件是否可能被 ``cwd.glob(pattern)`` 选中。
+
+    保守取向：宁可多选一条命令，也不能把真正覆盖到改动文件的检查漏掉。
+    ``fnmatch`` 的 ``*`` 会跨目录，所以 ``**/*.py`` 能匹配 ``a/b.py``；
+    顶层文件靠去掉 ``**/`` 前缀补上。
+    """
+    return fnmatch.fnmatchcase(name, pattern) or (
+        pattern.startswith("**/") and fnmatch.fnmatchcase(name, pattern[3:])
+    )
+
+
+def _strip_json_comments(text: str) -> str:
+    """tsconfig 允许注释；按字符串感知的方式去掉，避免把 ``"http://…"`` 截断。"""
+    out: list[str] = []
+    index, size = 0, len(text)
+    quote = ""
+    while index < size:
+        char = text[index]
+        if quote:
+            out.append(char)
+            if char == "\\" and index + 1 < size:
+                out.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            out.append(char)
+            index += 1
+            continue
+        if char == "/" and index + 1 < size and text[index + 1] == "/":
+            while index < size and text[index] != "\n":
+                index += 1
+            continue
+        if char == "/" and index + 1 < size and text[index + 1] == "*":
+            index += 2
+            while index + 1 < size and not (text[index] == "*" and text[index + 1] == "/"):
+                index += 1
+            index += 2
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _read_jsonc(path: Path) -> dict | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for candidate in (text, _strip_json_comments(text)):
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def _tsconfig_patterns(package: Path) -> list[str] | None:
+    """包内 tsconfig 声明的 ``include`` / ``files`` 通配（相对 tsconfig 所在目录）。"""
+    patterns: list[str] = []
+    found = False
+    for config in sorted(package.glob("tsconfig*.json")):
+        data = _read_jsonc(config)
+        if data is None:
+            continue
+        found = True
+        for key in ("include", "files"):
+            value = data.get(key)
+            if isinstance(value, list):
+                patterns.extend(item for item in value if isinstance(item, str))
+    return patterns if found else None
+
+
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """TypeScript 风格的通配：``**/`` 匹配零层或多层目录，``*`` 不跨目录。"""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
+            parts.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(parts))
+
+
+def _covered_by_tsconfig(package: Path, name: str, scope: str) -> bool:
+    """改动文件不在命令的 cwd 下，但被该包的 tsconfig 显式纳入（例如 ``../common/*``）。"""
+    if not package.is_dir():
+        return False
+    patterns = _tsconfig_patterns(package)
+    if not patterns:
+        return False
+    relative = os.path.relpath(name, scope).replace("\\", "/")
+    return any(_glob_regex(pattern).fullmatch(relative) for pattern in patterns)
+
+
 def check_scope(
     knowledge: CodeKnowledge, source: Path, changed: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], list[tuple[VerifyCommand, list[str]]]]:
@@ -385,8 +499,23 @@ def check_scope(
             raise ValueError("check directory outside repository")
         paths = sorted({Path(name).relative_to(scope).as_posix() for repo, name in mapped
                         if repo == command.repoPath and Path(name).is_relative_to(scope)})
+        outside: list[str] = []
+        if command.kind == "compile":
+            # 包外的共享目录（Electron 客户端常见：仓根的 common/ 被两个包引用）不在
+            # cwd 下，按目录包含判断会漏掉它的类型检查。tsconfig 显式 include 到就选。
+            package = source / command.repoPath / scope
+            outside = sorted(
+                name for repo, name in mapped
+                if repo == command.repoPath and not Path(name).is_relative_to(scope)
+                and _covered_by_tsconfig(package, name, scope.as_posix())
+            )
+        if command.files:
+            # expand() 会按 cwd.glob(command.files) 取文件。改动文件一个都不匹配时，
+            # 这条命令与本次补丁无关——实测 **/*.py 会被一次 .vue 改动选中，
+            # 然后在源仓侧撞 Windows 命令行长度上限、在 worktree 侧报 no file matches。
+            paths = [name for name in paths if _glob_matches(command.files, name)]
         key = (command.repoPath, command.cwd, command.kind, command.command, command.files)
-        if paths and key not in seen:
+        if (paths or outside) and key not in seen:
             selected.append((command, paths))
             seen.add(key)
     return mapped, selected
@@ -427,7 +556,7 @@ def preview_checks(knowledge: CodeKnowledge, checkout: Path, source: Path,
                 info = command.model_dump(include={"repoPath", "cwd", "command", "kind", "trial"})
                 info["files"] = paths
                 flags = scoped_flags(command)
-                if flags is not None:
+                if flags is not None and paths:
                     cwd = _command_root(checkout, command)
                     project = checkout / command.repoPath
                     key = (cwd, command.command, paths[0], probe_stamp(
@@ -456,7 +585,8 @@ def platform_checks(
 ) -> list[VerificationRun]:
     """Compare a candidate to this ticket's frozen input, borrowing tools only from source."""
     micro = knowledge.cartographyProfile == "micro_frontend"
-    before = baseline if micro and baseline is not None else source
+    # 冻结输入副本比实时源仓可靠：多仓联动时中途有人改过任一仓，前后对比的基准会漂。
+    before = baseline if baseline is not None and baseline.is_dir() else source
     mapped, selected = check_scope(knowledge, source, changed)
     runs = []
     with ExitStack() as stack:
