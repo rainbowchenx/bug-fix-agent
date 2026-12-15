@@ -933,3 +933,35 @@ def test_prompt_gives_genuinely_weak_tickets_priority(tmp_path: Path):
     assert '"defectId": "EMPTY"' in prompt  # 真弱票一定在
     assert '"defectId": "S0"' in prompt
     assert f'"defectId": "S{MAX_PROMPT_TICKETS}"' not in prompt
+
+
+def test_map_prompt_distinguishes_known_missing_and_ambiguous_navigation(tmp_path):
+    from bugfix_contracts.code_knowledge import Architecture, VerifyCommand
+
+    for profile in ("micro_frontend", "device_web", "electron_node"):
+        baseline = _knowledge_with_matches(tmp_path, [])
+        baseline.cartographyProfile = profile
+        baseline.architecture = Architecture(
+            entryPoints=["src/main.js"],
+            modules=[{"id": "shared", "path": "src/common", "shared": True},
+                     {"id": "desktop", "path": "src/pc/Preview"},
+                     {"id": "mobile", "path": "src/mobile/Preview"}],
+        )
+        baseline.verifyCommands = [VerifyCommand(id="lint", command="eslint src/", kind="lint")]
+        req = CartographyRequest(str(tmp_path), _batch(), baseline, map_only=True,
+                                 module_focus=(("Common", 4), ("Preview", 3), ("Absent", 1)))
+
+        def coverage():
+            text = _build_prompt(req)
+            assert "glitch" not in text and "D1" not in text
+            return json.loads(next(line.split(": ", 1)[1] for line in text.splitlines()
+                                   if line.startswith("mapCoverage: ")))
+
+        info = coverage()
+        assert info["entryPoints"] == 1 and info["checks"] == 1
+        assert info["focusMatches"] == {"Common": ["src/common"], "Preview": [
+            "src/pc/Preview", "src/mobile/Preview"], "Absent": []}
+        assert "src/main.js" in _build_prompt(req)
+        baseline.architecture.entryPoints = []
+        baseline.verifyCommands = []
+        assert coverage()["entryPoints"] == 0 and coverage()["checks"] == 0

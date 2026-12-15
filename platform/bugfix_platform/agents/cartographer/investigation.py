@@ -177,7 +177,7 @@ def investigate_groups(
         focus = tuple(sorted(modules.items(), key=lambda item: (-item[1], item[0]))[:8])
         # A changed map focus must not discard saved investigations for unselected tickets.
         map_key = hashlib.sha256(json.dumps(
-            ["map-v2", map_max_turns(req.max_turns), focus], ensure_ascii=False,
+            ["map-v3", map_max_turns(req.max_turns), focus], ensure_ascii=False,
         ).encode()).hexdigest()
         if req.project_mcp.full_access:
             try:
