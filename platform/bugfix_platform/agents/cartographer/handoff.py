@@ -364,7 +364,8 @@ def _merge_enrichment(
         # 模型校准过的命令（改写 / 新增）没有可信的试跑结果，合并后重新试跑一遍。
         merged = merge_verify_commands(list(baseline.verifyCommands), parsed["verifyCommands"])
         pending = [command for command in merged if command.trial is None]
-        checked = iter(trial_run(baseline.workDir, pending, timeout=_VERIFY_TRIAL_TIMEOUT) if pending else [])
+        options = {"micro_frontend": True} if baseline.cartographyProfile == "micro_frontend" else {}
+        checked = iter(trial_run(baseline.workDir, pending, timeout=_VERIFY_TRIAL_TIMEOUT, **options) if pending else [])
         data["verifyCommands"] = [
             (next(checked) if command.trial is None else command).model_dump() for command in merged
         ]

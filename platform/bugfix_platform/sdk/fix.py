@@ -14,6 +14,7 @@ from typing import Any, Callable, Literal, Optional
 
 from bugfix_contracts.analysis_report import SdkUsage
 from bugfix_contracts.defect_batch import BatchTicket
+from bugfix_platform.sdk.acceptance import acceptance_target
 from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.billing import record_cost
@@ -394,7 +395,11 @@ def _analysis_session_unavailable(error: Exception) -> bool:
 _FIX_SYSTEM_PROMPT = """You are Agent-3 fix editor. Run unattended. Never ask for approval or present options.
 Implement the selected recommendation directly. Respect the acceptance target and project
 conventions. Use the supplied projectChecks and stack to avoid unrelated tooling. The
-platform runs discovered checks. Do not start servers, install packages or run extra builds.
+platform runs discovered checks. Do not rerun lint, probe dependencies, download tools,
+start servers, install packages or run extra builds. A blocked check is not a product bug.
+The acceptance target may quote the failure to correct. Never reproduce it as the desired state.
+Check the trigger, the corrected result and a counterexample, not just the setup steps.
+If incompatible business outcomes remain plausible, do not edit and report the missing fact.
 Verify the reported trigger and expected behavior against the diff, including a negative
 case. Use an existing focused test when authorized. Report the test and result when run,
 and state any untested runtime behavior. Do not claim checks that did not run.
@@ -522,22 +527,18 @@ def _parse_semantic_review(texts: list[str]) -> dict[str, Any]:
     return {"status": "not_executed", "text": "semantic review not executed"}
 
 
-def _target(ticket: BatchTicket) -> str:
-    return next((part.strip() for part in (ticket.expected, ticket.observed, ticket.title)
-                 if part and part.strip()), "")
-
-
 def _ticket_goal(ticket: BatchTicket) -> str:
     return (
         f"defectId: {ticket.defectId}\ntitle: {ticket.title}\n"
         f"observed: {ticket.observed or ''}\nsteps: {ticket.steps or ''}\n"
-        f"expected: {ticket.expected or ''}\nacceptance target: {_target(ticket)}"
+        f"expected ({ticket.inputQuality.expectedRelevance}): {ticket.expected or ''}\n"
+        f"acceptance target: {acceptance_target(ticket)}"
     )
 
 
 def target_review_gap(ticket: BatchTicket, report: dict[str, Any], diff: str) -> str:
     """Require anchors from the current ticket and a real unified-diff hunk."""
-    target = " ".join(_target(ticket).split())
+    target = " ".join(acceptance_target(ticket).split())
     quote = report.get("targetQuote")
     quote = " ".join(quote.split()) if isinstance(quote, str) else ""
     if not quote or quote not in target or len(quote) < min(12, len(target)):

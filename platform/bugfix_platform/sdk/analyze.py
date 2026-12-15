@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from bugfix_contracts.analysis_report import AnalysisUsage, FormatRepairUsage, LocCandidate, ProposedFix, SuggestedVerify
 from bugfix_platform.sdk.billing import record_cost
 from bugfix_contracts.defect_batch import BatchTicket
+from bugfix_platform.sdk.acceptance import acceptance_target
 from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, Claim, Question
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
@@ -1238,6 +1239,12 @@ Evidence snippets prove quotation accuracy, not causality. External device effec
 measured latency and runtime CSS behavior remain conditional without observation.
 Use the effective ticket fields as the current report. The sourceDocument excerpts are historical context.
 Treat inferred, absent, or conflicting expectations as uncertain unless feedback explicitly confirms the target.
+The target can be a verbatim defect symptom. Correct that symptom, do not implement it.
+For imported test cases distinguish setup checks from the failing action. In proposedFix.summary
+state the trigger, observed failure and intended result; include actionable regression scenarios
+in suggestedVerify.steps. Preserve relevant requirements. If the goal is clear, proceed without
+asking. If contradictory requirements cannot be resolved from existing evidence, return
+needs_ticket_info or needs_design_input without a proposed fix. Do not guess business facts.
 Respect the current expected behavior, especially user-confirmed changes. Do not
 replace a confirmed removal requirement by fixing a different behavior. Separate
 incidental robustness findings from this ticket's causal claims. If requirements
@@ -1390,6 +1397,8 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         suffix = "User feedback: " + feedback
         if observed == suffix or observed.endswith("\n" + suffix):
             observed = observed.removesuffix(suffix).rstrip()
+    target = acceptance_target(t)
+    expected_context = f"reported expectation (check relevance): {t.expected}\n" if t.expected and target != t.expected else ""
     soft = req.routed.get("localization") or {}
     apply_flag = "true" if req.apply_fix else "false"
     cg = req.codegraph
@@ -1451,8 +1460,8 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"intentRationale: {(t.intentRationale or '')[:400]}\n"
         f"sourceDocument: {json.dumps(_ticket_source_context(t), ensure_ascii=False)}\n"
         f"inputQuality: {t.inputQuality.model_dump_json()}\n"
-        f"observed: {observed}\n"
-        f"CURRENT ACCEPTANCE TARGET: {t.expected}\n"
+        f"observed: {observed if observed != target else '(see target below)'}\n"
+        f"{expected_context}CURRENT ACCEPTANCE TARGET: {target}\n"
         f"steps: {t.steps}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"
         f"screenshots: {json.dumps(_offered_screenshots(req), ensure_ascii=False)}\n"

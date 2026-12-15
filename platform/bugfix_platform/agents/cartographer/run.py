@@ -153,7 +153,11 @@ def run_cartographer(
     # 改码后必须通过的检查命令：程序先发现并在源仓上试跑一次，结果随地图交给模型校准。
     repo_paths = [Path(work_dir) / rr.path for rr in repo_roots]
     trial_started = time.monotonic()
-    commands = trial_run(work_dir, detect_verify_commands(work_dir, repo_paths))
+    micro = profile == "micro_frontend"
+    commands = trial_run(
+        work_dir, detect_verify_commands(work_dir, repo_paths, micro_frontend=micro),
+        micro_frontend=micro,
+    )
     trial_seconds = time.monotonic() - trial_started
     baseline = validate_code_knowledge(
         {

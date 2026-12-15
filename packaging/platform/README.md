@@ -133,7 +133,9 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Skill 中说明 `npm run test:preview`、`pnpm lint` 等常用步骤。未提供用户 Skill 时继续禁用通用 Bash。提供 Skill 后，`apply_fix: false` 在指定的 `work_dir` 直接运行诊断命令，命令产生的修改留在用户目录。`apply_fix: true` 只在通过证据门槛后的批次 worktree 中执行修复命令。平台使用 Claude Code 原生命令执行和超时设置。
 
-报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。日志位于 `defects/<票号>/attempts/<attemptId>/checks/`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。平台记录到最终补丁的验证失败或环境阻塞时会停止交付，并保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
+报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。技能检查日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。平台记录到最终补丁的验证失败或环境阻塞时会停止交付，并保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
+
+使用 `cartography_profile=micro_frontend` 时，请将 `work_dir` 指向包含 `.gitmodules` 和根 `package.json` 的主项目。共享安装的子模块无需重复装包，独立包仍使用自己的配置。保留主仓本地依赖与 ESLint 插件。平台在验证期间按静态相对引用临时补齐 `build/eslint-plugins/` 中的 JS 辅助文件，检查结束后清理。可识别的直接 ESLint 命令按改动文件执行。无法确认覆盖范围的 ESLint 包装脚本会阻止自动提交。预检成功只表示配置可加载，文件被忽略或无法实际检查时不会凭预检结果提交。
 
 开启 `apply_fix: true` 后，平台无人值守运行。关键业务事实不足时记录缺口并继续其他票。目标和证据明确时，模型选定一个最小修复方案直接改码，无需人工确认。每票分析与每次改码各限时 1800 秒，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。补查和格式纠错共用分析时限。模型须引用当前票目标及补丁中的增删行并解释联系，证据不足时可在改码时限内补交一次只读复核。复核仍不完整的改动只保留诊断补丁。
 

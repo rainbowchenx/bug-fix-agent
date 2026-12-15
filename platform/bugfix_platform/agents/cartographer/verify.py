@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from bugfix_contracts.code_knowledge import VerifyCommand, VerifyTrial, mutating_reason
+from bugfix_platform.agents.cartographer.eslint import diagnostic, run_eslint, scoped_flags
 
 # npm 脚本名 → 检查类别。``build*`` / ``dev*`` / ``start`` / ``serve`` 不取。
 _SCRIPT_KINDS: dict[str, str] = {
@@ -176,7 +177,8 @@ def unsafe_reason(command: str, cwd: Path) -> Optional[str]:
     return mutating_reason(command) or mutating_reason(expand_scripts(command, cwd))
 
 
-def _package_commands(pkg_dir: Path, *, repo: Path, root: Path) -> list[VerifyCommand]:
+def _package_commands(pkg_dir: Path, *, repo: Path, root: Path,
+                      micro_frontend: bool = False) -> list[VerifyCommand]:
     """一个 package.json 所在目录能提供的检查命令。"""
     pkg = _read_json(pkg_dir / "package.json")
     if not pkg:
@@ -212,6 +214,13 @@ def _package_commands(pkg_dir: Path, *, repo: Path, root: Path) -> list[VerifyCo
             if "@vue/cli-service" in _deps(pkg) or _installed(pkg_dir, "@vue/cli-service"):
                 add("lint", "vue-cli-service lint --no-fix", source="script")
             continue
+        if (micro_frontend and kind == "lint" and body.startswith("eslint ")
+                and not scripts.get("pre" + name) and not scripts.get("post" + name)
+                and not unsafe_reason(body, pkg_dir)):
+            direct = VerifyCommand(id=name, kind=kind, command=body)
+            if scoped_flags(direct) is not None:
+                add(kind, body, source="script")
+                continue
         if _FIX_FLAG.search(body):
             # 带 --fix 的脚本不能经 npm run 调用（会把 --fix 一起跑掉）。脚本是
             # 「<工具> <参数>」这种直接形态时改为直接调工具并去掉 --fix，其余不取。
@@ -276,19 +285,85 @@ def _python_command(repo: Path, root: Path, files: list[Path]) -> Optional[Verif
     )
 
 
-def detect_verify_commands(work_dir: Path | str, repos: list[Path]) -> list[VerifyCommand]:
+def declared_modules(repo: Path) -> set[Path]:
+    manifest = repo / ".gitmodules"
+    if not manifest.is_file() or manifest.is_symlink():
+        return set()
+    paths = set()
+    for name in re.findall(r"^\s*path\s*=\s*(.+?)\s*$", manifest.read_text(
+            encoding="utf-8", errors="replace"), re.M):
+        rel = Path(name.strip('"').replace("\\", "/"))
+        if rel.parts and not rel.anchor and ".." not in rel.parts and (
+                repo / rel).resolve() == repo.resolve() / rel:
+            paths.add(rel)
+    return paths
+
+
+def module_packages(repo: Path) -> dict[Path, Path]:
+    """Map a declared child to its npm project. Never infer across adjacent repos."""
+    pkg = _read_json(repo / "package.json")
+    workspaces = set(workspace_dirs(repo, pkg or {}))
+    result = {}
+    for child in declared_modules(repo):
+        folder = repo / child
+        if not folder.is_dir():
+            continue
+        if (folder / "package.json").is_file():
+            result[child] = Path(".") if folder in workspaces else child
+        elif pkg is not None and not any((folder / name).exists() for name in (
+                "node_modules", "pnpm-workspace.yaml", "package-lock.json", "yarn.lock",
+                "pnpm-lock.yaml", *_ESLINT_CONFIGS)):
+            result[child] = Path(".")
+    return result
+
+
+def refresh_package_commands(source: Path, mapped: list[tuple[str, str]],
+                             commands: list[VerifyCommand]) -> list[VerifyCommand]:
+    """Recover missing checks from current manifests on resume, without rescanning the tree."""
+    out = list(commands)
+    for owner in sorted({repo for repo, _ in mapped}):
+        repo = source / owner
+        files = [repo / name for project, name in mapped if project == owner]
+        for package in workspace_dirs(repo, _read_json(repo / "package.json") or {}):
+            relevant = [path for path in files if path.is_relative_to(package)]
+            if not relevant:
+                continue
+            scripts = _package_commands(package, repo=repo, root=source, micro_frontend=True)
+            covered = {cmd.kind for cmd in scripts}
+            candidates = scripts + [
+                cmd for cmd in _config_commands(package, repo=repo, root=source, files=relevant)
+                if cmd.kind not in covered
+            ]
+            cwd = package.relative_to(repo).as_posix()
+            if not any(cmd.kind == "lint" for cmd in candidates) and any(
+                    (package / name).is_file() for name in _ESLINT_CONFIGS):
+                candidates.append(VerifyCommand(id="lint", kind="lint", command="eslint .",
+                                                cwd=cwd, repoPath=owner, source="config"))
+            for cmd in candidates:
+                if not any((c.repoPath, c.cwd, c.kind) == (owner, cwd, cmd.kind) for c in out):
+                    out.append(cmd)
+    return out
+
+
+def detect_verify_commands(work_dir: Path | str, repos: list[Path], *,
+                           micro_frontend: bool = False) -> list[VerifyCommand]:
     """程序侧发现：每个仓读 package.json 脚本与磁盘配置，产出候选检查命令。
 
     只产出不修改文件的命令；build / dev / 起服务一律不取。
     """
     root = Path(work_dir)
     out: list[VerifyCommand] = []
+    if micro_frontend:
+        repos = list(dict.fromkeys([*repos, *(
+            base / package for base in repos for package in module_packages(base).values()
+            if package != Path(".")
+        )]))
     for repo in repos:
         pkg = _read_json(repo / "package.json")
         files = list(_walk_sources(repo))
         if pkg or (repo / "pnpm-workspace.yaml").is_file():
             for pkg_dir in workspace_dirs(repo, pkg or {}):
-                script_cmds = _package_commands(pkg_dir, repo=repo, root=root)
+                script_cmds = _package_commands(pkg_dir, repo=repo, root=root, micro_frontend=micro_frontend)
                 covered = {c.kind for c in script_cmds}
                 out.extend(script_cmds)
                 out.extend(c for c in _config_commands(pkg_dir, repo=repo, root=root, files=files)
@@ -456,7 +531,7 @@ def empty_test_result(output: str) -> bool:
 
 
 def trial_run(
-    work_dir: Path | str, commands: list[VerifyCommand], *, timeout: int = 120,
+    work_dir: Path | str, commands: list[VerifyCommand], *, timeout: int = 120, micro_frontend: bool = False,
 ) -> list[VerifyCommand]:
     """建图时在源仓上把每条命令试跑一遍，记录能否在当前环境执行。"""
     out: list[VerifyCommand] = []
@@ -471,6 +546,25 @@ def trial_run(
             out.append(command.model_copy(update={
                 "trial": "blocked", "note": _join(command.note, "cwd does not exist"),
             }))
+            continue
+        if micro_frontend:
+            flags = scoped_flags(command)
+            if flags is not None:
+                sample_root = cwd / "src" if (cwd / "src").is_dir() else cwd
+                sample = next((p.relative_to(cwd).as_posix() for p in _walk_sources(sample_root)
+                               if p.suffix in _SOURCE_EXTS), "src/index.js")
+                status, _, detail = run_eslint(
+                    cwd, repo_root, flags, [sample], timeout=min(timeout, 20),
+                    env=process_env(cwd, repo_root=repo_root, extra={"CI": "1"}), probe=True,
+                )
+                note = _join(note, f"ESLint config probe only ({sample}): {diagnostic(detail)}")
+            else:
+                problem = unsafe_reason(command.command, cwd)
+                if not problem and not tool_available(command.command, cwd, repo_root=repo_root):
+                    problem = "tool not found"
+                status = "blocked" if problem else None
+                note = _join(note, problem or "tool probe only; run on candidate")
+            out.append(command.model_copy(update={"trial": status, "note": note}))
             continue
         expanded, problem = expand(command, cwd)
         if problem:

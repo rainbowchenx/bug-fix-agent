@@ -82,7 +82,9 @@ def shell_command_allowed(command: str, *, phase: ShellPhase = "analysis") -> tu
     text = (command or "").strip()
     if not text:
         return False, "empty shell command"
-    if _DENY_RE.search(text):
+    if _DENY_RE.search(text) or re.search(
+        r"(?i)(?<![\w.-])(?:npx|bunx|(?:pnpm|yarn)(?:\.cmd)?\s+dlx|npm(?:\.cmd)?\s+(?:exec|i))\b", text
+    ):
         return False, _REASON
     if phase == "analysis" and _ANALYSIS_WRITE_RE.search(text):
         return False, "shell blocked: this phase is read-only; redirects and file writes are not allowed"

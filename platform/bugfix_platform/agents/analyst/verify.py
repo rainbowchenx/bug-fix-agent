@@ -19,13 +19,18 @@ import os
 import re
 import subprocess
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
 
 from bugfix_contracts.code_knowledge import CodeKnowledge, VerifyCommand
 from bugfix_contracts.repair import VerificationRun
-from bugfix_platform.agents.cartographer.verify import empty_test_result, expand, recognizable_diagnostics, run_command
+from bugfix_platform.agents.analyst.check_environment import eslint_helpers, probe_stamp
+from bugfix_platform.agents.cartographer.eslint import diagnostic, local_cli, run_eslint, scoped_flags
+from bugfix_platform.agents.cartographer.verify import (
+    empty_test_result, expand, expand_scripts, module_packages, process_env,
+    recognizable_diagnostics, refresh_package_commands, run_command,
+)
 
 SYNTAX_SCRIPT = Path(__file__).resolve().parents[1] / "cartographer" / "scripts" / "check-syntax.mjs"
 SOURCE_EXTENSIONS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue"})
@@ -116,6 +121,7 @@ def _syntax_report(payload: dict) -> str:
 
 def syntax_check(
     checkout: Path, source: Path, files: list[tuple[str, str]], scratch: Path,
+    *, dependencies: Path | None = None,
 ) -> list[VerificationRun]:
     """基础语法检查：JS / TS / JSX / TSX / Vue 能不能解析。
 
@@ -137,11 +143,12 @@ def syntax_check(
         work.mkdir(parents=True, exist_ok=True)
         checkout_repo = checkout / repo if repo not in {"", "."} else checkout
         source_repo = source / repo if repo not in {"", "."} else source
+        deps = (dependencies or source) / repo
         if node is None:
             runs.append(_run(["node", "check-syntax.mjs"], "blocked", "node not found", work))
             continue
         before, before_payload = _syntax_pass(
-            node, source_repo, source_repo, paths, work, None,
+            node, source_repo, deps, paths, work, None,
         )
         if before == "blocked":
             runs.append(_run([node, "check-syntax.mjs"], "blocked",
@@ -149,7 +156,7 @@ def syntax_check(
             continue
         base = work / "base.json"
         base.write_text(json.dumps(before_payload or {}), encoding="utf-8")
-        after, after_payload = _syntax_pass(node, checkout_repo, source_repo, paths, work, base)
+        after, after_payload = _syntax_pass(node, checkout_repo, deps, paths, work, base)
         if after == "blocked":
             runs.append(_run([node, "check-syntax.mjs"], "blocked",
                              "syntax check unavailable after the change", work))
@@ -162,7 +169,7 @@ def syntax_check(
             ))
         if unchecked:
             runs.append(_run([node, "check-syntax.mjs"], "blocked",
-                             "Vue compiler unavailable for " + ", ".join(unchecked), work))
+                             "Vue compiler unavailable for " + ", ".join(unchecked) + "; template and script unchecked", work))
     return runs
 
 
@@ -239,7 +246,7 @@ def _executed(outcome: tuple[str, int | None, str]) -> bool:
 
 def command_check(
     command: VerifyCommand, checkout: Path, source: Path, scratch: Path, *,
-    timeout: int = 300,
+    timeout: int = 300, lint_files: list[str] | None = None,
 ) -> VerificationRun:
     """在 worktree 上跑一条仓级检查命令，与源仓（改动前）的结果对比。
 
@@ -252,6 +259,8 @@ def command_check(
     log = scratch / "check.log"
     before: tuple[str, int | None, str] | None = None
     after: tuple[str, int | None, str] | None = None
+    tools = []
+    flags = scoped_flags(command) if lint_files is not None else None
     for label, root in (("before", source), ("after", checkout)):
         cwd = _command_root(root, command)
         repo_root = root if command.repoPath in {"", "."} else root / command.repoPath
@@ -262,6 +271,28 @@ def command_check(
             expanded, problem = expand(command, cwd)
         if problem or expanded is None:
             outcome = ("blocked", None, problem or "cwd does not exist")
+        elif flags is not None:
+            cli = local_cli(cwd, repo_root)
+            if cli:
+                manifest = cli.parent.parent / "package.json"
+                version = json.loads(manifest.read_text(encoding="utf-8")).get("version") if manifest.is_file() else "?"
+                tools.append(f"{label}: {cwd} ESLint {version} ({cli.resolve()})")
+            files = [name for name in lint_files if (cwd / name).is_file()]
+            if files:
+                outcome = run_eslint(
+                    cwd, repo_root, flags, files, timeout=timeout,
+                    env=process_env(cwd, repo_root=repo_root, extra={"CI": "1"}),
+                )
+            elif label == "before":
+                outcome = ("passed", 0, "")  # All files are new.
+            else:
+                outcome = ("blocked", None, "no remaining file to lint")
+        elif lint_files is not None and re.search(r"\beslint\b", expand_scripts(expanded, cwd)):
+            # An opaque wrapper may report exit 0 without checking a single target.
+            # Do not let it download or fall back to an unrelated system installation.
+            problem = ("project-local ESLint missing" if not local_cli(cwd, repo_root)
+                       else "cannot verify per-file coverage of this ESLint wrapper")
+            outcome = ("blocked", None, problem)
         else:
             outcome = run_command(
                 expanded, cwd, timeout=timeout, env={"CI": "1"}, repo_root=repo_root,
@@ -287,31 +318,34 @@ def command_check(
             for label, outcome in (("before", before), ("after", after))
             if not _executed(outcome)
         )
+    elif flags is not None and added:
+        result, note = "failed", "new ESLint diagnostics: " + "; ".join(added[:5])
     elif after[0] == "passed":
         result = "passed"
         note = "test failed before, passed after" if command.kind == "test" and before[0] == "failed" else ""
     elif command.kind == "test" and before[0] == "failed":
         result, note = "blocked", "existing failing tests cannot establish a passing regression"
-    elif before[0] == "passed" or added:
+    elif (before[0] == "passed" and flags is None) or added:
         result, note = "failed", "new problems introduced by the change: " + "; ".join(added[:5])
     else:
         result, note = "passed", "failed before the change too; no new problem (pre-existing errors)"
     log.parent.mkdir(parents=True, exist_ok=True)
     # 结论放第一行：报告与改码重试的反馈只截取日志开头。
+    details = "\n".join(tools)
     log.write_text(
-        f"{note or result}\n\n== before ({before[0]}) ==\n{before[2]}\n\n== after ({after[0]}) ==\n{after[2]}",
+        f"{note or result}\n{details}\n== before ({before[0]}) ==\n{before[2]}\n\n== after ({after[0]}) ==\n{after[2]}",
         encoding="utf-8",
     )
     return VerificationRun(
-        command=[command.command], result=result, coverage=command.kind,
+        command=(["eslint", *flags, "--", *lint_files] if flags is not None else [command.command]),
+        result=result, coverage=command.kind,
         exitCode=after[1] if result != "blocked" else None, logRef=str(log),
         cwd=str(_command_root(checkout, command)),
     )
 
 
 def _first_line(text: str) -> str:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return lines[-1][:200] if lines else ""
+    return diagnostic(text) if text.strip() else ""
 
 
 def _command_root(root: Path, command: VerifyCommand) -> Path:
@@ -319,37 +353,123 @@ def _command_root(root: Path, command: VerifyCommand) -> Path:
     return base / command.cwd
 
 
+def check_scope(
+    knowledge: CodeKnowledge, source: Path, changed: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[tuple[VerifyCommand, list[str]]]]:
+    """Translate Git-local paths once. Never change Git ownership for delivery."""
+    micro = knowledge.cartographyProfile == "micro_frontend"
+    projects = {Path(rr.path) for rr in knowledge.repoRoots}
+    owners = {project: project for project in projects}
+    for project in projects if micro else ():
+        if project.anchor or ".." in project.parts or not (source / project).resolve().is_relative_to(source.resolve()):
+            raise ValueError("project outside workspace")
+        for child, package in module_packages(source / project).items():
+            owners[project / child] = project / package
+    mapped = []
+    for owner, name in changed:
+        git_root = Path(owner)
+        path = git_root / name
+        if git_root.anchor or Path(name).anchor or ".." in path.parts:
+            raise ValueError("invalid verification path")
+        if micro and git_root not in owners:
+            raise ValueError(f"undetermined package for {owner}")
+        project = owners.get(git_root, git_root)
+        mapped.append((project.as_posix(), path.relative_to(project).as_posix()))
+    selected = []
+    seen = set()
+    commands = (refresh_package_commands(source, mapped, knowledge.verifyCommands)
+                if micro else knowledge.verifyCommands)
+    for command in commands:
+        scope = Path(command.cwd)
+        if scope.anchor or ".." in scope.parts:
+            raise ValueError("check directory outside repository")
+        paths = sorted({Path(name).relative_to(scope).as_posix() for repo, name in mapped
+                        if repo == command.repoPath and Path(name).is_relative_to(scope)})
+        key = (command.repoPath, command.cwd, command.kind, command.command, command.files)
+        if paths and key not in seen:
+            selected.append((command, paths))
+            seen.add(key)
+    return mapped, selected
+
+
+@contextmanager
+def check_environment(source, root, mapped, selected, micro):
+    folders = {Path(repo) for repo, _ in mapped}
+    folders.update(Path(cmd.repoPath) / cmd.cwd for cmd, _ in selected)
+    for base in (source, root):
+        for folder in folders:
+            if (base / folder).resolve() != base.resolve() / folder:
+                raise ValueError(f"unsafe project directory: {folder}")
+        for repo, name in mapped:
+            if not (base / repo / name).resolve().is_relative_to((base / repo).resolve()):
+                raise ValueError("verification file outside project")
+    with ExitStack() as stack:
+        if root != source:
+            stack.enter_context(linked_dependencies(root, source, tuple(sorted(folders))))
+            if micro:
+                for folder in {Path(cmd.repoPath) / cmd.cwd for cmd, _ in selected if cmd.kind == "lint"}:
+                    stack.enter_context(eslint_helpers(source / folder, root / folder))
+        yield
+
+
+def preview_checks(knowledge: CodeKnowledge, checkout: Path, source: Path,
+                   targets: tuple[Path, ...], repos: tuple[Path, ...], *, cache: dict | None = None) -> list[dict]:
+    """Ask the same project as final verification. Never treat a probe as a candidate check."""
+    planned = []
+    for path in targets:
+        owner = max((p for p in repos if path.is_relative_to(p)), key=lambda p: len(p.parts), default=Path("."))
+        planned.append((owner.as_posix(), path.relative_to(owner).as_posix()))
+    try:
+        mapped, selected = check_scope(knowledge, source, planned)
+        checks = []
+        with check_environment(source, checkout, mapped, selected, True):
+            for command, paths in selected:
+                info = command.model_dump(include={"repoPath", "cwd", "command", "kind", "trial"})
+                info["files"] = paths
+                flags = scoped_flags(command)
+                if flags is not None:
+                    cwd = _command_root(checkout, command)
+                    project = checkout / command.repoPath
+                    key = (cwd, command.command, paths[0], probe_stamp(
+                        _command_root(source, command), cwd, cwd / paths[0],
+                    ))
+                    if cache is not None and key in cache:
+                        status, detail = cache[key]
+                    else:
+                        status, _, detail = run_eslint(
+                            cwd, project, flags, paths[:1], timeout=20, probe=True,
+                            env=process_env(cwd, repo_root=project, extra={"CI": "1"}),
+                        )
+                        detail = diagnostic(detail)
+                        if cache is not None:
+                            cache[key] = (status, detail)
+                    info.update(probe=status, detail=detail)
+                checks.append(info)
+        return checks
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+        return [{"probe": "blocked", "detail": str(err)[:320]}]
+
+
 def platform_checks(
     knowledge: CodeKnowledge, checkout: Path, source: Path, changed: list[tuple[str, str]],
-    scratch: Path, *, timeout: int = 300,
+    scratch: Path, *, timeout: int = 300, baseline: Path | None = None,
 ) -> list[VerificationRun]:
-    """对一个候选补丁跑全部平台检查，返回可并入 ``attempt.checks`` 的记录。
-
-    ``changed`` 是 ``(仓相对路径, 仓内文件)``。只跑补丁涉及到的仓的命令。
-    语法检查的基准取自源仓，命令检查同样与源仓对比；都只把新增问题算作失败。
-    """
-    touched = {repo for repo, _ in changed}
-    runs: list[VerificationRun] = []
-    commands = []
-    folders = {Path(repo) for repo in touched}
-    for command in knowledge.verifyCommands:
-        if command.repoPath not in touched:
-            continue
-        scope = Path(command.cwd)
-        if scope.is_absolute() or ".." in scope.parts:
-            raise ValueError("check directory outside repository")
-        if not any(repo == command.repoPath and Path(path).is_relative_to(scope) for repo, path in changed):
-            continue
-        folder = Path(command.repoPath) / scope
-        if not (checkout / folder).resolve().is_relative_to(checkout.resolve()):
-            raise ValueError("check directory outside worktree")
-        if (checkout / folder).is_dir():
-            folders.add(folder)
-        commands.append(command)
-    with linked_dependencies(checkout, source, tuple(sorted(folders))):
-        runs.extend(syntax_check(checkout, source, changed, scratch / "syntax"))
-        for index, command in enumerate(commands):
+    """Compare a candidate to this ticket's frozen input, borrowing tools only from source."""
+    micro = knowledge.cartographyProfile == "micro_frontend"
+    before = baseline if micro and baseline is not None else source
+    mapped, selected = check_scope(knowledge, source, changed)
+    runs = []
+    with ExitStack() as stack:
+        for root in dict.fromkeys([before, checkout]):
+            stack.enter_context(check_environment(source, root, mapped, selected, micro))
+        runs.extend(syntax_check(checkout, before, mapped, scratch / "syntax", dependencies=source))
+        for index, (command, paths) in enumerate(selected):
+            files = None
+            if micro and command.kind == "lint":
+                files = [path for path in paths if Path(path).suffix in SOURCE_EXTENSIONS]
+                if not files and scoped_flags(command) is not None:
+                    continue
             runs.append(command_check(
-                command, checkout, source, scratch / f"cmd-{index}", timeout=timeout,
+                command, checkout, before, scratch / f"cmd-{index}", timeout=timeout, lint_files=files,
             ))
     return runs

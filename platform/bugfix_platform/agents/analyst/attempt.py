@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from textwrap import dedent
@@ -24,7 +25,7 @@ from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_t
 from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
-from bugfix_platform.agents.analyst.verify import platform_checks
+from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -88,6 +89,7 @@ class TicketAttemptInputs:
     preserve_filled_form: bool = False
     agent3_max_turns: int | None = None
     branch_name: str | None = None
+    probe_cache: dict = field(default_factory=dict)
 
 
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
@@ -727,7 +729,7 @@ def _run_matched_ticket(
                     analysis_session_id=analyze_session if same_tree and checkout.batch else None,
                     turn_budget=turn_budget, parent_attempt_id=parent_attempt,
                     previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
-                    targets=targets, source_dir=str(source), knowledge=code_knowledge,
+                    targets=targets, source_dir=str(source), knowledge=code_knowledge, probe_cache=inputs.probe_cache,
                 )
                 snapshot = edit_snapshot
     if not edit_ready:
@@ -1031,7 +1033,7 @@ def _decision_from_entry(entry: dict[str, Any], context: TaskContext) -> EditDec
         paths.append(str(item))
     association = "; ".join(dict.fromkeys(paths)) or "unspecified"
     behavior = (
-        str(ticket.get("expected") or "").strip()
+        context.currentTarget.strip()
         or str(ticket.get("observed") or "").strip()
         or summary
         or "defect behavior"
@@ -1072,6 +1074,7 @@ def _run_fix_loop(
     targets: tuple[Path, ...] = (),
     source_dir: str | None = None,
     knowledge: CodeKnowledge | None = None,
+    probe_cache: dict | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
     repair_usage: SdkUsage | None = None
@@ -1082,6 +1085,10 @@ def _run_fix_loop(
     last_collected: PatchSet | None = None
     last_edit_has_patch = False
     platform_runs: dict[str, list[VerificationRun]] = {}
+    preview = None
+    if batch and source_dir and knowledge and targets and knowledge.cartographyProfile == "micro_frontend":
+        with turn_budget.measure("verification"):
+            preview = preview_checks(knowledge, batch.root, Path(source_dir), targets, batch.repos, cache=probe_cache)
 
     def platform_runs_for(patch: PatchSet | None) -> list[VerificationRun]:
         """平台检查按候选摘要只跑一次：复核时跑过的结果交付时直接复用。"""
@@ -1090,7 +1097,10 @@ def _run_fix_loop(
             return []
         if digest not in platform_runs:
             with turn_budget.measure("verification"):
-                platform_runs[digest] = _platform_checks(knowledge, batch, source_dir, patch)
+                platform_runs[digest] = _platform_checks(
+                    knowledge, batch, source_dir, patch,
+                    baseline=Path(snapshot.freezeRoot) if snapshot.freezeRoot else None,
+                )
         return platform_runs[digest]
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
@@ -1107,7 +1117,7 @@ def _run_fix_loop(
         analysis["currentTarget"] = context.currentTarget
         if knowledge is not None:
             analysis["techStack"] = knowledge.techStack.model_dump()
-            analysis["projectChecks"] = [
+            analysis["projectChecks"] = preview if preview is not None else [
                 {k: getattr(command, k) for k in ("repoPath", "cwd", "command", "kind", "trial")}
                 for command in knowledge.verifyCommands
                 if not targets or any(path.is_relative_to(Path(command.repoPath) / command.cwd) for path in targets)
@@ -1553,6 +1563,7 @@ PLATFORM_COVERAGES = frozenset({"syntax", "compile", "lint", "test"})
 
 def _platform_checks(
     knowledge: CodeKnowledge | None, batch: BatchWorktree, source_dir: str | None, patch: PatchSet,
+    *, baseline: Path | None = None,
 ) -> list[VerificationRun]:
     """对一个候选补丁跑平台检查（语法 / 编译 / lint / 单测）；检查自身出错按 blocked 记。"""
     if knowledge is None or not source_dir:
@@ -1563,11 +1574,18 @@ def _platform_checks(
     # 日志写到 worktree 的上一级（与批次产物同级），不往源仓里写。
     scratch = batch.root.parent / "platform-checks" / patch.patchSetId
     try:
-        return platform_checks(knowledge, batch.root, Path(source_dir), changed, scratch)
-    except (OSError, RuntimeError, ValueError):
+        return platform_checks(knowledge, batch.root, Path(source_dir), changed, scratch, baseline=baseline)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+        log = scratch / "environment.log"
+        try:
+            scratch.mkdir(parents=True, exist_ok=True)
+            log.write_text(str(err), encoding="utf-8")
+            log_ref = str(log)
+        except OSError:
+            log_ref = None
         return [VerificationRun(
             command=["platform checks"], result="blocked", coverage="syntax",
-            logRef=None, exitCode=None, cwd=str(batch.root),
+            logRef=log_ref, exitCode=None, cwd=str(batch.root),
         )]
 
 

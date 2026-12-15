@@ -123,6 +123,8 @@ bugfix-agent apply-review \
 
 平台固定使用 SDK。产品线和筛选模式从 Agent-1 批次读取。CLI 只要求工作目录和缺陷批次，建议同时指定仓型。
 
+微前端主仓统一安装依赖时，传入主仓目录并选择 `micro_frontend`。请在主仓准备好本地依赖和 ESLint 所需的辅助脚本。平台按 Git 归属提交，按项目范围检查改动文件，无需在每个子模块重复安装依赖。适用条件和验证限制见[微前端校验](docs/architecture.md#微前端校验)。
+
 ```bash
 bugfix-platform run --work-dir ./repos --defect-batch /tmp/defect-batch.json \
   --cartography-profile micro_frontend --apply-fix

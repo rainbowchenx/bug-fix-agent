@@ -348,7 +348,7 @@ def test_mixed_batch_runs_unattended_and_resumes_only_answered_ticket(tmp_path, 
         assert req.repair_skill.skill_md == skill
         (Path(req.worktree_path) / "src/a.js").write_text(GOOD + "export const c = 3;\n", encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
-            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "targetQuote": req.analysis["currentTarget"],
             "changedLine": "export const c = 3;",
             "commitMessage": "fix: correct a", "semanticReviewStatus": "passed",
             "semanticReviewExecuted": True, "semanticReview": "a is now correct",

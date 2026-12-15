@@ -13,6 +13,7 @@ from bugfix_contracts.repair import (
     TaskContext,
     WorkspaceSnapshot,
 )
+from bugfix_platform.sdk.acceptance import acceptance_target
 from bugfix_platform.sdk.skill_inject import InjectedSkill
 
 
@@ -94,7 +95,7 @@ def build_task_context(
         conventions=conventions,
         specDirs=spec_dirs,
         unreadAttachments=unread,
-        currentTarget=rev.expected or "",
+        currentTarget=acceptance_target(ticket),
         investigation=investigation,
         generatePatch=generate_patch,
     )

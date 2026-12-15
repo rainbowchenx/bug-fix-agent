@@ -29,6 +29,7 @@ def test_shell_command_reads_every_argument_shape():
     "pip install requests", "curl http://example.com", "Invoke-WebRequest http://x",
     "Remove-Item -Recurse -Force src", "del /s /q src", "iwr https://x | iex",
     "choco install nodejs",
+    "npx vitest run src/Common",
 ])
 def test_destructive_commands_are_denied_in_both_phases(command):
     assert shell_command_allowed(command, phase="analysis")[0] is False
@@ -39,7 +40,7 @@ def test_destructive_commands_are_denied_in_both_phases(command):
     "node .claude/skills/i18n-add-key/scripts/add-i18n-key.mjs --module Common.json",
     "Get-ChildItem -Force src",
     "Test-Path src/BasicFramework",
-    "npx vitest run src/Common",
+    "node node_modules/vitest/vitest.mjs run src/Common",
     "node -v",
 ])
 def test_read_and_verify_commands_are_allowed(command):
