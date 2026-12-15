@@ -160,6 +160,7 @@ def create_three_agent_graph(
                 "artifact_dir": artifact_dir,
                 "ticket_ids": selected,
                 "batch_started_at": time.time(),
+                "batch_started_monotonic": time.monotonic(),
                 "ok": True,
                 "stage": "agent2",
                 "error": None,
@@ -280,8 +281,17 @@ def create_three_agent_graph(
             root = Path(artifact_dir)
             with store_lock(root):
                 report = analyst(**call_kwargs, already_locked=True)
-                if started := state.get("batch_started_at"):
-                    report.runtimeProfile["batchSeconds"] = round(max(0, time.time() - started), 3)
+                # 阶段计时一律用 monotonic；墙钟在同一台机器上可能被校时或虚机漂移拉开，
+                # 两者混用会让 batchSeconds 小于 agent3Seconds。墙钟只在跨进程状态下兜底。
+                monotonic_started = state.get("batch_started_monotonic")
+                if monotonic_started is not None:
+                    elapsed = time.monotonic() - monotonic_started
+                elif started := state.get("batch_started_at"):
+                    elapsed = time.time() - started
+                else:
+                    elapsed = None
+                if elapsed is not None:
+                    report.runtimeProfile["batchSeconds"] = round(max(0, elapsed), 3)
                 publish_analysis_report(root, report, already_locked=True)
         else:
             report = analyst(**call_kwargs)

@@ -108,6 +108,33 @@ def test_workflow_timing_survives_publication(tmp_path):
     assert profile["batchSeconds"] >= profile["agent3Seconds"] >= 0
 
 
+def test_batch_seconds_survives_wall_clock_skew(tmp_path, monkeypatch):
+    """墙钟被校时拉慢时，batchSeconds 仍不得小于 agent3Seconds。"""
+    import json
+    import time as _time
+
+    from bugfix_platform.workflow import graph as graph_module
+    from bugfix_platform.workflow import run_three_agent_workflow
+    from tests.helpers import defect_batch_from_hc1, ensure_git_repo
+
+    class SkewedClock:
+        monotonic = staticmethod(_time.monotonic)
+
+        @staticmethod
+        def time():
+            # 墙钟比 monotonic 慢 30 秒，模拟虚机/校时漂移。
+            return _time.time() - 30
+
+    ensure_git_repo(tmp_path / "repo")
+    monkeypatch.setattr(graph_module, "time", SkewedClock)
+    out = tmp_path / "out"
+    result = run_three_agent_workflow(work_dir=tmp_path / "repo", artifact_dir=out,
+                                      defect_batch=defect_batch_from_hc1(),
+                                      analyze_mode="heuristic", cartography_mode="heuristic")
+    assert result.ok
+    profile = json.loads((out / "analysis-report.json").read_text(encoding="utf-8"))["runtimeProfile"]
+    assert profile["batchSeconds"] >= profile["agent3Seconds"] >= 0
+
 
 @pytest.mark.parametrize("mode", [
     "extend", "no_read", "no_gap", "stale", "complete", "explicit", "cost", "missing",
