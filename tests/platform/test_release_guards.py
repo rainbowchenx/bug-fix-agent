@@ -200,3 +200,45 @@ def test_unrelated_review_cannot_commit_even_with_green_checks(tmp_path, monkeyp
     checkout = Path(calls[0].worktree_path)
     assert git(checkout, "rev-parse", "HEAD") == ticket.baselineShas["."]
     assert (checkout / "src/a.js").read_text(encoding="utf-8") == GOOD
+
+
+def test_target_quote_accepts_a_labelled_quote_but_still_needs_an_anchor():
+    from bugfix_platform.sdk.fix import target_review_gap
+    from tests.platform.test_fix_sdk import _ticket
+
+    ticket = _ticket()  # 验收目标：show error toast
+    diff = "@@ -1 +1 @@\n+showError();"
+    base = {"changedLine": "showError();"}
+    assert not target_review_gap(ticket, dict(base, targetQuote="show error toast"), diff)
+    # 提示词把目标渲染成带标签的一行，模型照抄整行同样算锚定。
+    assert not target_review_gap(ticket, dict(base, targetQuote="expected (consistent): show error toast"), diff)
+    assert not target_review_gap(ticket, dict(base, targetQuote="acceptance target: show error toast"), diff)
+    # 无关引用、只引一小段仍然拦下。
+    assert target_review_gap(ticket, dict(base, targetQuote="fix language switch"), diff)
+    assert target_review_gap(ticket, dict(base, targetQuote="show error"), diff)
+
+    short = ticket.model_copy(update={"expected": "1、封面是加密状态"})
+    assert not target_review_gap(short, dict(base, targetQuote="1、封面是加密状态"), diff)
+    assert not target_review_gap(short, dict(base, targetQuote="expected (consistent): 1、封面是加密状态"), diff)
+    assert target_review_gap(short, dict(base, targetQuote="封面是加密状态"), diff)
+
+
+def test_review_gap_still_records_platform_checks(tmp_path, monkeypatch):
+    from bugfix_platform.sdk import fix
+    from tests.platform.test_batch_worktree import _pass_platform_checks
+    from tests.platform.test_platform_checks import GOOD, _delivery
+
+    _pass_platform_checks(monkeypatch)
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    original = fix.FixResult
+
+    def unrelated(**kwargs):
+        kwargs["payload"]["targetQuote"] = "语言切换后不再残留英文"
+        return original(**kwargs)
+
+    monkeypatch.setattr(fix, "FixResult", unrelated)
+    ticket = _delivery(tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False)
+    assert ticket.outcome == "plan_only" and ticket.diagnosticPatch
+    assert "targetQuote" in ticket.deliveryError
+    # 门禁拦的是报告格式，不是补丁：平台检查结论仍要留在报告里。
+    assert ticket.suggestedVerify.commands

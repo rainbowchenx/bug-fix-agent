@@ -1254,6 +1254,9 @@ def _run_fix_loop(
         if status == "passed" and last_edit_has_patch:
             if gap := target_review_gap(ticket, last_payload, _diff):
                 last_payload["_target_gap"] = gap
+                # 门禁拦的是报告格式，不是补丁本身：照样跑一次平台检查，
+                # 诊断补丁也带上检查结论，人工复核时看得到。
+                platform_runs_for(last_collected)
                 return {"status": "not_executed", "text": gap}
             # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
             failed = [run for run in platform_runs_for(last_collected) if run.result == "failed"]
