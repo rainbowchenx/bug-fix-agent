@@ -343,13 +343,13 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 - **信息不足时只停当前票。** Agent-2 结合票面、附件和项目规则判断能否确定修复目标。缺少关键事实就记录缺口及影响，Agent-3 保留为 `needs_ticket_info`，其余票继续。仅缺少某个可选字段时仍可使用现有证据。后续补充事实可单独续跑。
 - **目标明确时直接改码。** Agent-3 选定一个符合项目约定的最小修复方案，通过证据和源码一致性检查后直接执行。每票分析和每次改码会话各有 1800 秒时限，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。分析的补查、重试、收尾和格式纠错共享截止时间。
 - **验证使用业务仓现有环境。** 业务侧负责提前装好依赖，保证命令可执行。平台发现仓根和声明的 workspace 子包，按改动范围运行[适用检查](docs/contracts/v0.1/code-knowledge.md#verifycommands)。可在业务仓提供一次性 `test:bugfix` 脚本，例如 `vitest run`。平台不会为验证安装依赖或启动应用。
-- **提交需同时满足语义复核通过和有效检查通过。** 模型须引用当前票的验收目标和最终补丁中的真实增删行，说明该改动如何影响复现步骤。缺少依据时，有可用会话的模型可补交一次只读报告。复核仍不完整、检查受阻或超时会保留原因和已有诊断补丁，恢复本票基线。若无法确认批次仓库状态则停止，保护已有提交。隔离分支的候选仍需业务验收。详见[架构与验收状态](docs/architecture.md#验收状态)。
+- **提交需同时满足语义复核通过和有效检查通过。** 模型须引用当前票的验收目标和最终补丁中的真实增删行，说明该改动如何影响复现步骤。报告漏填或引用错位时，可在原会话补交一次只读报告。明确给出无法判断的理由并返回 `not_executed` 时，保留结论并跳过补交。复核仍不完整、检查受阻或超时会保留原因和已有诊断补丁，恢复本票基线。若无法确认批次仓库状态则停止，保护已有提交。隔离分支的候选仍需业务验收。详见[架构与验收状态](docs/architecture.md#验收状态)。
 
 业务调优是可选的，`run` 和 `resume` 都支持以下参数。续跑只执行 Agent-3，需要沿用的命令行参数请再次传入。
 
 - 团队通用规则放在 `./line-skills/preview/SKILL.md`，传入 `--skills-dir ./line-skills`。也可放在工作目录的 `.bugfix/skills/preview/SKILL.md` 中自动发现。例如约定“预览页按钮文案使用已有 i18n 键，先查项目词表，修改后验证中文和西班牙语，不改动其他页面”。
 - 单次指定 Agent-3 优先采用的业务规范可用 `--repair-skill ./rules/preview/SKILL.md`。只选择可信文件或已安装的 Skill。报告的 `skillDiscovery` 记录选用情况，是否遵守规则需结合实际差异和检查结果判断。
-- 可用 `python evals/analysis_timing.py ./out` 汇总耗时和触顶情况，也可传历史日志 ZIP。`batchSeconds` 统计首跑从 Agent-2 开始到 Agent-3 完成的实际耗时，不含报告发布。老日志缺失的指标显示为未知，首次触顶不代表最终失败。
+- 可用 `python evals/analysis_timing.py ./out` 汇总耗时和触顶情况，也可传历史日志 ZIP。`batchSeconds` 统计首跑从 Agent-2 开始到 Agent-3 完成的实际耗时，不含报告发布。ZIP 只支持单批次，可带目录前缀。`initialTurnStops`、`salvageReturns`、`finalIncompleteTickets` 与 `repairReportRecoveryCalls` 分别表示首次分析触顶、补收返回、最终未完成和复核补交次数。`sdkCostUsd` 和 `reportedSdkTurns` 按日志中每个会话累计最大值求和。`ticketBudgetUsed` 是最新报告中逐票分析预算的扣减总量。老日志缺失的指标显示为未知，首次触顶不代表最终失败。
 - 默认基础预算为 24 轮，普通票首轮最多 18 轮，信息不足票首轮最多 5 轮。普通票首次触顶、收尾后仍有具体待查点，且本轮取得可核验的新源码证据时，可在时间和费用允许的情况下追加一次，最多 12 轮。未产出完整分析时的收尾占分析预算。对已有候选只纠正格式时，每票最多尝试 3 次，每次最多 3 轮，费用仍计入账单。
 
 ## 反馈、续跑与提交
