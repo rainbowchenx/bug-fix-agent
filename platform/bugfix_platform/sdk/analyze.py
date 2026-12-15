@@ -616,6 +616,13 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         charge_budget = opts[3]
         texts.clear()
         structured = None
+        if phase in {"analysis", "analysis retry"}:
+            # Use the exact offer after reserving salvage and applying per-ticket limits.
+            prompt_text = (
+                f"Initial analysis budget: {opts[2]} turns. Reserve time for the complete JSON. "
+                "Finish once the causal path, edit and verification are clear. "
+                "Leave optional runtime checks in suggestedVerify.\n" + prompt_text
+            )
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
         terminal_error: str | None = None
         async for message in _messages(prompt_text, opts):
@@ -1184,6 +1191,8 @@ them against the image. In localization.notes, state which screenshot showed wha
 narrowed the search. Do not describe a screenshot you did not read. If this evidence
 is sufficient, return the analysis without searching or reading code again.
 Otherwise, identify the smallest unanswered question that could change the root cause or repair.
+Treat nextChecks as leads, not a checklist. If a candidate is stale or fails to explain the
+trigger, widen the search from the actual caller or entry point. Never rely on stale text.
 Use Agent-2's observedScopes, searchedScopes and nextChecks to narrow this question. Preserve
 unchanged results and exclusions. Revisit an inspected scope only for a specific new fact, stale
 source or a gap the earlier search did not cover. When feedback answers an Agent-2 question,
@@ -1412,7 +1421,14 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
     )
     if investigation is None:
         investigation = _select_investigation(req)
-    upstream_block = f"upstreamInvestigation: {json.dumps(investigation, ensure_ascii=False)}\n" if investigation else ""
+    # Prioritize live evidence and actionable gaps while preserving all original evidence IDs.
+    packet = dict(investigation)
+    for key in ("openQuestions", "nextChecks"):
+        if packet.get(key):
+            packet[key] = list(dict.fromkeys(packet[key]))
+    priority = ("openQuestions", "nextChecks", "verifiedReferences")
+    packet = {key: packet[key] for key in priority if key in packet} | packet
+    upstream_block = f"upstreamInvestigation: {json.dumps(packet, ensure_ascii=False)}\n" if packet else ""
     if notes := soft.get("notes"):
         upstream_block += f"matchGap: {notes}\n"
 
@@ -1461,12 +1477,13 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"titleTag: {t.titleTag}\n"
         f"intent: {t.intent}\n"
         f"intentRationale: {(t.intentRationale or '')[:400]}\n"
-        f"sourceDocument: {json.dumps(_ticket_source_context(t), ensure_ascii=False)}\n"
         f"inputQuality: {t.inputQuality.model_dump_json()}\n"
         f"observed: {observed if observed != target else '(see target below)'}\n"
         f"{expected_context}CURRENT ACCEPTANCE TARGET: {target}\n"
         f"{acceptance_guidance(t)}\n"
         f"steps: {t.steps}\n"
+        f"{upstream_block}"
+        f"sourceDocument: {json.dumps(_ticket_source_context(t), ensure_ascii=False)}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"
         f"screenshots: {json.dumps(_offered_screenshots(req), ensure_ascii=False)}\n"
         f"expectQuality: {t.expectQuality}\n"
@@ -1476,7 +1493,6 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"{req.reading_playbook if not targeted and not req.previous_attempt else ''}\n"
         f"ticketSpecDirs: {json.dumps(ticket_specs, ensure_ascii=False)}\n"
         f"{cg_line}\n"
-        f"{upstream_block}"
         f"routerOutcomeHint: {req.routed.get('outcome')}\n"
         f"applyFix: {apply_flag}\n"
         f"{previous_block}"

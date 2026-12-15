@@ -419,3 +419,20 @@ def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monke
     assert result.payload["semanticReviewStatus"] == "not_executed"
     assert reason in result.payload["semanticReview"]
     assert len(calls) == 1
+
+
+def test_fix_prompt_prioritizes_actionable_changes_without_losing_prior_feedback():
+    from bugfix_platform.sdk.fix import _build_fix_prompt
+
+    analysis = {
+        "analysisUsage": {"billingSessionCosts": {"private-id": 2}},
+        "currentTarget": "show error toast",
+        "localization": {"candidates": [{"snippet": "oldToast();"}]},
+        "proposedFix": {"targetFiles": ["toast.vue"]},
+        "retryFeedback": ["preserve the retry path"],
+        "verifiedReferences": [{"snippet": "onFailure()"}],
+    }
+    prompt = _build_fix_prompt(FixRequest(work_dir=".", worktree_path=".", ticket=_ticket(), analysis=analysis))
+    assert "private-id" not in prompt
+    assert prompt.index("preserve the retry path") < prompt.index("toast.vue") < prompt.index("oldToast();")
+    assert "onFailure()" in prompt and "analysisUsage" in analysis

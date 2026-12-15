@@ -577,10 +577,20 @@ def target_review_gap(ticket: BatchTicket, report: dict[str, Any], diff: str) ->
 
 def _build_fix_prompt(req: FixRequest) -> str:
     t = req.ticket
+    # Usage and timing are report metadata. Keep the original payload intact for publication.
+    omit = {"analysisUsage", "formatRepairUsage", "repairUsage", "sdkTurnBudgetUsed", "phaseSeconds"}
+    if req.analysis.get("currentTarget") == acceptance_target(t):
+        omit.add("currentTarget")
+    priority = ("retryFeedback", "proposedFix", "verifiedReferences", "rootCause")
+    analysis = {k: req.analysis[k] for k in priority if k in req.analysis}
+    analysis.update((k, v) for k, v in req.analysis.items() if k not in omit)
     return (
         "Apply the proposed fix for this ticket in the current worktree.\n\n"
         f"{_ticket_goal(t)}\n"
-        f"analysis: {json.dumps(req.analysis, ensure_ascii=False)}\n"
+        "Start with retry feedback and current target lines. Reuse verified evidence. "
+        "Trace further only for changed code, a deciding gap or a counterexample.\n"
+        f"analysis: {json.dumps(analysis, ensure_ascii=False)}\n"
         "After the edits, Read the changed files and return JSON with "
-        "commitMessage, semanticReviewStatus and semanticReview based on those exact lines.\n"
+        "commitMessage, semanticReviewStatus, semanticReviewExecuted and semanticReview. "
+        "For passed include targetQuote from the ticket and changedLine from the final diff.\n"
     )

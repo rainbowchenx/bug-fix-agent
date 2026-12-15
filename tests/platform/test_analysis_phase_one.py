@@ -178,8 +178,10 @@ def test_progress_based_followup(tmp_path, monkeypatch, mode):
     final = _sdk_routed()
     final["localization"]["candidates"] = [candidate]
     attempts = []
+    prompts = []
 
     async def query(*, prompt, options):
+        prompts.append(prompt)
         attempts.append(options)
         turn = len(attempts)
         if turn == 1 and mode != "no_read":
@@ -205,6 +207,8 @@ def test_progress_based_followup(tmp_path, monkeypatch, mode):
         work_dir=str(tmp_path), ticket=_sdk_ticket(), routed=_sdk_routed(), turn_budget=budget,
         tool_history=history,
     ))
+    assert f"Initial analysis budget: {attempts[0]['max_turns']} turns" in prompts[0]
+    assert all("Initial analysis budget:" not in text for text in prompts[1:])
     if mode in {"extend", "again", "failed"}:
         assert len(attempts) == 3
         assert attempts[1]["tools"] == [] and "Read" in attempts[2]["allowed_tools"]

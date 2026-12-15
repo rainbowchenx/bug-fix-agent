@@ -314,3 +314,18 @@ def test_explicit_turn_budget_reaches_the_analysis_pass_even_when_applying_fix()
     # 未显式设置时仍按默认 18 轮给首轮分析。
     default = _req(apply_fix=True, turn_budget=TicketTurnBudget())
     assert _analysis_turns(default) == 18
+
+
+def test_focus_precedes_background_and_preserves_alternative_candidates():
+    packet = {
+        "candidates": [{"path": "unrelated.vue", "symbol": "lookup"}],
+        "verifiedReferences": [{"evidenceId": "e-1", "path": "shared.ts", "snippet": "lookup(id)"}],
+        "nextChecks": ["check the callback", "check the callback"],
+        "openQuestions": ["which caller?"],
+    }
+    prompt = _build_prompt(_req(), investigation=packet)
+    assert prompt.count("check the callback") == 1
+    assert prompt.index("which caller?") < prompt.index("sourceDocument:")
+    assert prompt.index("e-1") < prompt.index("unrelated.vue")
+    assert "widen the search" in _SYSTEM_PROMPT
+    assert len(packet["nextChecks"]) == 2

@@ -114,6 +114,8 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
         edited.append(worktree)
         path = worktree / target
         current = path.read_text(encoding="utf-8")
+        # Consecutive tickets may change the same function. The edit must see the latest baseline.
+        assert req.analysis["localization"]["candidates"][0]["snippet"] == current.strip()
         verification_ids = []
         if req.ticket.defectId == "D1":
             assert "BASE" in current
