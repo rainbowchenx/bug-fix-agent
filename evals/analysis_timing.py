@@ -19,6 +19,8 @@ def _archive_root(archive: zipfile.ZipFile) -> zipfile.Path:
         elif leaf.endswith(".jsonl"):
             if parent.rpartition("/")[2] == "logs":
                 roots.add(parent.rpartition("/")[0])
+            elif leaf.startswith(("agent2-", "agent3-")):
+                roots.add(parent)
             elif leaf != "transcript.jsonl":
                 direct.add(parent)
     roots = roots or direct

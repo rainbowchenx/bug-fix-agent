@@ -119,3 +119,14 @@ def test_ambiguous_archive_does_not_mix_runs(tmp_path):
         z.writestr("B/code-knowledge.json", "{}")
     with pytest.raises(ValueError, match="multiple runs"):
         summarize_run(archive)
+
+
+def test_archive_rejects_separate_direct_trace_and_report(tmp_path):
+    import pytest
+
+    archive = tmp_path / "mixed.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("one/analysis-report.json", "{}")
+        z.writestr("two/agent3-D.jsonl", "{}")
+    with pytest.raises(ValueError, match="multiple runs"):
+        summarize_run(archive)
