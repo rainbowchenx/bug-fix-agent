@@ -14,6 +14,14 @@ CVE_RE = re.compile(r"CVE-\d+|CVE漏洞", re.I)
 CANCEL_RE = re.compile(r"^(?:Cancel|Not\s*a\s*bug|不是缺陷|误报)$", re.I)
 DUPLICATE_STATUS_RE = re.compile(r"^(?:Duplicate|置重|重复)$", re.I)
 
+# A missing page hint or button state is actionable even when the player needs a plugin.
+# Only consider the reported fault, not instructions in historical test steps.
+_PLUGIN_UI_ISSUE = re.compile(
+    r"(?:建议|应该?|需要|增加|添加|缺少|未|没有|不显示|未显示|未给出|未弹出)(?:增加|添加|给出|显示|弹出)?(?:兼容性|错误|相关|友好)?提示"
+    r"|(?:按钮|入口|菜单).{0,10}(?:未置灰|应置灰|应隐藏|未隐藏|未禁用|应禁用|状态错误)"
+)
+
+
 NOTCODE_BUILTIN = {
     "dirty-env": re.compile(r"脏数据|环境问题|环境异常|环境是否"),
     # Avoid code-review identifiers like NopluginPlayer / NoPlugin
@@ -100,6 +108,8 @@ def match_not_code(d: DefectDigest, profile: Optional[ScreenProfile] = None) -> 
         if rid in disabled:
             continue
         if cre.search(d.fullText):
+            if rid == "plugin" and _PLUGIN_UI_ISSUE.search(f"{d.title}\n{d.observed}"):
+                continue  # Other built-in and business-specific exclusions still apply.
             return RuleHit(f"C3:{rid}", f"non-code: {rid}")
     for cre in profile.notcode_extra:
         if cre.search(d.fullText):
