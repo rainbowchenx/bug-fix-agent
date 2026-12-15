@@ -8,17 +8,32 @@ from pathlib import Path
 import zipfile
 
 
-def _events(path: Path):
-    if path.is_file():
-        with zipfile.ZipFile(path) as archive:
-            for name in archive.namelist():
-                if name.endswith(".jsonl"):
-                    with archive.open(name) as stream:
-                        yield name, stream
-    else:
-        for log in (path / "logs" if (path / "logs").is_dir() else path).glob("*.jsonl"):
+def _archive_root(archive: zipfile.ZipFile) -> zipfile.Path:
+    """Choose a single run. Never combine separate batches or replay attempt transcripts."""
+    roots = set()
+    direct = set()
+    for name in archive.namelist():
+        parent, _, leaf = name.rpartition("/")
+        if leaf in {"analysis-report.json", "code-knowledge.json"}:
+            roots.add(parent)
+        elif leaf.endswith(".jsonl"):
+            if parent.rpartition("/")[2] == "logs":
+                roots.add(parent.rpartition("/")[0])
+            elif leaf != "transcript.jsonl":
+                direct.add(parent)
+    roots = roots or direct
+    if len(roots) > 1:
+        raise ValueError("ZIP contains multiple runs. Supply a single run directory or archive.")
+    prefix = next(iter(roots), "")
+    return zipfile.Path(archive, prefix + "/" if prefix else "")
+
+
+def _events(root):
+    logs = root / "logs"
+    for log in (logs if logs.is_dir() else root).iterdir():
+        if log.is_file() and log.name.endswith(".jsonl"):
             with log.open("rb") as stream:
-                yield log.name, stream
+                yield stream
 
 
 def _union_seconds(intervals: list[tuple[float, float]]) -> float | None:
@@ -33,6 +48,13 @@ def _union_seconds(intervals: list[tuple[float, float]]) -> float | None:
 
 def summarize_run(root: Path) -> dict:
     """Log totals may span retries and resumes. Report metrics describe the latest published state."""
+    if root.is_file():
+        with zipfile.ZipFile(root) as archive:
+            return _summarize(_archive_root(archive))
+    return _summarize(root)
+
+
+def _summarize(root: Path | zipfile.Path) -> dict:
     def read(name):
         path = root / name
         return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
@@ -47,8 +69,10 @@ def summarize_run(root: Path) -> dict:
 
     phases = Counter()
     intervals = []
-    stops = salvaged = incomplete = 0
-    for _, stream in _events(root):
+    stops = salvaged = incomplete = recoveries = 0
+    costs, turns = {}, {}
+    missing_cost = missing_turns = False
+    for stream in _events(root):
         start = phase = None
         seen_analysis = False
         for line in stream:
@@ -67,7 +91,19 @@ def summarize_run(root: Path) -> dict:
             if kind == "request":
                 incomplete += int(start is not None)
                 start, phase = stamp, event.get("phase", "unknown")
+                recoveries += int(phase == "repair report recovery")
             elif start is not None:
+                # SDK results are cumulative snapshots within a session, including recovery.
+                session = event.get("sessionId")
+                cost, count = event.get("cost"), event.get("turns")
+                if session and isinstance(cost, (float, int)) and cost >= 0:
+                    costs[session] = max(costs.get(session, 0), cost)
+                else:
+                    missing_cost = True
+                if session and type(count) is int and count >= 0:
+                    turns[session] = max(turns.get(session, 0), count)
+                else:
+                    missing_turns = True
                 if stamp < start and "timestamp" not in event:
                     stamp += 86400
                 if stamp >= start:
@@ -88,7 +124,12 @@ def summarize_run(root: Path) -> dict:
     if midnight:
         cutoff = min(midnight) - 43200
         intervals = [(a + 86400, b + 86400) if a < cutoff else (a, b) for a, b in intervals]
+    budgets = [t["sdkTurnBudgetUsed"] for t in tickets if t.get("sdkTurnBudgetUsed") is not None]
     return {
+        "ticketBudgetUsed": sum(budgets) if budgets else None,
+        "reportedSdkTurns": sum(turns.values()) if turns and not missing_turns and not incomplete else None,
+        "sdkCostUsd": round(sum(costs.values()), 6) if costs and not missing_cost and not incomplete else None,
+        "repairReportRecoveryCalls": recoveries if intervals or incomplete else None,
         "batchSeconds": profile.get("batchSeconds"),
         "agent2Seconds": progress.get("agent2Seconds"),
         "preparationSeconds": progress.get("preparationSeconds"),
@@ -110,4 +151,7 @@ if __name__ == "__main__":
     source = parser.parse_args().path
     if not source.exists():
         parser.error("path does not exist")
-    print(json.dumps(summarize_run(source), ensure_ascii=False, indent=2))
+    try:
+        print(json.dumps(summarize_run(source), ensure_ascii=False, indent=2))
+    except (ValueError, zipfile.BadZipFile) as exc:
+        parser.error(str(exc))

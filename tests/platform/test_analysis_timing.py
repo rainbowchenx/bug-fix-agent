@@ -75,3 +75,47 @@ def test_summary_trace_times_requests_without_recording_prompt(tmp_path):
     content = (tmp_path / "sdk.jsonl").read_text(encoding="utf-8")
     assert "sensitive" not in content
     assert summarize_run(tmp_path)["incompleteCalls"] == 1
+
+
+def test_nested_archive_matches_directory_and_keeps_report_separate(tmp_path):
+    run = tmp_path / "run"
+    (run / "logs").mkdir(parents=True)
+    (run / "analysis-report.json").write_text(json.dumps({
+        "runtimeProfile": {"batchSeconds": 17},
+        "tickets": [{"analysisStatus": "incomplete", "sdkTurnBudgetUsed": 19}],
+    }), encoding="utf-8-sig")
+    (run / "code-knowledge.json").write_text(json.dumps({"investigationProgress": {"agent2Seconds": 5}}))
+    events = []
+    for i, (phase, session, cost, turns) in enumerate([
+        ("analysis", "a", 1, 29), ("analysis salvage", "a", 1.5, 3),
+        ("repair", "b", 2, 7), ("repair report recovery", "b", 2.5, 3),
+    ]):
+        events.extend([{"kind": "request", "phase": phase, "timestamp": i * 2},
+                       {"kind": "result", "timestamp": i * 2 + 1, "subtype": "success",
+                        "sessionId": session, "cost": cost, "turns": turns}])
+    trace = run / "logs/agent3-A.jsonl"
+    trace.write_text("\n".join(map(json.dumps, events)))
+    archive = tmp_path / "run.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for f in run.rglob("*"):
+            if f.is_file():
+                z.write(f, f"wrapper/{f.relative_to(tmp_path).as_posix()}")
+        z.write(trace, "wrapper/run/agent2/attempts/transcript.jsonl")
+    summary = summarize_run(archive)
+    assert summary == summarize_run(run)
+    assert summary["batchSeconds"] == 17 and summary["agent2Seconds"] == 5
+    assert summary["salvageReturns"] == summary["finalIncompleteTickets"] == 1
+    assert summary["repairReportRecoveryCalls"] == 1
+    assert summary["sdkCostUsd"] == 4
+    assert summary["reportedSdkTurns"] == 36 and summary["ticketBudgetUsed"] == 19
+
+
+def test_ambiguous_archive_does_not_mix_runs(tmp_path):
+    import pytest
+
+    archive = tmp_path / "two.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("A/analysis-report.json", "{}")
+        z.writestr("B/code-knowledge.json", "{}")
+    with pytest.raises(ValueError, match="multiple runs"):
+        summarize_run(archive)
