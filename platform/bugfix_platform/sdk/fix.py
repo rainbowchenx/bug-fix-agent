@@ -511,7 +511,10 @@ def _parse_semantic_review(texts: list[str]) -> dict[str, Any]:
             raw_status = parsed.get("reviewStatus")
         raw_text = str(raw_status or "").strip().lower()
         status = canonical_review_status(raw_status)
-        if status == "not_executed" and review and executed is not True:
+        # A placeholder may be completed once. A reasoned refusal must survive report recovery.
+        if status == "not_executed" and review.casefold().strip(" .。") not in {
+            "", "pending", "not_executed", "not executed", "n/a", "待复核", "未执行",
+        }:
             return {**message_fields, "status": status, "text": review, "withheld": True}
         if executed is not None and executed is not True:
             return {

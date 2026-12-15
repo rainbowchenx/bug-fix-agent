@@ -399,7 +399,8 @@ def test_review_fields_explain_their_distinct_sources_with_matching_examples():
     "Unknown whether the success callback also fires on a partial download",
     "Cannot tell whether the exported interval or only its display is wrong",
 ])
-def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monkeypatch, reason):
+@pytest.mark.parametrize("executed", [False, True])
+def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monkeypatch, reason, executed):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "stub")
     calls = []
 
@@ -407,7 +408,7 @@ def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monke
         calls.append(options)
         yield SimpleNamespace(
             result=json.dumps({"semanticReviewStatus": "not_executed",
-                               "semanticReviewExecuted": False, "semanticReview": reason}),
+                               "semanticReviewExecuted": executed, "semanticReview": reason}),
             is_error=False, session_id="original", num_turns=1,
         )
 

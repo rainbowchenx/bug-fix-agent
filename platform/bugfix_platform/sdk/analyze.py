@@ -1248,6 +1248,7 @@ Evidence snippets prove quotation accuracy, not causality. External device effec
 measured latency and runtime CSS behavior remain conditional without observation.
 Use the effective ticket fields as the current report. The sourceDocument excerpts are historical context.
 Treat inferred, absent, or conflicting expectations as uncertain unless feedback explicitly confirms the target.
+The target can be a verbatim defect symptom. Correct that symptom, do not implement it.
 For a deciding assumption, mentally reverse the assumption. If that changes the correct
 behavior or edit location, verify it against the caller, implementation, project rules or tests.
 Distinguish the actual operation from its displayed result. Identify a normal or failure
