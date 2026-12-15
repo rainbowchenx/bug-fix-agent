@@ -133,7 +133,7 @@ def test_expired_analysis_keeps_partial_evidence_without_retry(tmp_path, monkeyp
     assert item.analysisUsage.costComplete is False
 
 
-@pytest.mark.parametrize("wrong", ["missing", "goal", "line", "correct"])
+@pytest.mark.parametrize("wrong", ["missing", "goal", "line", "swapped", "correct"])
 def test_review_matches_ticket_and_real_hunk_before_delivery(tmp_path, monkeypatch, wrong):
     from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
     from tests.platform.test_fix_sdk import _install_fake_sdk, _ticket as fix_ticket
@@ -157,6 +157,8 @@ def test_review_matches_ticket_and_real_hunk_before_delivery(tmp_path, monkeypat
                 del report["targetQuote"]
             elif wrong == "goal":
                 report["targetQuote"] = "fix language switch"
+            elif wrong == "swapped":
+                report["targetQuote"], report["changedLine"] = report["changedLine"], report["targetQuote"]
             elif wrong == "line":
                 report["changedLine"] = "unchanged();"
         yield ResultMessage(result=json.dumps(report), session_id="edit", is_error=False)

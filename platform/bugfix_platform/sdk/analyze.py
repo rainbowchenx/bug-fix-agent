@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from bugfix_contracts.analysis_report import AnalysisUsage, FormatRepairUsage, LocCandidate, ProposedFix, SuggestedVerify
 from bugfix_platform.sdk.billing import record_cost
 from bugfix_contracts.defect_batch import BatchTicket
-from bugfix_platform.sdk.acceptance import acceptance_target
+from bugfix_platform.sdk.acceptance import acceptance_guidance, acceptance_target
 from bugfix_contracts.repair import AnalysisSearchRecord, AnalysisToolHistory, Claim, Question
 from bugfix_platform.sdk.analyze_evidence import (
     bind_upstream_locations, evidence_server, prompt_investigation, select_investigation,
@@ -1239,7 +1239,10 @@ Evidence snippets prove quotation accuracy, not causality. External device effec
 measured latency and runtime CSS behavior remain conditional without observation.
 Use the effective ticket fields as the current report. The sourceDocument excerpts are historical context.
 Treat inferred, absent, or conflicting expectations as uncertain unless feedback explicitly confirms the target.
-The target can be a verbatim defect symptom. Correct that symptom, do not implement it.
+For a deciding assumption, mentally reverse the assumption. If that changes the correct
+behavior or edit location, verify it against the caller, implementation, project rules or tests.
+Distinguish the actual operation from its displayed result. Identify a normal or failure
+path the fix must preserve. No device or screenshot is required when source evidence suffices.
 For imported test cases distinguish setup checks from the failing action. In proposedFix.summary
 state the trigger, observed failure and intended result; include actionable regression scenarios
 in suggestedVerify.steps. Preserve relevant requirements. If the goal is clear, proceed without
@@ -1462,6 +1465,7 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"inputQuality: {t.inputQuality.model_dump_json()}\n"
         f"observed: {observed if observed != target else '(see target below)'}\n"
         f"{expected_context}CURRENT ACCEPTANCE TARGET: {target}\n"
+        f"{acceptance_guidance(t)}\n"
         f"steps: {t.steps}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"
         f"screenshots: {json.dumps(_offered_screenshots(req), ensure_ascii=False)}\n"

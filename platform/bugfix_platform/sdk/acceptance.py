@@ -16,3 +16,17 @@ def acceptance_target(ticket: BatchTicket) -> str:
         return defect or ticket.title.strip()
     return next((part.strip() for part in (ticket.expected, ticket.observed, ticket.title)
                  if part and part.strip()), "")
+
+
+def acceptance_guidance(ticket: BatchTicket) -> str:
+    """Keep the quoted source distinct from the behavior the patch must restore."""
+    imported = (
+        " Check whether the imported expectation describes setup or a different step, "
+        "even when marked consistent." if ticket.sourceDocument is not None else ""
+    )
+    return (
+        "The acceptance target is the source for targetQuote. Resolve the intended behavior "
+        "at the failing action using the title, symptom, project rules and code."
+        f"{imported} Preserve explicit user-confirmed requirements. Feedback adding facts alone "
+        "does not replace them."
+    )

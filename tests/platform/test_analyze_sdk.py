@@ -1423,3 +1423,24 @@ def test_salvage_reserve_is_not_spent_by_the_cli_terminal_turn(tmp_path, monkeyp
         assert budget.offer(SALVAGE_RESERVE_TURNS) == SALVAGE_RESERVE_TURNS, (
             f"limit={limit}: salvage got fewer than {SALVAGE_RESERVE_TURNS} turns"
         )
+
+
+def test_imported_consistent_target_is_a_quote_not_proof_of_the_failing_step():
+    from bugfix_contracts.defect_batch import SourceDocument
+    from bugfix_platform.sdk.fix import _ticket_goal
+    from tests.platform.test_analyze_prompt_upstream import _req, _ticket
+
+    ticket = _ticket()
+    ticket = ticket.model_copy(update={
+        "observed": "追加后有权限的用户看不到封面",
+        "expected": "封面是加密状态",
+        "inputQuality": ticket.inputQuality.model_copy(update={
+            "expectedOrigin": "explicit", "expectedRelevance": "consistent",
+        }),
+        "sourceDocument": SourceDocument(recordId="D1", description="封面", sha256="0" * 64),
+    })
+    for prompt in (_build_prompt(_req(ticket=ticket)), _ticket_goal(ticket)):
+        assert ticket.observed in prompt and ticket.expected in prompt
+        assert "even when marked consistent" in prompt
+        assert "user-confirmed" in prompt
+    assert "reverse the assumption" in _SYSTEM_PROMPT

@@ -384,3 +384,38 @@ def test_bugfix_fix_schema_env_disables_structured_output(tmp_path, monkeypatch)
     ))
     assert result.ok, result.detail
     assert "output_format" not in calls[0]
+
+
+def test_review_fields_explain_their_distinct_sources_with_matching_examples():
+    from bugfix_platform.sdk.fix import _REVIEW_SCHEMA, _FIX_SYSTEM_PROMPT
+
+    for field, source in [("targetQuote", "ticket"), ("changedLine", "diff")]:
+        description = _REVIEW_SCHEMA["properties"][field]["description"]
+        assert source in description and description in _FIX_SYSTEM_PROMPT
+    assert "counterexample" in _REVIEW_SCHEMA["properties"]["semanticReview"]["description"]
+
+
+@pytest.mark.parametrize("reason", [
+    "Unknown whether the success callback also fires on a partial download",
+    "Cannot tell whether the exported interval or only its display is wrong",
+])
+def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monkeypatch, reason):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "stub")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        yield SimpleNamespace(
+            result=json.dumps({"semanticReviewStatus": "not_executed",
+                               "semanticReviewExecuted": False, "semanticReview": reason}),
+            is_error=False, session_id="original", num_turns=1,
+        )
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(),
+        analysis={}, review_diff=lambda: "@@ -1 +1 @@\n+display();",
+    ))
+    assert result.payload["semanticReviewStatus"] == "not_executed"
+    assert reason in result.payload["semanticReview"]
+    assert len(calls) == 1
