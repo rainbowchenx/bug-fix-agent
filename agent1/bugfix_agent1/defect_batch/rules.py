@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from bugfix_agent1.defect_batch.distill import DefectDigest
+from bugfix_agent1.defect_batch.distill import DefectDigest, _section_after
 
 SCANNER_RE = re.compile(
     r"检出工具|软件成分分析|静态检测|hikshield|漏洞名称|(?<![A-Za-z])SCA(?![A-Za-z])|依赖扫描",
@@ -17,7 +17,8 @@ DUPLICATE_STATUS_RE = re.compile(r"^(?:Duplicate|置重|重复)$", re.I)
 # A missing page hint or button state is actionable even when the player needs a plugin.
 # Only consider the reported fault, not instructions in historical test steps.
 _PLUGIN_UI_ISSUE = re.compile(
-    r"(?:建议|应该?|需要|增加|添加|缺少|未|没有|不显示|未显示|未给出|未弹出)(?:增加|添加|给出|显示|弹出)?(?:兼容性|错误|相关|友好)?提示"
+    r"(?:建议|应该?|需要|增加|添加)(?:增加|添加|给出|显示|弹出)?(?:兼容性|错误|相关|友好)?提示"
+    r"|(?:页面|网页|按钮|菜单|点击|导出|浏览器).{0,16}(?:缺少|未|没有|不显示|未显示|未给出|未弹出)(?:兼容性|错误|相关|友好)?提示"
     r"|(?:按钮|入口|菜单).{0,10}(?:未置灰|应置灰|应隐藏|未隐藏|未禁用|应禁用|状态错误)"
 )
 
@@ -108,8 +109,10 @@ def match_not_code(d: DefectDigest, profile: Optional[ScreenProfile] = None) -> 
         if rid in disabled:
             continue
         if cre.search(d.fullText):
-            if rid == "plugin" and _PLUGIN_UI_ISSUE.search(f"{d.title}\n{d.observed}"):
-                continue  # Other built-in and business-specific exclusions still apply.
+            if rid == "plugin":
+                suggestion = _section_after(d.description, ["建议"])
+                if _PLUGIN_UI_ISSUE.search(f"{d.title}\n{d.observed}\n{d.expected}\n{suggestion}"):
+                    continue  # Other built-in and business-specific exclusions still apply.
             return RuleHit(f"C3:{rid}", f"non-code: {rid}")
     for cre in profile.notcode_extra:
         if cre.search(d.fullText):

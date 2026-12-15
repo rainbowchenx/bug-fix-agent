@@ -61,3 +61,21 @@ def test_plugin_rule_keeps_actionable_web_prompts_and_custom_exclusions():
     assert match_not_code(digest("启用控件后闪退", "前置条件：浏览器应提示是否保存密码")).id == "C3:plugin"
     custom = ScreenProfile(notcode_extra=[re.compile("无插件导出")])
     assert match_not_code(ui, custom).id == "C3:extra"
+
+
+def test_plugin_crash_without_a_message_stays_excluded():
+    from bugfix_agent1.defect_batch.distill import distill_defect
+    from bugfix_agent1.defect_batch.rules import match_not_code
+    from bugfix_contracts.defect_batch import RawDefect
+
+    ticket = RawDefect(defectId="D1", title="启用控件后闪退，没有提示，重装控件后正常")
+    assert match_not_code(distill_defect(ticket)).id == "C3:plugin"
+
+
+def test_plugin_compatibility_suggestion_can_be_its_own_section():
+    from bugfix_agent1.defect_batch.distill import distill_defect
+    from bugfix_agent1.defect_batch.rules import match_not_code
+    from bugfix_contracts.defect_batch import RawDefect
+
+    ticket = RawDefect(defectId="D1", title="无插件导出点击无效", description="实际结果：点击无效。建议：增加提示启用控件。")
+    assert match_not_code(distill_defect(ticket)) is None
