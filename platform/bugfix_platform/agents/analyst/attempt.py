@@ -1558,6 +1558,16 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
             ),
         ]
         entry["suggestedVerify"] = verify
+    not_applicable = [c for c in current if c.get("result") == "not_applicable"]
+    if not_applicable:
+        verify["steps"] = [
+            *verify["steps"],
+            *(
+                f"项目检查不覆盖改动文件（{c['coverage']}）：{c.get('note') or 'not applicable'}"
+                for c in not_applicable
+            ),
+        ]
+        entry["suggestedVerify"] = verify
     if not applicable:
         entry["verifyStatus"] = "skipped"
     elif any(c.get("result") == "failed" for c in applicable):

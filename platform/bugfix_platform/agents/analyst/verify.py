@@ -308,7 +308,11 @@ def command_check(
         _without_root(before[2], _command_root(source, command)),
         _without_root(after[2], _command_root(checkout, command)),
     ) if executed else []
-    if command.kind == "test" and any(
+    not_applicable = [outcome for outcome in (before, after) if outcome[0] == "not_applicable"]
+    if not_applicable and not any(outcome[0] in {"blocked", "failed"} for outcome in (before, after)):
+        # 项目自己的 ignore 规则不覆盖改动文件：不是环境问题，也不参与门禁，报告里写清楚。
+        result, note = "not_applicable", _first_line(not_applicable[0][2])
+    elif command.kind == "test" and any(
         status == "passed" and empty_test_result(output) for status, _, output in (before, after)
     ):
         result, note = "blocked", "no tests executed"

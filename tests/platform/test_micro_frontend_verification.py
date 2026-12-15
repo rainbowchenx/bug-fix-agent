@@ -122,7 +122,7 @@ def test_probe_avoids_whole_tree_scan(project):
     assert command.trial == "passed" and "probe" in command.note
 
 
-@pytest.mark.parametrize("text,expected", [("// IGNORE", "blocked"), ("// BAD", "failed"), ("// OK", "passed")])
+@pytest.mark.parametrize("text,expected", [("// IGNORE", "not_applicable"), ("// BAD", "failed"), ("// OK", "passed")])
 def test_ignored_file_and_lint_errors(project, text, expected):
     write(project[1], "src/Common/test file.js", text)
     runs = check(project, [(".", "src/Common/test file.js")])
@@ -130,6 +130,15 @@ def test_ignored_file_and_lint_errors(project, text, expected):
     assert "src/Common/test file.js" in runs[-1].command
     if text == "// IGNORE":
         assert "ignored" in Path(runs[-1].logRef).read_text(encoding="utf8").lower()
+
+
+def test_ignored_file_does_not_hide_real_problems(project):
+    _, checkout, source = project
+    write(source, "src/Common/other.js", "// OK")
+    write(checkout, "src/Common/test file.js", "// IGNORE")
+    write(checkout, "src/Common/other.js", "// BAD")
+    runs = check(project, [(".", "src/Common/test file.js"), (".", "src/Common/other.js")])
+    assert runs[-1].coverage == "lint" and runs[-1].result == "failed"
 
 
 def test_before_is_ticket_snapshot(project):

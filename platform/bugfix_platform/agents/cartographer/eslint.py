@@ -83,6 +83,7 @@ def run_eslint(cwd: Path, project: Path, flags: list[str], files: list[str], *,
         return "blocked", None, error or "ESLint configuration unavailable"
     pending = {(cwd / f).resolve(): f for f in files}
     problems = []
+    ignored = []
     if not isinstance(rows, list):
         return "blocked", None, "invalid ESLint report"
     for row in rows:
@@ -96,6 +97,10 @@ def run_eslint(cwd: Path, project: Path, flags: list[str], files: list[str], *,
                 return "blocked", None, f"invalid diagnostic for {file}"
             reason = message["message"]
             if not message.get("ruleId") and re.search(r"ignored|no matching configuration", reason, re.I):
+                # 项目自己的 ignore 规则明确不覆盖这个文件：既不是环境问题，也不该替项目 --no-ignore。
+                if re.search(r"matching ignore pattern", reason, re.I):
+                    ignored.append(f"{file}: {reason}")
+                    continue
                 return "blocked", None, f"ignored: {file}: {reason}"
             if not message.get("line"):
                 return "blocked", None, f"{file}: {reason}"
@@ -105,4 +110,6 @@ def run_eslint(cwd: Path, project: Path, flags: list[str], files: list[str], *,
         return "blocked", None, f"ESLint did not check {', '.join(pending.values())}"
     if result.returncode and not problems:
         return "blocked", None, error or "ESLint exited without diagnostics"
+    if ignored and not problems:
+        return "not_applicable", result.returncode, "项目 lint 配置不覆盖改动文件：" + "; ".join(ignored)
     return ("failed" if result.returncode else "passed"), result.returncode, "\n".join(problems)

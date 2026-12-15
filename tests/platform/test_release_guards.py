@@ -242,3 +242,42 @@ def test_review_gap_still_records_platform_checks(tmp_path, monkeypatch):
     assert "targetQuote" in ticket.deliveryError
     # 门禁拦的是报告格式，不是补丁：平台检查结论仍要留在报告里。
     assert ticket.suggestedVerify.commands
+
+
+def _ignored_lint_runs(*_args, **_kwargs):
+    from bugfix_contracts.repair import VerificationRun
+
+    return [
+        VerificationRun(command=["eslint"], result="not_applicable", coverage="lint", exitCode=0,
+                        note="项目 lint 配置不覆盖改动文件：File ignored because of a matching ignore pattern."),
+    ]
+
+
+def test_project_ignored_lint_does_not_block_a_passing_syntax_check(tmp_path, monkeypatch):
+    from bugfix_contracts.repair import VerificationRun
+    from bugfix_platform.agents.analyst import attempt
+    from tests.platform.test_platform_checks import GOOD, _delivery
+
+    def fake(*_args, **_kwargs):
+        return [
+            VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0),
+            *_ignored_lint_runs(),
+        ]
+
+    monkeypatch.setattr(attempt, "platform_checks", fake)
+    ticket = _delivery(tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False)
+    # 项目自己声明不 lint 这个文件：不算环境问题，语法检查通过即可自动提交。
+    assert ticket.outcome == "patch_ready" and ticket.repairShas
+    assert ticket.verifyStatus == "passed"
+    assert any("不覆盖" in step for step in ticket.suggestedVerify.steps)
+
+
+def test_only_not_applicable_checks_cannot_commit(tmp_path, monkeypatch):
+    from bugfix_platform.agents.analyst import attempt
+    from tests.platform.test_platform_checks import GOOD, _delivery
+
+    monkeypatch.setattr(attempt, "platform_checks", _ignored_lint_runs)
+    ticket = _delivery(tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False)
+    # 没有任何适用检查时不能自动提交。
+    assert ticket.outcome == "plan_only" and not ticket.repairShas
+    assert ticket.verifyStatus == "skipped"
