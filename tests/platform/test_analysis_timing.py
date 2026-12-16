@@ -130,3 +130,41 @@ def test_archive_rejects_separate_direct_trace_and_report(tmp_path):
         z.writestr("two/agent3-D.jsonl", "{}")
     with pytest.raises(ValueError, match="multiple runs"):
         summarize_run(archive)
+
+
+def test_screened_tickets_are_not_analysis_failures_on_old_or_new_runs(tmp_path):
+    data = {"runtimeProfile": {"agent3Seconds": 20, "agent3SetupSeconds": 3},
+            "tickets": [
+                {"analysisStatus": "incomplete", "blockers": {"kind": "excluded"}},
+                {"analysisStatus": "not_executed", "blockers": {"kind": "duplicate"}},
+                {"analysisStatus": "not_executed", "blockers": {"kind": "needs_ticket_info"}},
+                {"analysisStatus": "incomplete", "phaseSeconds": {"analysis": 10, "delivery": 2}},
+            ]}
+    (tmp_path / "analysis-report.json").write_text(json.dumps(data))
+    result = summarize_run(tmp_path)
+    assert result["finalIncompleteTickets"] == 1
+    assert result["screenedTickets"] == 2 and result["notExecutedTickets"] == 1
+    assert result["agent3SetupSeconds"] == 3
+    assert result["agent3UnattributedSeconds"] == 5
+
+
+def test_sideline_keeps_not_executed_status():
+    from bugfix_platform.agents.analyst.attempt import _sideline_entry, _attempt_from_entry, _persist_ticket_entry
+    from tests.platform.test_analyze_sdk import _sdk_ticket
+
+    for pool in ("excluded", "duplicate", "hard_reject", "security"):
+        ticket = _sdk_ticket().model_copy(update={"pool": pool})
+        entry = _sideline_entry(ticket)
+        attempt = _attempt_from_entry(entry, revision=None, session_id=None)
+        result = _persist_ticket_entry(None, entry, attempt, already_locked=False)
+        assert result["analysisStatus"] == "not_executed"
+
+
+def test_resume_remainder_uses_this_run_only(tmp_path):
+    data = {"runtimeProfile": {"agent3Seconds": 10, "agent3SetupSeconds": 1,
+                               "agent3PersistenceSeconds": 2, "agent3UnattributedSeconds": 1},
+            "tickets": [{"phaseSeconds": {"analysis": 99}}, {"phaseSeconds": {"analysis": 6}}]}
+    (tmp_path / "analysis-report.json").write_text(json.dumps(data))
+    result = summarize_run(tmp_path)
+    assert result["agent3UnattributedSeconds"] == 1
+    assert result["ticketPhaseSeconds"]["analysis"] == 105

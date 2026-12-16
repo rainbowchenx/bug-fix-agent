@@ -21,7 +21,7 @@
 | `boundSkills[]` | string | 本次实际绑定的 cartography skill 名（仓内 / `.bugfix` / `--skills-dir` overlay 在前，包内置在后） |
 | `specAtlas` | framework + entries + drDs | `frameworkId` 封闭集或 `unknown`。磁盘有 `.trellis/spec` 时 `entries[]` 追加 `kind=doc_ref` 的目录路径（不抄正文）；Agent-3 按票 Read 命中的 0～2 条 |
 | `capabilities` | `{ codeGraph, runtimeVerify }` | |
-| `verifyCommands[]` | 检查命令 | 改码后必须通过的语法 / 编译 / lint / 单元测试命令，由 Agent-2 建图时发现并试跑；Agent-3 交付前在隔离 worktree 上重跑。build 不在内。 |
+| `verifyCommands[]` | 检查命令 | Agent-2 发现的项目编译、lint 和单元测试命令。Agent-3 按实际改动范围筛选。build 不在内。 |
 | `defectCodeMatches[]` | per-ticket soft start | **核心交付** |
 
 ### verifyCommands[]
@@ -43,13 +43,13 @@
 - 业务侧准备好依赖和可执行命令。Agent-2 读取仓根、`package.json` 声明的 workspaces 和 `pnpm-workspace.yaml` 的简单 packages 列表。支持普通子目录和单层通配符，跳过递归 `**`。按 `packageManager`、锁文件选择 npm、pnpm、Yarn 或 Bun。Agent-3 只在涉及的仓和子包执行检查。
 - 优先采用项目脚本。Vue CLI 默认会写入的 lint 改用 `vue-cli-service lint --no-fix`。根据现有 TypeScript 配置和依赖选择 `vue-tsc --noEmit` 或 `tsc --noEmit`。Vite 和 Electron 不默认执行打包或启动命令。
 - 每个包优先选择 `test:bugfix`、其次 `test:unit`、再选 `test` 中第一条可识别的单次测试。支持 `vitest run`、`jest`、`vue-cli-service test:unit`、`node --test` 及少量参数。跳过带前后置脚本、监听或更新快照的测试。模型无法删除或替换已发现的测试命令。脚本静态筛选不能保证测试代码没有副作用，请使用可信、可重复运行的项目测试。
-- 变更文件使用项目本地解析器检查语法。普通 JS 可回退到 Node。Vue 单文件组件按版本选用 `vue-template-compiler` 或 `@vue/compiler-sfc`。缺少所需解析器、模板未能检查均记为 `blocked`。子进程临时使用项目的 `node_modules/.bin`，平台不联网装包。
+- 保留或新增的改动文件必须逐一通过语法检查。JS 和 TS 优先使用项目解析器，缺少时可使用 Node 提供的对应解析能力。Vue 按主版本匹配编译器检查脚本与模板。JSON 严格解析，JSONC 和 tsconfig、jsconfig 允许注释和尾逗号。缺少解析器、结果漏文件或模板未检查均阻止提交。
 
 **判定与交付**
 
-Agent-3 在源仓及隔离工作区各跑一次命令，对比时忽略路径前缀和行列号变化。有效执行的存量 lint 报错可备注通过。单元测试必须在改动后通过。两边都失败或明确没有执行任何用例时记为 `blocked`。失败转为通过会写入检查日志，是否覆盖本票仍取决于用例内容。
+Agent-3 使用本票冻结基准确认项目命令是否可用。只有确定的工具启动失败且配置和依赖指纹 `trialFingerprint` 仍匹配时才复用试跑记录。探测、超时或旧记录只作参考。基准上无法执行或没有运行到任何测试用例时，记录 `blocked` 和 `blocking=false`，不重复跑候选侧。有效执行的编译和 lint 对比新增诊断。已有失败用例的单测必须在改动后通过。
 
-发现新增问题会带着日志反馈重修，含语义复核失败在内共最多 3 次编辑。工具缺失、启动失败、超时或非零且无有效诊断时，记录 `blocked` 和原因。仅最终语义复核明确通过、至少一项有效检查且所有适用检查通过时可自动提交。其余情况保留已有诊断补丁，不写 `repairShas`。
+发现新增问题会带着日志反馈重修，含语义复核失败在内共最多 3 次编辑。修改前可执行、修改后无法执行的项目命令仍阻止提交。自动提交要求最终语义复核明确通过，基础语法完整通过，至少一项有效检查且所有参与判断的检查通过。其余情况保留已有诊断补丁，不写 `repairShas`。
 
 ### defectCodeMatches[]
 

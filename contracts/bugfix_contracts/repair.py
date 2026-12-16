@@ -270,6 +270,8 @@ class VerificationRun(BaseModel):
     exitCode: Optional[int] = None
     logRef: Optional[str] = None
     result: CheckResult = "not_run"
+    blocking: bool = True
+    reason: Optional[Literal["baseline_unavailable"]] = None
     coverage: str = ""
     candidateDigest: Optional[str] = None
 

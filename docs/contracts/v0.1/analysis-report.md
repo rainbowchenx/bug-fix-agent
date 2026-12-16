@@ -16,6 +16,7 @@
 | `summary` | `{ total, byOutcome }` | 浏览用；真源是 tickets[] |
 | `boundSkills[]` | string | 本次实际绑定的 analyze skill 名（overlay 在前，包内置在后） |
 | `tickets[]` | **每票完整报告** | D2 |
+| `runtimeProfile` | object | `agent3Seconds` 为本轮总时长，`agent3SetupSeconds` 为启动耗时，`agent3PersistenceSeconds` 为保存单票结果耗时，`agent3UnattributedSeconds` 为扣除已记录各阶段后的剩余耗时。单位为秒，历史报告可缺省 |
 
 `tickets[].localization.notes` 里带 `analyze=<sdk\|heuristic\|sdk_fallback>` 及降级原因——
 判断 Agent-3 到底调用没调用 LLM 看这一处，不要靠猜。
@@ -56,9 +57,11 @@
 | `proposedFix?` | summary / steps / targetFiles |
 | `patch?` | path / summary |
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
-| `suggestedVerify` | steps + executed（默认 false）。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，完整命令记录保留在 JSON 中 |
+| `analysisStatus` | 已筛除票为 `not_executed`。统计旧报告时按 blockers.kind 区分 excluded、duplicate、security 和 hard_reject，避免计为分析失败 |
+| `phaseSeconds` | 可选。按单票累计，含 preparation、分析与补收、edit setup、repair、verification、delivery 等。合并报告保留其他票之前的耗时 |
+| `suggestedVerify` | 模型只需提供 steps。平台负责 executed（默认 false）和 commands。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，`blocking` 缺省为 true。`blocking=false` 且 `reason=baseline_unavailable` 表示改动前已无法执行的项目命令，保留原始结果，不计入有效检查数 |
 | `confidence` | high/medium/low |
-| `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。blocked 表示环境阻塞。 |
+| `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。passed 表示满足提交的校验条件，可能包含非阻塞提醒。blocked 表示仍有必须完成的检查受阻。 |
 | `sdkTurnBudgetUsed` | 探索、补证和收尾共用的逐票分析预算消耗。实际首轮上限见 `runtimeProfile.budgets.initialAnalyzeMaxTurns` 和 `needsInfoMaxTurns` |
 | `analysisUsage` | 平台发起的格式纠错不占分析调用数和轮次。费用包含格式纠错，同一会话累计账单只计一次 |
 | `formatRepairUsage?` | `attempts` 为定向纠错次数，`turns` 为 SDK 报出的纠错轮数之和，`recovered` 表示纠错后通过契约校验 |
@@ -68,6 +71,6 @@
 
 rootCause.claims：claimId、statement、role、status、evidenceRefs、assumptions。supported 引用须能解析至本轮有效 Evidence；片段匹配仅证明引用，运行因果仍需真实观测。rootCause.questions：id、kind、reason、relatedClaimIds、requestedEvidence；blocking/choice 阻断整票编辑，verification/follow_up 保留但不一律阻断。openQuestions 从 questions 派生。
 
-SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`。仍有契约错误时，只在原会话纠正列出的字段，最多 3 次，每次最多 3 轮。失败保留可解析事实和原始响应，标为 `incomplete`，禁止编辑。报告含 attemptId、analysisStatus、actionability、附件读取状态，以及 TicketSlice 的当前 revisionId/sourceDocument/inputQuality。applyFix=false 仍可展示行动资格，但不会执行编辑器。
+SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`。有结构化问题时，平台由 `questions` 生成 `openQuestions`，模型无需重复填写。仅允许复用同次响应内匹配票号、通过相同校验且符合纠错保护规则的已有文本候选。仍有契约错误时，只在原会话纠正列出的字段，最多 3 次，每次最多 3 轮。失败保留可解析事实和原始响应，标为 `incomplete`，禁止编辑。报告含 attemptId、analysisStatus、actionability、附件读取状态，以及 TicketSlice 的当前 revisionId/sourceDocument/inputQuality。applyFix=false 仍可展示行动资格，但不会执行编辑器。
 
 `feedback` 导入显式字段并继承父版本；`resume --execute` 实际运行报告模式续分析；`--apply-fix` 才允许编辑。expected/steps 未提供则继承，clearFields 显式清空，removeAttachmentIds 撤销附件；父版本未知或损坏拒绝静默回退。feedbackText 累积原文，单次反馈文件保留主要 kind 与来源。

@@ -409,7 +409,9 @@ The acceptance target may quote the failure to correct. Never reproduce it as th
 Check the trigger, the corrected result and a counterexample, not just the setup steps.
 Before changing an outcome (e.g. treating a failure as success), check the caller and
 meaning of the result. Do not mask an operation failure by changing its presentation.
-If a missing fact changes the repair, check that fact with available evidence first.
+Even for questions labeled verification or follow_up, test whether the opposite answer
+would change the patch. Before treating a failure as success, rule out timeouts and partial
+results using the caller and project rules. If a missing fact changes the repair, check it first.
 If still undecidable, stop with not_executed and name the fact. Do not edit further.
 Leave optional runtime checks as follow-up when the code already supports the repair.
 Verify the reported trigger and expected behavior against the diff, including a negative
@@ -587,12 +589,23 @@ def _build_fix_prompt(req: FixRequest) -> str:
     priority = ("retryFeedback", "proposedFix", "verifiedReferences", "rootCause")
     analysis = {k: req.analysis[k] for k in priority if k in req.analysis}
     analysis.update((k, v) for k, v in req.analysis.items() if k not in omit)
+    # The goal above already carries the effective ticket. Keep differing revisions and all feedback.
+    for key in ("ticket", "inputRevision"):
+        if isinstance(values := analysis.get(key), dict):
+            analysis[key] = {
+                name: value for name, value in values.items()
+                if name not in {"defectId", "title", "observed", "steps", "expected"} or value != getattr(t, name)
+            }
+    root = analysis.get("rootCause")
+    if isinstance(root, dict) and isinstance(questions := root.get("questions"), list):
+        if root.get("openQuestions") == [q.get("reason") for q in questions if isinstance(q, dict)]:
+            analysis["rootCause"] = {key: value for key, value in root.items() if key != "openQuestions"}
     return (
         "Apply the proposed fix for this ticket in the current worktree.\n\n"
         f"{_ticket_goal(t)}\n"
         "Start with retry feedback and current target lines. Reuse verified evidence. "
         "Trace further only for changed code, a deciding gap or a counterexample.\n"
-        f"analysis: {json.dumps(analysis, ensure_ascii=False)}\n"
+        f"analysis: {json.dumps(analysis, ensure_ascii=False, separators=(',', ':'))}\n"
         "After the edits, Read the changed files and return JSON with "
         "commitMessage, semanticReviewStatus, semanticReviewExecuted and semanticReview. "
         "For passed include targetQuote from the ticket and changedLine from the final diff.\n"

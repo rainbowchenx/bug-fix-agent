@@ -129,3 +129,12 @@ def test_schema_and_contract_accept_a_bare_string_for_string_lists():
     ]})
     assert root["claims"][0]["assumptions"] == ["assumed"]
     assert root["claims"][0]["evidenceRefs"] == ["candidate:1"]
+
+
+def test_native_analysis_only_requests_regression_steps():
+    from bugfix_contracts.analysis_report import SuggestedVerify
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+    schema = analysis_output_schema("D1")["$defs"]
+    assert set(schema["SuggestedVerify"]["properties"]) == {"steps"}
+    assert "openQuestions" not in schema["RootCause"]["properties"]
+    assert SuggestedVerify(commands=[{"cmd": "legacy"}]).commands == [{"cmd": "legacy"}]

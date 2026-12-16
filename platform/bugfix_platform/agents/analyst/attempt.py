@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -26,6 +27,7 @@ from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
+from bugfix_platform.agents.cartographer.verify import recognizable_diagnostics, startup_failure
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -90,6 +92,7 @@ class TicketAttemptInputs:
     agent3_max_turns: int | None = None
     branch_name: str | None = None
     probe_cache: dict = field(default_factory=dict)
+    persistence_seconds: float = 0.0
 
 
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
@@ -100,7 +103,8 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
         bases = inputs.batch.heads() if inputs.batch else None
         parent_id = inputs.parents.get(ticket.defectId)
         entry["baselineShas"] = bases
-        return _persist_ticket_entry(
+        started = time.monotonic()
+        saved = _persist_ticket_entry(
             inputs.out_dir,
             entry,
             _attempt_from_entry(
@@ -112,6 +116,9 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
             keep_parent_on_failure=parent_id is not None,
             preserve_filled_form=inputs.preserve_filled_form,
         )
+        inputs.persistence_seconds += time.monotonic() - started
+        return saved
+    started = time.monotonic()
     source = Path(inputs.source_dir or inputs.work_dir)
     match = inputs.matches.get(ticket.defectId)
     batch = inputs.batch
@@ -130,7 +137,7 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     result: dict[str, Any] | None = None
     try:
         with workspace_snapshot(work_dir, freeze=False) as snapshot:
-            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout)
+            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout, started)
         return result
     finally:
         delivered = result and result.get("repairShas") and result.get("outcome") == "patch_ready"
@@ -206,6 +213,7 @@ def _run_matched_ticket(
     revision: InputRevision | None,
     snapshot: WorkspaceSnapshot,
     checkout: TicketCheckout,
+    started: float,
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
@@ -336,6 +344,7 @@ def _run_matched_ticket(
         aliases, _ = evidence_aliases(ctx_obj.evidence, cands, ticket.defectId)
         return ctx_obj, aliases
 
+    turn_budget.phase_seconds["preparation"] = round(time.monotonic() - started, 3)
     budget_stopped = False
     if waiting_for_feedback:
         questions = [question for question in packet.get("openQuestions", []) if question.strip()]
@@ -655,6 +664,7 @@ def _run_matched_ticket(
         and entry.get("outcome") in ("plan_only", "patch_ready")
     )
     comparison_paths: tuple[Path, ...] = ()
+    edit_started = time.monotonic() if edit_ready else None
     if edit_ready:
         analyzed = Path(work_dir)
         source = Path(inputs.source_dir or work_dir).resolve()
@@ -720,6 +730,7 @@ def _run_matched_ticket(
                 entry["deliveryError"] = str(err)
                 decision = decision.model_copy(update={"allowed": False, "reason": str(err)})
             else:
+                turn_budget.phase_seconds["edit setup"] = round(time.monotonic() - edit_started, 3)
                 attempt, entry = _run_fix_loop(
                     work_dir=str(edit_root), ticket=ticket, entry=entry,
                     context=ctx.model_copy(update={"generatePatch": True}),
@@ -733,6 +744,8 @@ def _run_matched_ticket(
                 )
                 snapshot = edit_snapshot
     if not edit_ready:
+        if edit_started is not None:
+            turn_budget.phase_seconds["edit setup"] = round(time.monotonic() - edit_started, 3)
         if want_fix and entry.get("outcome") == "patch_ready" and not decision.allowed:
             entry["outcome"] = "plan_only"
             entry["patch"] = None
@@ -760,7 +773,8 @@ def _run_matched_ticket(
         )
     entry = _attach_checks_to_entry(entry, attempt)
     if checkout.batch and checkout.bases:
-        attempt, entry = _deliver_batch_ticket(checkout.batch, checkout.bases, ticket, attempt, entry)
+        with turn_budget.measure("delivery"):
+            attempt, entry = _deliver_batch_ticket(checkout.batch, checkout.bases, ticket, attempt, entry)
     elif inputs.batch and Path(work_dir) == inputs.batch.root:
         baselines = inputs.batch.heads()
         entry["baselineShas"] = baselines
@@ -780,7 +794,8 @@ def _run_matched_ticket(
         attempt = attempt.model_copy(update={"cost": cost})
     if tool_history and not drifted and tool_history.sessionId == attempt.sessionId:
         attempt = attempt.model_copy(update={"analysisToolHistory": tool_history})
-    return _persist_ticket_entry(
+    saving = time.monotonic()
+    saved = _persist_ticket_entry(
         out_dir,
         entry,
         attempt,
@@ -793,6 +808,9 @@ def _run_matched_ticket(
         keep_parent_on_failure=parent_explicit,
         preserve_filled_form=inputs.preserve_filled_form,
     )
+    inputs.persistence_seconds += time.monotonic() - saving
+    return saved
+
 
 _SIDELINE_OUTCOME = {
     "duplicate": ("other_blocked", "duplicate"),
@@ -1295,10 +1313,10 @@ def _run_fix_loop(
             checks.append(run)
     # 三轮都没过平台检查的诊断补丁也记下检查结果，报告里才看得到失败原因。
     if batch and patch_digest and (attempt.patchDelivery == "candidate" or patch_digest in platform_runs):
-        checks.extend(
-            run.model_copy(update={"candidateDigest": patch_digest})
-            for run in platform_runs_for(attempt.patchSet)
-        )
+        platform_results = platform_runs_for(attempt.patchSet)
+        checks = [_match_baseline_receipt(run, platform_results) if run.candidateDigest == patch_digest else run
+                  for run in checks]
+        checks.extend(run.model_copy(update={"candidateDigest": patch_digest}) for run in platform_results)
     attempt = attempt.model_copy(
         update={
             "revisionId": revision.revisionId if revision else attempt.revisionId,
@@ -1520,6 +1538,28 @@ def _feedback_application(
     return str(raw) if raw else None
 
 
+def _match_baseline_receipt(run: VerificationRun, platform: list[VerificationRun]) -> VerificationRun:
+    """Only deduplicate the same project command in the same checkout directory."""
+    if run.result not in {"blocked", "failed"} or len(run.command) != 1:
+        return run
+    cwd, command = Path(run.cwd), run.command[0].strip()
+    if match := re.fullmatch(r"""cd\s+("[^"]+"|'[^']+'|[\w./-]+)\s*&&\s*(.+)""", command):
+        cwd = cwd / match[1].strip("\"'")
+        command = match[2]
+    if not any(check.reason == "baseline_unavailable" and check.command == [command]
+               and Path(check.cwd).resolve() == cwd.resolve() for check in platform):
+        return run
+    if run.result == "failed":
+        # Bash may call a tool startup crash a failure. Never suppress a real diagnostic.
+        try:
+            output = Path(run.logRef or "").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return run
+        if not output.strip() or recognizable_diagnostics(output) or not startup_failure(output, run.exitCode or 1):
+            return run
+    return run.model_copy(update={"blocking": False, "reason": "baseline_unavailable"})
+
+
 def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
     verify = dict(entry.get("suggestedVerify") or {})
     commands = []
@@ -1528,6 +1568,8 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
             {
                 "command": list(run.command),
                 "result": run.result,
+                "blocking": run.blocking,
+                "reason": run.reason,
                 "coverage": run.coverage,
                 "logRef": run.logRef,
                 "cwd": run.cwd,
@@ -1545,9 +1587,9 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     entry["suggestedVerify"] = verify
     current = [c for c in commands if c["finalCandidate"]]
     applicable = [
-        c for c in current if c.get("result") in {"passed", "failed", "blocked"}
+        c for c in current if c["blocking"] and c.get("result") in {"passed", "failed", "blocked"}
     ]
-    # 适用检查全部参与门禁：blocked 记进 steps，并按汇总表挡自动提交。
+    # 不可用的基准项目命令仍在 commands 中展示，不计入有效检查数。
     blocked = [c for c in applicable if c.get("result") == "blocked"]
     if blocked:
         verify["steps"] = [
@@ -1778,8 +1820,8 @@ def _persist_ticket_entry(
 ) -> dict[str, Any]:
     decision=attempt.editDecision
     entry = {**entry, "attemptId": attempt.attemptId, "actionability": _actionability(entry, decision)}
-    if entry.get("outcome") == "other_blocked":
-        entry["analysisStatus"]="incomplete"
+    if entry.get("outcome") == "other_blocked" and attempt.resolution != "excluded":
+        entry["analysisStatus"] = "incomplete"
     coerced = _coerce_ticket_entry(entry)
     if not out_dir:
         return coerced

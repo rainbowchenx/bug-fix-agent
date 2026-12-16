@@ -373,3 +373,82 @@ def test_mixed_batch_runs_unattended_and_resumes_only_answered_ticket(tmp_path, 
     assert seen[1:] and set(seen[1:]) == {(pending, "Model X")}
     assert next(t for t in resumed.tickets if t.defectId == ready).repairShas == by_id[ready].repairShas
     assert fixes == [ready]
+
+
+def test_tagged_references_are_restored_without_model_retry(tmp_path, monkeypatch):
+    data = candidate("<item>C1</item>")
+    root = data["rootCause"]
+    root["claims"][0].update(evidenceRefs="<item>candidate:1</item> <item>a.py</item>",
+                             assumptions="<item>do not split</item>")
+    root["questions"][0]["newEvidenceRefs"] = ["<item>candidate:1</item>"]
+    data["suggestedVerify"] = {"steps": ["check reset"], "commands": "", "executed": True}
+    result, calls, budget = analyze(tmp_path, monkeypatch, [(data, 2, "success")])
+    assert result.ok and len(calls) == 1 and budget.format_attempts == 0
+    assert result.payload["suggestedVerify"] == {"steps": ["check reset"], "executed": False, "commands": []}
+    got = result.payload["rootCause"]
+    assert got["claims"][0]["evidenceRefs"] == ["candidate:1", "a.py"]
+    assert got["claims"][0]["assumptions"] == ["<item>do not split</item>"]
+    assert got["questions"][0]["newEvidenceRefs"] == ["candidate:1"]
+    assert got["questions"][0]["relatedClaimIds"] == ["C1"]
+
+
+@pytest.mark.parametrize("text", [
+    "<item>C1</item><item>unknown</item>", "<item>C1</item>trailing", "<item>C1",
+    "<item>C1</item><item></item>", "<item><item>C1</item></item>",
+])
+def test_tagged_refs_require_a_complete_known_sequence(text):
+    from bugfix_platform.sdk.analyze_refs import normalize_id_list
+    assert normalize_id_list(text, available={"C1"}) == [text]
+
+
+@pytest.mark.parametrize("change", ["format", "target", "blocker", "evidence", "other_ticket", "conclusion"])
+def test_same_response_reuse_protects_current_decision(tmp_path, monkeypatch, change):
+    import json
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "stub")
+    (tmp_path / "a.py").write_text("a=1\n", encoding="utf-8")
+    calls = []
+    early = dict(candidate(), defectId="D1")
+    latest = dict(candidate("C9"), defectId="D1")
+    if change == "target":
+        latest["proposedFix"]["targetFiles"] = ["other.py"]
+    elif change == "blocker":
+        latest["rootCause"]["questions"][0]["reason"] = "new conflict"
+    elif change == "evidence":
+        latest["localization"]["candidates"][0]["snippet"] = "a=2"
+    elif change == "other_ticket":
+        early["defectId"] = "D2"
+    elif change == "conclusion":
+        latest["rootCause"]["summary"] = "different cause"
+
+    class AssistantMessage(SimpleNamespace):
+        pass
+
+    class ResultMessage(SimpleNamespace):
+        pass
+
+    async def query(*, prompt, options):
+        calls.append(prompt)
+        if len(calls) == 1:
+            yield AssistantMessage(content=json.dumps(early))
+        yield ResultMessage(session_id="s", result=json.dumps(latest), structured_output=latest,
+                            subtype="success", is_error=False, num_turns=2, usage={})
+
+    _install_fake_sdk(monkeypatch, dict, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(str(tmp_path), _sdk_ticket(), _sdk_routed()))
+    if change == "format":
+        assert result.ok and len(calls) == 1 and not result.format_repair_usage
+        assert result.payload["rootCause"]["questions"][0]["kind"] == "blocking"
+    else:
+        assert result.source == "sdk_fallback" and len(calls) > 1
+
+
+def test_omitting_platform_owned_fields_in_correction_keeps_business_guards(tmp_path, monkeypatch):
+    raw = candidate("C9")
+    raw["suggestedVerify"] = {"steps": ["check reset"], "commands": "", "executed": False}
+    fixed = candidate()
+    fixed["suggestedVerify"] = {"steps": ["check reset"]}
+    result, calls, _ = analyze(tmp_path, monkeypatch, [(raw, 2, "success"), (fixed, 1, "success")])
+    assert result.source == "sdk" and len(calls) == 2
+    assert result.payload["suggestedVerify"]["steps"] == ["check reset"]
+    assert result.payload["rootCause"]["questions"][0]["kind"] == "blocking"

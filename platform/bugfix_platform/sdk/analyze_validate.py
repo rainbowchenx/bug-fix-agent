@@ -158,6 +158,11 @@ def validate_analysis_candidate(
         return ValidationResult(False, [ValidationErrorDetail(
             path if message else "localization", None, message or str(err),
         )], raw=raw)
+    # Normalize the private copy before comparing answers. A correction may omit
+    # command logs owned by the platform, but it must keep regression steps.
+    if isinstance(verify := data.get("suggestedVerify"), dict):
+        verify.pop("commands", None)
+        verify.pop("executed", None)
     root = data.get("rootCause") if isinstance(data.get("rootCause"), dict) else {}
     errors = _quality_errors(root) or (_duplicate_claim_errors(root) + _unknown_claim_errors(root))
     if errors:

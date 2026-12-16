@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from bugfix_contracts.analysis_report import AnalysisReport
+from bugfix_contracts.analysis_report import AnalysisReport, TicketSlice
 from bugfix_platform.agents.analyst.analysis_store import form_attempt_id, needs_feedback_form
+from bugfix_platform.sdk.acceptance import acceptance_target
 
 
 def resume_failure_reason(outcome: str, delivery_error: str | None, blocker_detail: str | None) -> str | None:
@@ -79,6 +80,16 @@ def _link(path: str, label: str, root: Path | None) -> str:
     return f"{label} `{_plain(path)}`"
 
 
+def _verification_label(item: dict) -> str:
+    status = _VERIFY.get(item.get("verifyStatus"), "未执行")
+    checks = (item.get("suggestedVerify") or {}).get("commands") or []
+    if item.get("verifyStatus") == "passed" and any(
+        cmd.get("finalCandidate", True) and cmd.get("reason") == "baseline_unavailable" for cmd in checks
+    ):
+        return "通过，部分项目检查不可用"
+    return status
+
+
 def _details(item: dict, index: int, root: Path | None) -> str:
     group, status = _status(item)
     ticket = item.get("ticket") or {}
@@ -88,7 +99,7 @@ def _details(item: dict, index: int, root: Path | None) -> str:
     proposed = item.get("proposedFix") or {}
     patch = item.get("patch") or {}
     lines = [f'<a id="ticket-{index}"></a>', "", f"### {_plain(did)} · {_plain(ticket.get('title') or status)}",
-             "", f"**{status}**　验证{_VERIFY.get(item.get('verifyStatus'), '未执行')}"]
+             "", f"**{status}**　验证{_verification_label(item)}"]
 
     def field(label: str, value: Any) -> None:
         if value:
@@ -98,7 +109,8 @@ def _details(item: dict, index: int, root: Path | None) -> str:
     field("未交付原因", _ERRORS.get(error, error))
     if blockers.get("detail") and blockers["detail"] != error:
         field("判断依据" if group in {2, 3} else "当前情况", blockers["detail"])
-    field("验收目标", ticket.get("expected"))
+    if group != 3:
+        field("验收目标", acceptance_target(TicketSlice.model_validate(ticket)))
     if cause.get("summary") != blockers.get("detail") and item.get("outcome") != "needs_ticket_info":
         field("判断" if group else "问题原因", cause.get("summary"))
     if group == 2:
@@ -132,7 +144,9 @@ def _details(item: dict, index: int, root: Path | None) -> str:
             command = _plain(" ".join(cmd.get("command") or []), 100)
             status_text = _VERIFY.get(cmd.get("result"), "未知")
             note = (cmd.get("note") or "").partition("\n")[0]
-            if note.startswith("test failed before, passed after"):
+            if cmd.get("reason") == "baseline_unavailable":
+                status_text = "修改前不可用，不阻止提交"
+            elif note.startswith("test failed before, passed after"):
                 status_text = "修复前失败，修复后通过"
             elif note.startswith("failed before the change too"):
                 status_text = "已有报错，未新增"
@@ -191,7 +205,7 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
             title = _plain((item.get("ticket") or {}).get("title"), 64) or "未提供标题"
             did = _plain(item["defectId"])
             link = did if limit else f"[{did}](#ticket-{index})"
-            result = _VERIFY.get(item.get("verifyStatus"), "未执行")
+            result = _verification_label(item)
             rows.append(f"| {link} | {title} | {_plain(_status(item)[1])} | {result} |")
         sections.append("\n".join(rows))
     for group, label in enumerate(_GROUPS):

@@ -304,7 +304,7 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 - `boundSkills[]`：本次绑定的 analyze overlay（在前）+ 包内置 skill 名
 - `outcome`：`plan_only` · `unlocalized` · `needs_ticket_info` · …（见契约枚举）
 - 当前默认 `verifyStatus=skipped`；`applyFix=false` 只出报告；`openMr` 不会真正推 MR
-- `--apply-fix` 时每轮改码后跑语法检查和 Agent-2 发现的编译 / lint 命令（`code-knowledge.verifyCommands`），只算新增问题；失败交回模型重修，最多 3 轮，仍不过只出诊断补丁
+- `--apply-fix` 要求改动后的 JS、TS、Vue 和 JSON 等文件完整通过基础语法检查。项目编译、lint 和单测若在改动前已无法执行，报告保留提醒，不阻止提交。新增问题交回模型重修，最多 3 轮。改动后才失效的检查或缺少任何有效检查时只保留诊断补丁。
 - 实仓怎么打分：[`docs/field-eval/agent3/README.md`](docs/field-eval/agent3/README.md)（`evals/eval_agent3.py`）
 
 仓特异性 skill 写法与注入位置：[`docs/prompts/agent2/`](docs/prompts/agent2/)（Agent-3 共用，见 [`docs/prompts/agent3/`](docs/prompts/agent3/)）。`profiles: bugfix` 两边都加载；overlay 压过包内置 SOP。
@@ -349,7 +349,7 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 
 - 团队通用规则放在 `./line-skills/preview/SKILL.md`，传入 `--skills-dir ./line-skills`。也可放在工作目录的 `.bugfix/skills/preview/SKILL.md` 中自动发现。例如约定“预览页按钮文案使用已有 i18n 键，先查项目词表，修改后验证中文和西班牙语，不改动其他页面”。
 - 单次指定 Agent-3 优先采用的业务规范可用 `--repair-skill ./rules/preview/SKILL.md`。只选择可信文件或已安装的 Skill。报告的 `skillDiscovery` 记录选用情况，是否遵守规则需结合实际差异和检查结果判断。
-- 可用 `python evals/analysis_timing.py ./out` 汇总耗时和触顶情况，也可传历史日志 ZIP。`batchSeconds` 统计首跑从 Agent-2 开始到 Agent-3 完成的实际耗时，不含报告发布。ZIP 只支持单批次，可带目录前缀。`initialTurnStops`、`salvageReturns`、`finalIncompleteTickets` 与 `repairReportRecoveryCalls` 分别表示首次分析触顶、补收返回、最终未完成和复核补交次数。`sdkCostUsd` 和 `reportedSdkTurns` 按日志中每个会话累计最大值求和。`ticketBudgetUsed` 是最新报告中逐票分析预算的扣减总量。老日志缺失的指标显示为未知，首次触顶不代表最终失败。
+- 可用 `python evals/analysis_timing.py ./out` 汇总耗时和触顶情况，也可传历史日志 ZIP。`batchSeconds` 统计首跑从 Agent-2 开始到 Agent-3 完成的实际耗时，不含报告发布。ZIP 只支持单批次，可带目录前缀。`initialTurnStops`、`salvageReturns`、`finalIncompleteTickets` 与 `repairReportRecoveryCalls` 分别表示首次分析触顶、补收返回、最终未完成和复核补交次数。`sdkCostUsd` 和 `reportedSdkTurns` 按日志中每个会话累计最大值求和。`ticketBudgetUsed` 是最新报告中逐票分析预算的扣减总量。首次触顶不代表最终失败。`screenedTickets`、`notExecutedTickets` 和 `finalIncompleteTickets` 分开统计已筛除、其余未执行以及分析未完成的票。新报告还会记录 Agent-3 启动、单票准备、改码准备、交付和保存耗时。老日志缺失的指标显示为未知。
 - 默认基础预算为 24 轮，普通票首轮最多 18 轮，信息不足票首轮最多 5 轮。普通票首次触顶、收尾后仍有具体待查点，且本轮取得可核验的新源码证据时，可在时间和费用允许的情况下追加一次，最多 12 轮。未产出完整分析时的收尾占分析预算。对已有候选只纠正格式时，每票最多尝试 3 次，每次最多 3 轮，费用仍计入账单。
 
 ## 反馈、续跑与提交

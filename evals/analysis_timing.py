@@ -65,8 +65,16 @@ def _summarize(root: Path | zipfile.Path) -> dict:
     profile = report.get("runtimeProfile", {})
     progress = read("code-knowledge.json").get("investigationProgress", {})
     tickets = report.get("tickets", [])
+    # Older reports also labeled screened tickets as other_blocked/incomplete.
+    screened = incomplete_analysis = not_executed = 0
     ticket_seconds = Counter()
     for ticket in tickets:
+        if (ticket.get("blockers") or {}).get("kind") in {"excluded", "duplicate", "security", "hard_reject"}:
+            screened += 1
+        elif ticket.get("analysisStatus") == "incomplete":
+            incomplete_analysis += 1
+        elif ticket.get("analysisStatus") == "not_executed":
+            not_executed += 1
         ticket_seconds.update(ticket.get("phaseSeconds") or {})
 
     phases = Counter()
@@ -126,6 +134,15 @@ def _summarize(root: Path | zipfile.Path) -> dict:
     if midnight:
         cutoff = min(midnight) - 43200
         intervals = [(a + 86400, b + 86400) if a < cutoff else (a, b) for a, b in intervals]
+    elapsed = profile.get("agent3Seconds")
+    setup = profile.get("agent3SetupSeconds")
+    persistence = profile.get("agent3PersistenceSeconds")
+    remainder = profile.get("agent3UnattributedSeconds")
+    if remainder is None and elapsed is not None:
+        # Legacy merged reports can include more ticket time than this invocation.
+        delta = elapsed - (setup or 0) - (persistence or 0) - sum(ticket_seconds.values())
+        if delta >= 0:
+            remainder = round(delta, 3)
     budgets = [t["sdkTurnBudgetUsed"] for t in tickets if t.get("sdkTurnBudgetUsed") is not None]
     return {
         "ticketBudgetUsed": sum(budgets) if budgets else None,
@@ -136,9 +153,14 @@ def _summarize(root: Path | zipfile.Path) -> dict:
         "agent2Seconds": progress.get("agent2Seconds"),
         "preparationSeconds": progress.get("preparationSeconds"),
         "trialSeconds": progress.get("trialSeconds"),
-        "agent3Seconds": profile.get("agent3Seconds"),
+        "agent3Seconds": elapsed,
+        "agent3SetupSeconds": setup,
+        "agent3PersistenceSeconds": persistence,
+        "agent3UnattributedSeconds": remainder,
         "ticketPhaseSeconds": {k: round(v, 3) for k, v in ticket_seconds.items()},
-        "finalIncompleteTickets": sum(t.get("analysisStatus") == "incomplete" for t in tickets) if report else None,
+        "screenedTickets": screened if report else None,
+        "notExecutedTickets": not_executed if report else None,
+        "finalIncompleteTickets": incomplete_analysis if report else None,
         "observedSdkSeconds": _union_seconds(intervals),
         "phaseSeconds": {k: round(v, 3) for k, v in phases.items()},
         "initialTurnStops": stops if "analysis" in phases else None,

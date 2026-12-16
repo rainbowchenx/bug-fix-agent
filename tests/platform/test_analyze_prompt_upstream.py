@@ -329,3 +329,16 @@ def test_focus_precedes_background_and_preserves_alternative_candidates():
     assert prompt.index("e-1") < prompt.index("unrelated.vue")
     assert "widen the search" in _SYSTEM_PROMPT
     assert len(packet["nextChecks"]) == 2
+
+
+def test_repeated_handoff_guidance_and_checks_are_compacted():
+    packet = {"gap": "trace callback", "nextChecks": ["trace callback", "check timeout"],
+              "openQuestions": ["trace callback"], "observedScopes": ["a.py"]}
+    text = _build_prompt(_req(investigation_packet=packet,
+                             routed={"localization": {"notes": "trace callback"}}))
+    assert text.count("trace callback") == 1
+    assert "check timeout" in text and "a.py" in text
+    assert packet["nextChecks"] == ["trace callback", "check timeout"]
+    assert "StructuredOutput" in _SYSTEM_PROMPT
+    assert "verification or follow_up" in _SYSTEM_PROMPT
+    assert "suggestedVerify.commands" not in _SYSTEM_PROMPT

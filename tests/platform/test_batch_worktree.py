@@ -151,6 +151,16 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
     )
     report = run_analyst(**options)
     first, failed, last = report.tickets
+    profile = report.runtimeProfile
+    assert 0 <= profile["agent3SetupSeconds"] <= profile["agent3Seconds"]
+    accounted = sum(sum(ticket.phaseSeconds.values()) for ticket in report.tickets)
+    for key in ("agent3SetupSeconds", "agent3PersistenceSeconds", "agent3UnattributedSeconds"):
+        assert profile[key] >= 0
+        accounted += profile[key]
+    assert accounted == pytest.approx(profile["agent3Seconds"], abs=0.01)
+    for ticket in report.tickets:
+        assert {"preparation", "edit setup", "delivery"} <= set(ticket.phaseSeconds)
+        assert all(value >= 0 for value in ticket.phaseSeconds.values())
     worktree = Path(report.batchWorktree)
     assert not worktree.is_relative_to(source)
     assert edited == [worktree] * 3
@@ -507,7 +517,8 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
             "rootCause": {"summary": "wrong route"},
             "proposedFix": {"summary": "fix route", "targetFiles": [f"{target}/route.ts"]},
             "localization": {"candidates": [
-                {"repoPath": target, "path": "route.ts", "snippet": "export const route = 404;",
+                {"repoPath": target, "path": "route.ts",
+                 "snippet": (Path(req.work_dir) / target / "route.ts").read_text(encoding="utf-8").strip(),
                  "why": "route state", "source": "grep"},
             ]},
         })

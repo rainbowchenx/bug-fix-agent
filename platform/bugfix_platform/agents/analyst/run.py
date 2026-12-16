@@ -156,6 +156,7 @@ def run_analyst(
             branch_name=_branch_name(defect_batch, wanted),
         )
 
+        setup_seconds = time.monotonic() - started
         for t in defect_batch.tickets:
             if wanted is not None and t.defectId not in wanted:
                 continue
@@ -205,7 +206,15 @@ def run_analyst(
                 "applied": False, "reason": "required in SDK prompts; application not independently verified",
             })
         profile = runtime_profile(agent3_max_turns).model_dump()
+        profile["agent3SetupSeconds"] = round(setup_seconds, 3)
+        profile["agent3PersistenceSeconds"] = round(inputs.persistence_seconds, 3)
         profile["agent3Seconds"] = round(time.monotonic() - started, 3)
+        # A resumed report later includes unchanged tickets from previous runs.
+        # Account for this invocation before they are merged.
+        recorded = sum(sum((ticket.get("phaseSeconds") or {}).values()) for ticket in tickets)
+        profile["agent3UnattributedSeconds"] = max(0.0, round(
+            profile["agent3Seconds"] - setup_seconds - inputs.persistence_seconds - recorded, 3,
+        ))
         report = {
             "runtimeProfile": profile,
             "skillDiscovery": skill_details,

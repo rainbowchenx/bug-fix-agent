@@ -4,12 +4,8 @@
 JS / TS / Vue 基础语法检查。worktree 里没有 node_modules，检查期间在仓根建一个
 指向源仓 node_modules 的目录联接（junction），用完即删；不装包、不复制。
 
-判定口径（与存量问题对比）：
-
-- 改动前跑一次、改动后跑一次，**只有新增的问题才算失败**；两侧都有效执行时，
-  存量 lint 报错可以记为通过（备注说明）。
-- 检查跑不起来（缺工具、缺解析器、启动失败、超时、非零且无诊断）记为
-  ``blocked``，**挡自动提交**。
+基础语法必须完整通过。项目命令只比较新增问题，修改前已无法启动的命令
+记录为非阻塞项。平台执行异常和修改后丢失的校验能力仍阻止交付。
 """
 
 from __future__ import annotations
@@ -30,11 +26,11 @@ from bugfix_platform.agents.analyst.check_environment import eslint_helpers, pro
 from bugfix_platform.agents.cartographer.eslint import diagnostic, local_cli, run_eslint, scoped_flags
 from bugfix_platform.agents.cartographer.verify import (
     empty_test_result, expand, expand_scripts, module_packages, process_env,
-    recognizable_diagnostics, refresh_package_commands, run_command,
+    recognizable_diagnostics, refresh_package_commands, run_command, trial_fingerprint,
 )
 
 SYNTAX_SCRIPT = Path(__file__).resolve().parents[1] / "cartographer" / "scripts" / "check-syntax.mjs"
-SOURCE_EXTENSIONS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue"})
+SOURCE_EXTENSIONS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".vue"})
 
 
 def _link_target(source: Path, relative: str) -> Optional[Path]:
@@ -88,7 +84,7 @@ def _node() -> Optional[str]:
 
 
 def _syntax_pass(
-    node: str, repo_dir: Path, deps: Path, paths: list[str], scratch: Path, base: Optional[Path],
+    node: str, repo_dir: Path, deps: Path, paths: list[str], scratch: Path,
 ) -> tuple[str, Optional[dict]]:
     """对一个仓跑一遍语法检查，返回 ``(结果, 本次输出)``。
 
@@ -97,8 +93,6 @@ def _syntax_pass(
     listing = scratch / "files.json"
     listing.write_text(json.dumps(paths), encoding="utf-8")
     command = [node, str(SYNTAX_SCRIPT), str(repo_dir), str(listing)]
-    if base is not None:
-        command += ["--base", str(base)]
     if deps != repo_dir:
         command += ["--deps", str(deps)]
     try:
@@ -114,63 +108,75 @@ def _syntax_pass(
 
 
 def _syntax_report(payload: dict) -> str:
-    added = payload.get("added") or []
-    if not added:
-        return ""
-    return "; ".join(f"{item.get('file')}: {item.get('problem')}" for item in added)[:1500]
+    return "; ".join(f"{file}: {issue}" for file, issues in payload["files"].items() for issue in issues)[:1500]
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _json_syntax(root: Path, paths: list[str], work: Path) -> VerificationRun:
+    problems = []
+    for name in paths:
+        path = root / name
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            if path.suffix.lower() == ".jsonc" or re.fullmatch(r"(?:ts|js)config(?:\..+)?\.json", path.name):
+                text = _strip_json_comments(text)
+            json.loads(text, parse_constant=_invalid_constant)
+        except ValueError as err:
+            problems.append(f"{name}: {err}")
+        except (OSError, RecursionError) as err:
+            return _run(["json", *paths], "blocked", f"{name}: {err}", work)
+    return _run(["json", *paths], "failed" if problems else "passed",
+                "; ".join(problems) or "valid JSON", work)
 
 
 def syntax_check(
     checkout: Path, source: Path, files: list[tuple[str, str]], scratch: Path,
     *, dependencies: Path | None = None,
 ) -> list[VerificationRun]:
-    """基础语法检查：JS / TS / JSX / TSX / Vue 能不能解析。
-
-    ``files`` 是 ``(仓相对路径, 仓内文件)``。同一批文件先在源仓（改动前）上跑一遍
-    作为基准，再在 worktree（改动后）上跑一遍；只有新增的解析错误才算失败。
-    """
-    wanted = [(repo, path) for repo, path in files
-              if Path(path).suffix in SOURCE_EXTENSIONS and (checkout / repo / path).is_file()]
-    if not wanted:
-        return []
-    node = _node()
-    scratch.mkdir(parents=True, exist_ok=True)
+    """Require every retained or newly added source file to parse on the final candidate."""
     grouped: dict[str, list[str]] = {}
-    for repo, path in wanted:
-        grouped.setdefault(repo, []).append(path)
+    for repo, name in files:
+        if Path(name).suffix.lower() not in SOURCE_EXTENSIONS | {".json", ".jsonc"}:
+            continue
+        if not (checkout / repo / name).exists() and (source / repo / name).is_file():
+            continue  # Deleted file.
+        grouped.setdefault(repo, []).append(name)
     runs: list[VerificationRun] = []
-    for index, (repo, paths) in enumerate(sorted(grouped.items())):
+    for index, (repo, names) in enumerate(sorted(grouped.items())):
         work = scratch / f"syntax-{index}"
         work.mkdir(parents=True, exist_ok=True)
-        checkout_repo = checkout / repo if repo not in {"", "."} else checkout
-        source_repo = source / repo if repo not in {"", "."} else source
-        deps = (dependencies or source) / repo
-        if node is None:
-            runs.append(_run(["node", "check-syntax.mjs"], "blocked", "node not found", work))
+        root = checkout / repo
+        paths = [p for p in names if Path(p).suffix.lower() in SOURCE_EXTENSIONS]
+        data = [p for p in names if Path(p).suffix.lower() in {".json", ".jsonc"}]
+        if data:
+            runs.append(_json_syntax(root, data, work))
+        if not paths:
             continue
-        before, before_payload = _syntax_pass(
-            node, source_repo, deps, paths, work, None,
-        )
-        if before == "blocked":
-            runs.append(_run([node, "check-syntax.mjs"], "blocked",
-                             "syntax check unavailable before the change (parser not found)", work))
+        node = _node()
+        command = [node or "node", "check-syntax.mjs", *paths]
+        if not node or not all((root / path).is_file() for path in paths):
+            runs.append(_run(command, "blocked", "node or candidate file not found", work))
             continue
-        base = work / "base.json"
-        base.write_text(json.dumps(before_payload or {}), encoding="utf-8")
-        after, after_payload = _syntax_pass(node, checkout_repo, deps, paths, work, base)
-        if after == "blocked":
-            runs.append(_run([node, "check-syntax.mjs"], "blocked",
-                             "syntax check unavailable after the change", work))
+        status, payload = _syntax_pass(node, root, (dependencies or source) / repo, paths, work)
+        if status == "blocked" or not isinstance(payload, dict):
+            runs.append(_run(command, "blocked", "syntax check unavailable (parser not found or failed)", work))
             continue
-        unchecked = (after_payload or {}).get("uncheckedTemplates") or []
-        note = _syntax_report(after_payload or {})
-        if not unchecked or after == "failed":
-            runs.append(_run(
-                [node, "check-syntax.mjs", *paths], after, note or "no new syntax problem", work,
-            ))
+        checked = payload.get("files")
+        unchecked = payload.get("uncheckedTemplates")
+        if (not isinstance(checked, dict) or set(checked) != set(paths)
+                or not all(isinstance(errors, list) for errors in checked.values())
+                or not isinstance(unchecked, list) or not all(isinstance(p, str) for p in unchecked)):
+            runs.append(_run(command, "blocked", "incomplete syntax coverage", work))
+            continue
+        if any(checked.values()):
+            status = "failed"
+        if not unchecked or status == "failed":
+            runs.append(_run(command, status, _syntax_report(payload) or status, work))
         if unchecked:
-            runs.append(_run([node, "check-syntax.mjs"], "blocked",
-                             "Vue compiler unavailable for " + ", ".join(unchecked) + "; template and script unchecked", work))
+            runs.append(_run(command, "blocked", "Vue compiler unavailable for " + ", ".join(unchecked), work))
     return runs
 
 
@@ -254,7 +260,7 @@ def command_check(
     - 改动后通过 → passed
     - 两侧都有效执行、改动前就失败、改动后没有新增问题 → 存量通过（备注说明）
     - 改动后出现改动前没有的问题 → failed
-    - 任一次未有效执行（缺工具/配置/启动失败/超时/无诊断的非零）→ blocked，挡自动提交
+    - 基准上无法执行的项目检查只记录提醒。改动后才无法执行仍然阻止提交。
     """
     scratch.mkdir(parents=True, exist_ok=True)
     log = scratch / "check.log"
@@ -262,6 +268,15 @@ def command_check(
     after: tuple[str, int | None, str] | None = None
     tools = []
     flags = scoped_flags(command) if lint_files is not None else None
+    recorded = ["eslint", *flags, "--", *lint_files] if flags is not None else [command.command]
+
+    def unavailable(detail: str) -> VerificationRun:
+        log.write_text(f"baseline unavailable: {_first_line(detail)}\n== before (blocked) ==\n{detail}",
+                       encoding="utf-8")
+        return VerificationRun(command=recorded, cwd=str(_command_root(checkout, command)),
+                               result="blocked", coverage=command.kind, logRef=str(log),
+                               blocking=False, reason="baseline_unavailable")
+
     for label, root in (("before", source), ("after", checkout)):
         cwd = _command_root(root, command)
         repo_root = root if command.repoPath in {"", "."} else root / command.repoPath
@@ -272,6 +287,13 @@ def command_check(
             expanded, problem = expand(command, cwd)
         if problem or expanded is None:
             outcome = ("blocked", None, problem or "cwd does not exist")
+        elif (
+            label == "before" and lint_files is None and command.trial == "blocked"
+            and command.trialFingerprint and command.trialFingerprint == trial_fingerprint(command, cwd, repo_root)
+            and command.trialFingerprint == trial_fingerprint(
+                command, _command_root(checkout, command), checkout / command.repoPath)
+        ):
+            return unavailable(command.note)
         elif flags is not None:
             cli = local_cli(cwd, repo_root)
             if cli:
@@ -299,6 +321,18 @@ def command_check(
                 expanded, cwd, timeout=timeout, env={"CI": "1"}, repo_root=repo_root,
             )
         if label == "before":
+            status, _, detail = outcome
+            # Only actual project runs qualify. Platform refusals, bad paths and
+            # malformed per-file reports must not silently remove coverage.
+            if (command.kind == "test" and problem and problem.startswith("unit test script missing")
+                    and not (cwd / "package.json").is_file()):
+                return unavailable(problem)
+            if command.kind == "test" and status == "passed" and empty_test_result(detail):
+                return unavailable("no tests executed")
+            if (not _executed(outcome) and not problem
+                    and not detail.startswith(("refused:", "invalid ESLint", "unexpected ESLint",
+                                               "ESLint did not check", "invalid diagnostic"))):
+                return unavailable(detail)
             before = outcome
         else:
             after = outcome
@@ -342,7 +376,7 @@ def command_check(
         encoding="utf-8",
     )
     return VerificationRun(
-        command=(["eslint", *flags, "--", *lint_files] if flags is not None else [command.command]),
+        command=recorded,
         result=result, coverage=command.kind,
         exitCode=after[1] if result != "blocked" else None, logRef=str(log),
         cwd=str(_command_root(checkout, command)),
@@ -393,6 +427,7 @@ def _strip_json_comments(text: str) -> str:
             index += 1
             continue
         if char == "/" and index + 1 < size and text[index + 1] == "/":
+            out.append(" ")
             while index < size and text[index] != "\n":
                 index += 1
             continue
@@ -400,11 +435,16 @@ def _strip_json_comments(text: str) -> str:
             index += 2
             while index + 1 < size and not (text[index] == "*" and text[index + 1] == "/"):
                 index += 1
+            if index + 1 >= size:
+                raise ValueError("unterminated JSONC comment")
             index += 2
+            out.append(" ")
             continue
         out.append(char)
         index += 1
-    return "".join(out)
+    # Strip trailing commas outside strings only. A lone comma is not valid.
+    return re.sub(r'"(?:\\.|[^"\\])*"|(?<=[\w"\]}])\s*,(?=\s*[}\]])',
+                  lambda m: m[0] if m[0].startswith('"') else "", "".join(out))
 
 
 def _read_jsonc(path: Path) -> dict | None:
@@ -412,13 +452,11 @@ def _read_jsonc(path: Path) -> dict | None:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    for candidate in (text, _strip_json_comments(text)):
-        try:
-            data = json.loads(candidate)
-        except ValueError:
-            continue
-        return data if isinstance(data, dict) else None
-    return None
+    try:
+        data = json.loads(_strip_json_comments(text))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _tsconfig_patterns(package: Path) -> list[str] | None:

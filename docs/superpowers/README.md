@@ -16,7 +16,7 @@
 
 | 文档 | 角色 |
 |---|---|
-| [plans/2026-12-14-analysis-speed-and-quality.md](plans/2026-12-14-analysis-speed-and-quality.md) | 第一、二阶段代码已实现。第二阶段已回放 HCT 归档，待同批现场对照。并发试验暂缓 |
+| [plans/2026-12-14-analysis-speed-and-quality.md](plans/2026-12-14-analysis-speed-and-quality.md) | 已完成第二阶段及 12 月 16 日输出纠错、减少重复调查、报告与计时调整。待同批现场验收，流水线和并发暂缓 |
 | [plans/2026-12-06-adaptive-repair-plan.md](plans/2026-12-06-adaptive-repair-plan.md) | 自适应修复实施计划 |
 
 ## 归档

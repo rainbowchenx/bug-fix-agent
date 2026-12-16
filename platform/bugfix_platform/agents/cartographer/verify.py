@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -466,9 +467,11 @@ _STARTUP_FAILURE = re.compile(
     r"No such file or directory|Traceback \(most recent call last\):|"
     r"无法将“[^”]+”项识别为|"
     r"is not recognized|ESLint couldn't (?:find|determine)|Oops! Something went wrong|"
-    r"(?:failed to load|cannot find) (?:config|plugin|parser|module)|"
+    r"(?:failed to load|cannot find) (?:config|plugin|parser)|"
+    r"^(?!.*\(\d+,\s*\d+\):\s+error TS\d+).*?(?:failed to load|cannot find) module|"
+    r'command ["\x27][^"\x27]+["\x27] does not exist|Search string not found:|'
     r"error TS(?:5058|5083|18003|5023|6046)\b)",
-    re.I,
+    re.I | re.M,
 )
 
 
@@ -476,7 +479,7 @@ _STARTUP_FAILURE = re.compile(
 _SOURCE_DIAGNOSTIC = re.compile(
     r"(?:\S+:\d+(?::\d+)?:?\s+(?:error|warning)\b|"
     r"^\s*\d+:\d+\s+(?:error|warning)\b|"
-    r"\(\d+,\d+\):\s+error TS\d+|"
+    r"\(\d+,\s*\d+\):\s+error TS\d+|"
     r'^\s*File ".+\.py", line \d+)',
     re.I | re.M,
 )
@@ -564,6 +567,39 @@ def empty_test_result(output: str) -> bool:
     ))
 
 
+# Keep this narrower than startup_failure: missing source files, empty suites and
+# timeouts can change between tickets even when the tool installation is unchanged.
+_STABLE_STARTUP_ERROR = re.compile(
+    r"""Search string not found:|command ["'][\w:.-]+["'] does not exist|"""
+    r"ESLint couldn't find (?:a|an) .*config|failed to load (?:plugin|parser)", re.I,
+)
+
+
+def trial_fingerprint(command: VerifyCommand, cwd: Path, repo: Path) -> str | None:
+    """Only reuse reproducible startup failures on the same tool installation and config."""
+    digest = hashlib.sha256()
+    digest.update(repr((command.command, command.kind, command.repoPath, command.cwd,
+                        command.files, os.environ.get("PATH"))).encode())
+    try:
+        for folder in dict.fromkeys((repo, cwd)):
+            for path in sorted(folder.iterdir()):
+                if path.name not in {"package.json", "yarn.lock", "pnpm-lock.yaml", "package-lock.json",
+                                     "bun.lock", "bun.lockb", *_ESLINT_CONFIGS} and "config" not in path.name:
+                    continue
+                if path.is_file():
+                    digest.update(path.name.encode())
+                    with path.open("rb") as stream:
+                        digest.update(hashlib.file_digest(stream, "sha256").digest())
+            modules = folder / "node_modules"
+            for name in (".", ".bin", "vue-tsc", "typescript", "eslint", "@vue/cli-service", "@vue/cli-plugin-unit-jest"):
+                path = modules / name
+                if path.exists():
+                    digest.update(f"{path.resolve()}:{path.stat().st_mtime_ns}".encode())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def trial_run(
     work_dir: Path | str, commands: list[VerifyCommand], *, timeout: int = 120, micro_frontend: bool = False,
 ) -> list[VerifyCommand]:
@@ -572,7 +608,7 @@ def trial_run(
     for command in commands:
         # 建图后校准重跑时替换原试跑结论，保留命令来源说明。
         note = re.sub(r"(?:^|; )trial (?:blocked|failed): .*", "", command.note)
-        command = command.model_copy(update={"note": note})
+        command = command.model_copy(update={"note": note, "trialFingerprint": None})
         cwd = _command_dir(work_dir, command)
         repo_root = Path(work_dir) / command.repoPath
         if (not repo_root.resolve().is_relative_to(Path(work_dir).resolve())
@@ -614,7 +650,13 @@ def trial_run(
         note = command.note
         if trial != "passed":
             note = _join(note, f"trial {trial}: {_first_line(output)}")
-        out.append(command.model_copy(update={"trial": trial, "note": note}))
+        stamp = None
+        if trial == "blocked":
+            error = next((line.strip() for line in output.splitlines() if _STABLE_STARTUP_ERROR.search(line)), None)
+            if error:
+                stamp = trial_fingerprint(command, cwd, repo_root)
+                note = _join(command.note, f"trial blocked: {error[:200]}")
+        out.append(command.model_copy(update={"trial": trial, "note": note, "trialFingerprint": stamp}))
     return out
 
 

@@ -8,7 +8,7 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Collection, Literal, Optional
+from typing import Any, Callable, Collection, Iterator, Literal, Optional
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -47,9 +47,9 @@ DISALLOWED_TOOLS = ["AskUserQuestion", "Edit", "Write", *SHELL_TOOLS, "NotebookE
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
-    "If a technical link remains unresolved, name the exact symbol or file in rootCause.openQuestions "
+    "If a technical link remains unresolved, name the exact symbol or file in rootCause.questions[].reason "
     "and cite the observed source line in localization.candidates. Never invent a gap. "
-    "Return plain JSON when no structured output tool is available. Do not edit files."
+    "Call StructuredOutput directly if available, otherwise return plain JSON. Do not edit files."
 )
 DEFAULT_ANALYZE_MAX_TURNS = MAX_TICKET_TURNS
 # salvage 要 3 轮：第 1 轮模型常把 JSON 当纯文本输出（被 CLI 的 structured-output
@@ -691,7 +691,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         feedback_prompt, repair_weakened, validate_analysis_candidate,
     )
 
-    def _candidate() -> dict[str, Any] | None:
+    def _candidates() -> Iterator[dict[str, Any]]:
         # A progress event or an unrelated JSON object is not a finished analysis.
         for raw in (structured, *reversed(texts)):
             candidate = parse_json_payload(raw)
@@ -710,8 +710,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     candidate = {**candidate, "rootCause": root, "proposedFix": None,
                                  "patch": None, "blockers": {**blockers, "kind": candidate["outcome"]}}
             if isinstance(root, dict) and isinstance(root.get("summary"), str) and root["summary"].strip():
-                return candidate
-        return None
+                yield candidate
 
     def _validate(candidate: dict[str, Any]):
         return validate_analysis_candidate(
@@ -733,7 +732,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         return blocked
 
     hit_initial_limit = budget_stop
-    original = _candidate()
+    original = next(_candidates(), None)
     if original is None and session_id and budget.can_start:
         # No complete analysis yet. Output-only salvage still spends analysis turns.
         try:
@@ -743,7 +742,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         except Exception as err:
             recorder.error(err)
             return _reject(f"analysis salvage failed: {transport_error_detail(str(err)) or err}")
-        original = _candidate()
+        original = next(_candidates(), None)
         if original:
             option_notes.append("salvaged after first response was unusable")
     if original is None:
@@ -771,13 +770,27 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                     recorder.error(err)
                     return _reject(f"analysis extension failed: {err}")
                 original_response_count = len(responses)
-                extended = _candidate()
+                extended = next(_candidates(), None)
                 if extended is None or budget.cost_exhausted:
                     return _reject("analysis extension did not complete")
                 first = validation = _validate(extended)
                 original = extended
             else:
                 budget.extended = False
+
+    # _drive clears texts on each SDK call. Only a matching answer from this
+    # response may substitute for a malformed submission, never a prior attempt.
+    if not first.valid and original.get("defectId") == req.ticket.defectId and not budget.cost_exhausted:
+        for earlier in _candidates():
+            if earlier == original or earlier.get("defectId") != req.ticket.defectId:
+                continue
+            checked = _validate(earlier)
+            if checked.valid and not repair_weakened(
+                first.raw or original, checked.raw or earlier, first.errors,
+            ):
+                validation = checked
+                option_notes.append("reused validated text from the same response")
+                break
     reported_errors = list(first.errors)
     unchanged = 0
     while not validation.valid and session_id and not budget.cost_exhausted:
@@ -796,7 +809,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         except Exception as err:
             recorder.error(err)
             return _reject(f"format repair failed: {transport_error_detail(str(err)) or err}")
-        corrected = _candidate()
+        corrected = next(_candidates(), None)
         if corrected is None:
             unchanged += 1
         else:
@@ -864,6 +877,12 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
 
     full = TicketReport.model_json_schema()
     all_defs = dict(full.get("$defs") or {})
+    # The platform owns execution and records commands. Open questions are
+    # projected from questions by normalize_root, not generated twice.
+    all_defs["SuggestedVerify"]["properties"] = {
+        "steps": all_defs["SuggestedVerify"]["properties"]["steps"],
+    }
+    all_defs["RootCause"]["properties"].pop("openQuestions")
     properties = {k: full["properties"][k] for k in _ANALYSIS_OUTPUT_FIELDS if k in full["properties"]}
     required = ["outcome"]
     if "rootCause" in properties:
@@ -972,7 +991,9 @@ def _normalize_payload(
     if data.get("confidence") in ("high", "medium", "low"):
         out["confidence"] = data["confidence"]
     if isinstance(data.get("suggestedVerify"), dict):
-        out["suggestedVerify"] = data["suggestedVerify"]
+        out["suggestedVerify"] = {
+            "steps": data["suggestedVerify"].get("steps", []), "executed": False, "commands": [],
+        }
     if isinstance(data.get("patch"), dict) or data.get("patch") is None:
         if "patch" in data:
             out["patch"] = data["patch"]
@@ -1174,8 +1195,9 @@ When supported, choose one recommended minimal fix. Do not present alternatives.
 concrete target files and steps for immediate execution without confirmation. In suggestedVerify
 give a short regression check tied to the reported trigger and expected outcome. Avoid repeating
 the upstream narrative or duplicating verified snippets. A quotedIn reference uses the indicated
-lines of an earlier quotation and keeps its own evidence ID and claim. Start at the unresolved
-nextChecks. Batch independent lookups in one turn and read focused function ranges. Recheck
+lines of an earlier quotation and keeps its own evidence ID and claim. Before another lookup,
+identify which of location, cause, minimal edit or regression protection it could change.
+When all four are supported, finish now. Batch independent lookups in one turn. Recheck
 source when evidence is stale, contradictory or missing necessary context.
 Tools: Read, Glob, Grep, CodeGraph MCP when mounted, and a shell (Bash on Linux/macOS, PowerShell on Windows).
 Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
@@ -1219,9 +1241,11 @@ Treat shell, host, and route_table files as navigation leads unless source evide
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.
 They do not let you invent paths or schema fields.
-End with a single JSON object (optionally in a ```json fence) with keys:
-outcome, rootCause{summary,ruledOut,openQuestions,claims,questions}, proposedFix{summary,steps,targetFiles},
-localization{candidates,notes}, blockers, confidence, suggestedVerify{steps,executed}.
+Submit once via StructuredOutput when available. Do not first print a copy of the JSON.
+Otherwise return one plain JSON object. Include the current defectId and these fields:
+outcome, rootCause{summary,ruledOut,claims,questions}, proposedFix{summary,steps,targetFiles},
+localization{candidates,notes}, blockers (null if none), confidence, suggestedVerify{steps}.
+Use JSON arrays of strings for references, e.g. ["C1","C2"]. Never use XML tags.
 The response schema is enforced by the runtime; follow it exactly and do not add fields.
 rootCause.claims is an array of {claimId,statement,role:fact|hypothesis|conclusion,
 status:supported|conditional|unverified|refuted,evidenceRefs,assumptions}.
@@ -1232,7 +1256,10 @@ candidate index or evidence ID. A reference identifies supporting material; it d
 by itself prove runtime causation.
 rootCause.questions is an array (possibly empty) of {id,kind:blocking|choice|verification|follow_up,
 reason,relatedClaimIds,requestedEvidence,category:product|fact|implementation,status:open|answered|resolved,
-newEvidenceRefs}. openQuestions is its human-readable projection.
+newEvidenceRefs}. The platform derives openQuestions from questions.
+Use verification or follow_up only if either answer leaves this fix correct.
+If an unresolved fact changes the edit, success condition or failure handling, check it now.
+If still undecidable, mark it blocking and stop this ticket. Preserve real failure paths.
 Use newEvidenceRefs candidate:1 / candidate:2 or the exact localization path; the program
 maps those aliases onto this attempt's evidence IDs. Do not invent internal evidence IDs.
 Only questions that change THIS repair target or mechanism are blocking/choice.
@@ -1288,7 +1315,7 @@ citing live code via evidenceRefs, and explain the alternative local cause exclu
 Use concise Chinese for reader-facing text. Keep quoted code, paths and identifiers exact.
 When applyFix is false, never claim patch_ready — use plan_only when you have a
 credible root cause and fix plan. Do not invent a patch file.
-Set verifyStatus conceptually as skipped; suggestedVerify.executed must be false.
+Only provide regression steps. The platform chooses and runs verification commands.
 """
 
 
@@ -1424,13 +1451,19 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         investigation = _select_investigation(req)
     # Prioritize live evidence and actionable gaps while preserving all original evidence IDs.
     packet = dict(investigation)
+    seen = set()
     for key in ("openQuestions", "nextChecks"):
         if packet.get(key):
-            packet[key] = list(dict.fromkeys(packet[key]))
+            packet[key] = [v for v in dict.fromkeys(packet[key]) if v not in seen]
+            seen.update(packet[key])
+    if packet.get("gap") in seen:
+        packet.pop("gap")
+    elif packet.get("gap"):
+        seen.add(packet["gap"])
     priority = ("openQuestions", "nextChecks", "verifiedReferences")
     packet = {key: packet[key] for key in priority if key in packet} | packet
-    upstream_block = f"upstreamInvestigation: {json.dumps(packet, ensure_ascii=False)}\n" if packet else ""
-    if notes := soft.get("notes"):
+    upstream_block = f"upstreamInvestigation: {json.dumps(packet, ensure_ascii=False, separators=(',', ':'))}\n" if packet else ""
+    if (notes := soft.get("notes")) and notes not in seen:
         upstream_block += f"matchGap: {notes}\n"
 
     previous_block = ""

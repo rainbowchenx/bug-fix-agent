@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from bugfix_contracts.analysis_report import AnalysisSnapshot
 from bugfix_contracts.repair import Feedback, QuestionAnswer
+from bugfix_platform.sdk.acceptance import acceptance_target
 
 FORM_MARKER = "BUGFIX_FEEDBACK_FORM"
 _KNOWN_FIELDS = {
@@ -55,7 +56,7 @@ def render_feedback_form(snapshot: AnalysisSnapshot) -> str:
         f"**当前判断**　{report.blockers.detail if report.blockers else report.rootCause.summary}",
         "",
         "## 展示区（改这里不会导入）",
-        f"**验收目标**　{report.ticket.expected or '尚未明确'}",
+        f"**验收目标**　{acceptance_target(report.ticket) or '尚未明确'}",
         "",
         "## 答复区",
         "",

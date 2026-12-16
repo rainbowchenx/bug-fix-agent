@@ -182,6 +182,7 @@ class VerifyCommand(BaseModel):
     """相对仓根的子目录；pnpm/yarn workspace 子包的命令在这里执行。"""
     source: Literal["script", "config", "claude_md", "model"] = "script"
     note: str = ""
+    trialFingerprint: Optional[str] = None
     trial: Optional[VerifyTrial] = None
     """Agent-2 建图时在源仓上试跑一次的结果。``None`` = 没试跑过（旧产物 / 试跑被关）。"""
     files: str = ""

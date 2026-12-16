@@ -52,21 +52,20 @@ def _syntax(tmp_path: Path, *, deps: bool, after: str) -> object:
     return syntax_check(checkout, source, files, tmp_path / "scratch")
 
 
-def test_syntax_check_fails_only_on_new_problems(tmp_path: Path):
+def test_syntax_check_reports_every_broken_candidate_file(tmp_path: Path):
     (broken,) = _syntax(tmp_path, deps=True, after=BROKEN)
     assert broken.result == "failed" and broken.exitCode == 1
     log = Path(broken.logRef).read_text(encoding="utf-8")
     assert "src/a.js" in log
-    # old.js 的解析错误改动前就有，不算这次改动引入的。
-    assert "old.js" not in log
+    assert "old.js" in log
 
 
-def test_syntax_check_passes_a_correct_edit_despite_existing_errors(tmp_path: Path):
+def test_syntax_check_rejects_an_unparseable_second_target(tmp_path: Path):
     (fixed,) = _syntax(tmp_path, deps=True, after=GOOD + "export const c = 3;\n")
-    assert fixed.result == "passed" and fixed.exitCode == 0
+    assert fixed.result == "failed" and fixed.exitCode == 1
 
 
-def test_syntax_check_does_not_blame_existing_errors_when_the_patch_adds_a_file(tmp_path: Path):
+def test_syntax_check_does_not_allow_a_new_file_to_mask_a_broken_target(tmp_path: Path):
     source, checkout = tmp_path / "source", tmp_path / "checkout"
     for root in (source, checkout):
         (root / "src").mkdir(parents=True)
@@ -76,10 +75,10 @@ def test_syntax_check_does_not_blame_existing_errors_when_the_patch_adds_a_file(
     (checkout / "src" / "new.js").write_text(GOOD, encoding="utf-8")
     files = [(".", "src/old.js"), (".", "src/new.js")]
     (run,) = syntax_check(checkout, source, files, tmp_path / "scratch")
-    assert run.result == "passed", Path(run.logRef).read_text(encoding="utf-8")
+    assert run.result == "failed" and "old.js" in Path(run.logRef).read_text(encoding="utf-8")
 
 
-def test_syntax_check_ignores_an_existing_error_that_only_moved_down(tmp_path: Path):
+def test_syntax_check_requires_a_moved_error_to_be_fixed(tmp_path: Path):
     source, checkout = tmp_path / "source", tmp_path / "checkout"
     for root in (source, checkout):
         (root / "src").mkdir(parents=True)
@@ -87,7 +86,7 @@ def test_syntax_check_ignores_an_existing_error_that_only_moved_down(tmp_path: P
     (source / "src" / "old.js").write_text(BROKEN, encoding="utf-8")
     (checkout / "src" / "old.js").write_text("// one\n// two\n" + BROKEN, encoding="utf-8")
     (run,) = syntax_check(checkout, source, [(".", "src/old.js")], tmp_path / "scratch")
-    assert run.result == "passed", Path(run.logRef).read_text(encoding="utf-8")
+    assert run.result == "failed"
 
 
 def test_syntax_check_still_fails_on_a_second_copy_of_an_existing_error(tmp_path: Path):
@@ -101,7 +100,8 @@ def test_syntax_check_still_fails_on_a_second_copy_of_an_existing_error(tmp_path
     assert run.result == "failed"
 
 
-def test_syntax_check_is_blocked_without_a_parser(tmp_path: Path):
+def test_syntax_check_is_blocked_without_a_parser(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("bugfix_platform.agents.analyst.verify._node", lambda: None)
     (run,) = _syntax(tmp_path, deps=False, after=BROKEN)
     assert run.result == "blocked" and run.exitCode is None
 
@@ -196,7 +196,7 @@ def test_command_check_refuses_a_script_that_writes_files(tmp_path: Path):
 
 def _delivery(
     tmp_path: Path, monkeypatch, *, patched: str | list[str], deps: bool = True,
-    requests: list | None = None,
+    requests: list | None = None, commands=(),
 ) -> object:
     """走完整的 run_analyst：补丁把 src/a.js 改成 ``patched``，其余不变。
 
@@ -220,7 +220,7 @@ def _delivery(
     git(source, "commit", "-m", "ignore dependencies")
     knowledge = CodeKnowledge.model_validate({
         **_knowledge(source).model_dump(),
-        "defectCodeMatches": [],
+        "defectCodeMatches": [], "verifyCommands": list(commands),
     })
 
     def analyze(req):
@@ -282,6 +282,7 @@ def test_edit_that_never_passes_stops_after_three_tries(tmp_path: Path, monkeypa
 
 
 def test_unexecutable_check_does_not_trigger_a_retry(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("bugfix_platform.agents.analyst.verify._node", lambda: None)
     requests: list = []
     ticket = _delivery(
         tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False, requests=requests,
@@ -300,7 +301,8 @@ def test_delivery_goes_through_when_the_edit_parses(tmp_path: Path, monkeypatch)
 
 
 def test_unexecutable_check_is_recorded_and_blocks_delivery(tmp_path: Path, monkeypatch):
-    """仓里没有解析器：检查跑不起来，如实记进报告，并挡自动提交。"""
+    """平台解析器无法执行时，即使项目检查可以降级也不能放行。"""
+    monkeypatch.setattr("bugfix_platform.agents.analyst.verify._syntax_pass", lambda *a: ("blocked", None))
     ticket = _delivery(tmp_path, monkeypatch, patched=GOOD + "export const c = 3;\n", deps=False)
     assert ticket.outcome == "plan_only" and ticket.repairShas is None
     assert ticket.diagnosticPatch is not None

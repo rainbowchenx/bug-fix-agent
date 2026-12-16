@@ -437,3 +437,21 @@ def test_fix_prompt_prioritizes_actionable_changes_without_losing_prior_feedback
     assert "private-id" not in prompt
     assert prompt.index("preserve the retry path") < prompt.index("toast.vue") < prompt.index("oldToast();")
     assert "onFailure()" in prompt and "analysisUsage" in analysis
+
+
+def test_edit_prompt_compacts_only_identical_context_and_checks_deciding_facts():
+    from bugfix_platform.sdk.fix import _build_fix_prompt, _FIX_SYSTEM_PROMPT
+
+    t = _ticket()
+    analysis = {
+        "ticket": {"title": t.title, "expected": t.expected, "steps": "alternate steps"},
+        "inputRevision": {"observed": t.observed, "expected": "previous goal", "feedbackText": "retry once"},
+        "rootCause": {"questions": [{"reason": "check error status"}], "openQuestions": ["check error status"]},
+    }
+    prompt = _build_fix_prompt(FixRequest(work_dir=".", worktree_path=".", ticket=t, analysis=analysis))
+    body = json.loads(next(line[10:] for line in prompt.splitlines() if line.startswith("analysis: ")))
+    assert body["ticket"] == {"steps": "alternate steps"}
+    assert body["inputRevision"] == {"expected": "previous goal", "feedbackText": "retry once"}
+    assert prompt.count("check error status") == 1
+    assert "verification or follow_up" in _FIX_SYSTEM_PROMPT
+    assert analysis["ticket"]["expected"] == t.expected and analysis["rootCause"]["openQuestions"]

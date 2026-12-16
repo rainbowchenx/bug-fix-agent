@@ -133,7 +133,7 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Skill 中说明 `npm run test:preview`、`pnpm lint` 等常用步骤。未提供用户 Skill 时继续禁用通用 Bash。提供 Skill 后，`apply_fix: false` 在指定的 `work_dir` 直接运行诊断命令，命令产生的修改留在用户目录。`apply_fix: true` 只在通过证据门槛后的批次 worktree 中执行修复命令。平台使用 Claude Code 原生命令执行和超时设置。
 
-报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。技能检查日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。平台记录到最终补丁的验证失败或环境阻塞时会停止交付，并保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
+报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。技能检查日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。改动前已经无法执行的项目检查标记为 `blocking=false`，单项保留 `blocked`。改动后新增错误、原本可用的检查失效或基础语法未完成都会阻止提交，保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
 
 使用 `cartography_profile=micro_frontend` 时，请将 `work_dir` 指向包含 `.gitmodules` 和根 `package.json` 的主项目。共享安装的子模块无需重复装包，独立包仍使用自己的配置。保留主仓本地依赖与 ESLint 插件。平台在验证期间按静态相对引用临时补齐 `build/eslint-plugins/` 中的 JS 辅助文件，检查结束后清理。可识别的直接 ESLint 命令按改动文件执行。无法确认覆盖范围的 ESLint 包装脚本会阻止自动提交。预检成功只表示配置可加载，文件被忽略或无法实际检查时不会凭预检结果提交。
 
@@ -169,6 +169,12 @@ Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已�
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
 在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。未指定参数及 `BUGFIX_ANALYZE_MAX_TURNS` 时，普通票首轮最多 18 轮。触顶后仍有新增源码证据和具体待查点，才允许在基础 24 轮上追加一次，最多 12 轮。信息不足票首轮最多 5 轮，不追加。
+
+Agent3 优先复用仍有效的引文。确认故障位置、原因、修法和回归要点后即可提交分析。改变成功判定或失败处理前，要查证关键反例。关键事实无法确认时只停本票。报告与反馈表沿用分析时选定的验收原文，导入的预期与故障冲突时展示故障现象。
+
+分析阶段由模型给出回归步骤，检查命令和执行记录由平台填写。平台先在本地处理可唯一识别的引用数组，再检查同次响应中是否已有合格且未改变结论的候选，仍不合格才向模型请求格式纠错。
+
+计时见 `analysis-report.json`。每票的 `phaseSeconds` 中，`preparation` 包括分析前的工作目录快照和上下文准备，`edit setup` 包括隔离工作区和改码前冻结，`delivery` 记录批次候选交付处理。报告的 `runtimeProfile` 单列本轮启动、保存和未归入上述阶段的时间。续跑合并报告包含旧票，逐票之和不代表本次续跑耗时。
 
 Agent3 首轮提示显示本次实际可用轮次，优先处理仍影响修复方向的问题。普通票的首轮分析可使用所设预算，并为补救预留轮次。报告的 `runtimeProfile.budgets.agent3MaxTurns` 记录显式设置，`sdkTurnBudgetUsed` 记录分析链的预算扣减额度。每次 SDK 调用预留一轮给 CLI 结束会话。CLI 内部的 Schema 校验重试可能使实际报告的 `num_turns` 高于扣减额度，分析阶段的原始轮次可查看 `analysisUsage.turns`。
 
@@ -314,7 +320,7 @@ requirements.txt                                     → 空（Nexas 仍会 pip 
 
 业务仓自己的依赖（`node_modules`）也不打包：默认用户指定目录下的代码仓已经装好。
 Agent-3 在隔离 worktree 里跑检查时，会把源仓的 `node_modules` 以目录联接的方式
-临时接进来，用完移除联接。缺少依赖导致检查无法执行时记录 `blocked`，阻止自动提交。
+临时接进来，用完移除联接。JS、TS、Vue 和 JSON 等改动文件必须通过基础语法检查。缺少必要解析器时不能自动提交。
 
 ### 怎么确认 LLM 到底跑没跑
 

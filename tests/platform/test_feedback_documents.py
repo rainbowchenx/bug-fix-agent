@@ -131,3 +131,20 @@ def test_import_later_form_merges_onto_latest_revision(tmp_path: Path):
     rev = import_feedback(root, parse_feedback_form(expected, store=root))
     assert rev.expected == "return a-b"
     assert rev.questionAnswers[0].text == "new answer"
+
+
+@pytest.mark.parametrize("relevance,goal", [
+    ("conflicting", "刻度重复"), ("consistent", "展示加密提示"),
+])
+def test_feedback_and_report_use_the_same_effective_target(relevance, goal):
+    from bugfix_platform.agents.analyst.report import render_report
+
+    entry = _entry()
+    entry["ticket"] = {"title": "时间轴", "observed": "刻度重复\nUser feedback: 现场信息",
+                       "expected": "展示加密提示", "inputQuality": {
+                           "expectedOrigin": "explicit", "expectedRelevance": relevance}}
+    snap = build_snapshot_from_entry(entry)
+    for body in (render_feedback_form(snap), render_report({"tickets": [entry]})):
+        assert f"**验收目标**　{goal}\n" in body
+        if relevance == "conflicting":
+            assert "展示加密提示" not in body

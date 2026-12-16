@@ -15,6 +15,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import * as nodeModule from "node:module";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
@@ -72,9 +73,18 @@ function nativeSyntax(tools, code, fileName, offset) {
       return [`${error.loc.line + offset}:${error.loc.column + 1} ${error.message}`];
     }
   }
-  if (!tools.pkg || kind !== "JS") throw new Error("syntax parser not found for " + fileName);
+  if (kind === "TS" && typeof nodeModule.stripTypeScriptTypes === "function") {
+    try {
+      nodeModule.stripTypeScriptTypes(code, { mode: "transform" });
+      return [];
+    } catch (error) {
+      if (error.code === "ERR_INVALID_TYPESCRIPT_SYNTAX" || error instanceof SyntaxError) return [error.message];
+      throw error;
+    }
+  }
+  if (kind !== "JS") throw new Error("syntax parser not found for " + fileName);
   const ext = extOf(fileName);
-  const mode = ext === ".cjs" || (ext !== ".mjs" && tools.pkg.type === "commonjs") ? "commonjs" : "module";
+  const mode = ext === ".cjs" || (ext !== ".mjs" && tools.pkg?.type === "commonjs") ? "commonjs" : "module";
   const result = spawnSync(process.execPath, ["--check", "--input-type=" + mode],
     { input: code, encoding: "utf8", timeout: 15000 });
   if (result.status === 0) return [];
@@ -99,7 +109,7 @@ function extOf(name) {
   return dot < 0 ? "" : name.slice(dot).toLowerCase();
 }
 
-const SCRIPT_KIND = { ".js": "JS", ".mjs": "JS", ".cjs": "JS", ".jsx": "JSX", ".ts": "TS", ".tsx": "TSX" };
+const SCRIPT_KIND = { ".js": "JS", ".mjs": "JS", ".cjs": "JS", ".jsx": "JSX", ".ts": "TS", ".cts": "TS", ".mts": "TS", ".tsx": "TSX" };
 
 function countLines(text) {
   let lines = 0;
@@ -150,8 +160,7 @@ function isVue3Compiler(sfc) {
 
 export function checkFile(tools, root, rel) {
   const { compilers } = tools;
-  // 补丁新建的文件在改动前的源仓里不存在：基准里它没有问题。
-  if (!isFile(join(root, rel))) return { problems: [], templateChecked: true };
+  if (!isFile(join(root, rel))) throw new Error("missing candidate: " + rel);
   const text = readFileSync(join(root, rel), "utf8");
   if (extOf(rel) !== ".vue") return { problems: parseScript(tools, text, rel, 0), templateChecked: true };
   const sfc = compilers.vue3;
