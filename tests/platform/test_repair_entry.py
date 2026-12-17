@@ -507,13 +507,13 @@ def test_skill_checks_are_optional_and_use_candidate_copy(tmp_path: Path, choose
     attempt = json.loads(Path(latest["path"]).read_text(encoding="utf-8"))
     checks = attempt.get("checks") or []
     assert report.tickets[0].outcome == "patch_ready"
-    assert report.tickets[0].suggestedVerify.executed == choose_to_run
+    assert not report.tickets[0].suggestedVerify.executed
     if choose_to_run:
-        assert len(checks) == 1 and checks[0]["candidateDigest"]
+        assert len(checks) == 1 and not checks[0]["candidateDigest"] and not checks[0]["blocking"]
         output = Path(checks[0]["logRef"]).read_text(encoding="utf-8").splitlines()
         assert Path(output[0]).resolve() == Path(worktrees[0]).resolve()
         assert "AFTER" in output[1]
-        assert report.tickets[0].verifyStatus == "passed"
+        assert report.tickets[0].verifyStatus == "skipped"
     else:
         assert checks == []
         assert not report.tickets[0].suggestedVerify.commands
@@ -1734,12 +1734,13 @@ def test_report_includes_checks_logs_and_remaining_steps(tmp_path: Path):
     commands = ticket.suggestedVerify.commands or []
     assert commands, "main report must carry executed checks"
     assert len(commands) == 1 and commands[0]["result"] == "failed"
+    assert not commands[0]["blocking"] and not commands[0]["finalCandidate"]
     assert ticket.outcome == "patch_ready"
-    assert ticket.verifyStatus == "failed"
+    assert ticket.verifyStatus == "skipped" and not ticket.repairShas
     md = (tmp_path / "art" / "analysis-report.md").read_text(encoding="utf-8")
-    assert "验证失败" in md and "已生成补丁，未提交" in md
+    assert "验证失败" not in md and "已生成补丁，未提交" in md
     assert "replay on device" in md or "confirm toast" in md
-    assert "日志" in md and Path(commands[0]["logRef"]).name in md
+    assert Path(commands[0]["logRef"]).is_file()
 
 
 @pytest.mark.parametrize("recheck", [False, True])
@@ -1784,13 +1785,13 @@ def test_only_matching_candidate_receives_verification(tmp_path: Path, recheck: 
     )
     ticket = report.tickets[0]
     assert ticket.outcome == "patch_ready"
-    assert ticket.verifyStatus == ("passed" if recheck else "skipped")
+    assert ticket.verifyStatus == "skipped"
     commands = ticket.suggestedVerify.commands or []
     assert len(commands) == (2 if recheck else 1)
     assert commands[0]["result"] == initial_result
     assert commands[0].get("candidateDigest") is None
     if recheck:
-        assert commands[1]["candidateDigest"]
+        assert not commands[1]["candidateDigest"]
 
 
 def test_report_records_semantic_review_conclusion(tmp_path: Path):

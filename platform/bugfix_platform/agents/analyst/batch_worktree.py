@@ -458,19 +458,6 @@ class BatchWorktree:
                     paths[(relative / path).as_posix()] = (relative, path)
         return paths
 
-    def candidate_digest(self) -> str | None:
-        digest = hashlib.sha256()
-        try:
-            for path in sorted(self.changes()):
-                file = self.root / path
-                if file.is_symlink() or not file.resolve().is_relative_to(self.root):
-                    return None
-                content = hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else "-"
-                digest.update(f"{path}\0{content}\0".encode())
-        except (OSError, RuntimeError, UnicodeError):
-            return None
-        return digest.hexdigest()
-
     def commit(self, bases: dict[str, str], patch: PatchSet, message: str) -> dict[str, str]:
         if self.heads() != bases:
             raise RuntimeError("Batch HEAD changed during the ticket")

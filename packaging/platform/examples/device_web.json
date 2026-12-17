@@ -1,0 +1,19 @@
+{
+  "profile": "device_web",
+  "modules": [
+    {
+      "testModule": "设备配置-网络设置",
+      "aliases": [
+        "网络配置",
+        "TCP/IP设置"
+      ],
+      "paths": [
+        "src/Network/",
+        "src/Network/TcpIp.vue"
+      ],
+      "routes": [
+        "/config/network/tcpip"
+      ]
+    }
+  ]
+}

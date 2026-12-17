@@ -444,11 +444,14 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
     from bugfix_platform.agents.analyst.sessions import load_latest_attempt
     from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
 
-    # 本用例测的是失败票重试，不是语法解析器；强制平台检查通过，避免 P0-2 挡交付。
-    monkeypatch.setattr(
-        "bugfix_platform.agents.analyst.attempt.platform_checks",
-        lambda *_a, **_k: [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)],
-    )
+    def platform_checks(*args, **kwargs):
+        result = "passed"
+        if calls == ["D1", "D2"]:
+            result = {"verification": "failed", "environment": "blocked"}.get(failure_mode, "passed")
+        return [VerificationRun(command=["syntax"], result=result, coverage="syntax",
+                                exitCode={"passed": 0, "failed": 1}.get(result))]
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", platform_checks)
     from bugfix_platform.sdk.analyze import AnalyzeResult, heuristic_analyze
     from bugfix_platform.sdk.fix import FixResult
     from tests.platform.test_batch_worktree import git, init_repo
@@ -533,7 +536,10 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             assert "'BASE'" in current
             updated = current.replace("'BASE'", "'FIRST'")
         else:
-            assert "'FIRST'" in current
+            if req.analysis.get("retryFeedback"):
+                assert failure_mode == "verification" and "'SECOND'" in current
+            else:
+                assert "'FIRST'" in current
             updated = current.replace("'FIRST'", "'SECOND'")
         source.write_text(updated, encoding="utf-8")
         assert req.max_turns is None
@@ -593,8 +599,9 @@ def test_nexas_retries_only_failed_filled_ticket_with_same_json(tmp_path, monkey
             assert failed.verifyStatus == ("failed" if failure_mode == "verification" else "blocked")
             # 平台自己的语法 / lint 检查也会记在这里；这里只看模型声明的那条验证。
             platform = {"syntax", "compile", "lint"}
-            receipt, = [c for c in failed.suggestedVerify.commands if c["coverage"] not in platform]
-            assert receipt["candidateDigest"] and receipt["logRef"]
+            receipts = [c for c in failed.suggestedVerify.commands if c["coverage"] not in platform]
+            assert len(receipts) == (3 if failure_mode == "verification" else 1)
+            assert all(not c["candidateDigest"] and not c["blocking"] and c["logRef"] for c in receipts)
         first_report = json.loads((root / "analysis-report.json").read_text(encoding="utf-8"))
         worktree = Path(first_report["batchWorktree"])
         assert "'FIRST'" in (worktree / target).read_text(encoding="utf-8")

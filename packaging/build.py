@@ -400,6 +400,7 @@ def build_platform() -> Path:
         shutil.copy2(PKG / "platform" / name, out / name)
     shutil.copy2(ROOT / ".env.example", out / ".env.example")
     shutil.copy2(PKG / "platform" / "README.md", out / "README.md")
+    shutil.copytree(PKG / "platform" / "examples", out / "examples", ignore=_IGNORE)
     # 平台若不在「模型管理」里注入，运维可以直接填这里；两条路径都走 load_env_file。
     (out / ".env").write_text(
         "# 平台在「模型管理」里注入即可；也可以填在这里（真实环境变量优先）。\n"

@@ -229,7 +229,7 @@ def test_fix_passes_user_repair_skill_reference_and_native_bash(tmp_path, monkey
         work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={}, repair_skill=selected,
     ))
     assert result.ok, result.detail
-    assert result.payload["verificationToolIds"] == ["toolu_example"]
+    assert "verificationToolIds" not in result.payload
 
 
 def test_fix_recovers_missing_report_without_tools_or_more_edits(tmp_path, monkeypatch):

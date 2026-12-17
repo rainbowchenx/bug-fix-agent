@@ -1,5 +1,7 @@
 # bugfix-agent 平台包（Agent-2 → Agent-3）
 
+[可选业务接入指南、三种仓型映射及业务修复 Skill](examples/README.md)
+
 上传到公司 agent 平台（支持 LangGraph）用。**不含 Agent-1**——Agent-1 是图外独立的一步，
 它的产物 `defect-batch.json` 作为本图的输入。
 
@@ -131,9 +133,9 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 业务仓 `.claude/skills/` 下的技能**默认不会整包注入**：须在 `SKILL.md` front matter 声明 `profiles`（含 `cartography` / `analyze` / `bugfix` 之一），或用环境变量 `BUGFIX_SKILL_ALLOWLIST=skill-a,skill-b` 按名称点名；`skills_dir` / `BUGFIX_SKILLS_DIR` 也可只挂载需要的目录。未选中的技能在 `skillDiscovery.reason` 中会标明原因；`selected=true` 只表示本次会话会尝试加载，不表示已独立验证「已应用」。
 
-Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Skill 中说明 `npm run test:preview`、`pnpm lint` 等常用步骤。改码阶段默认允许使用受限 Shell。平台提示模型避免重复 lint 和依赖探测，允许业务自定义校验。指定用户修复 Skill 后保留其校验流程，下载、安装和 Git 写操作等原有限制仍生效。提供 Skill 后，`apply_fix: false` 在指定的 `work_dir` 直接运行诊断命令，命令产生的修改留在用户目录。`apply_fix: true` 只在通过证据门槛后的批次 worktree 中执行修复命令。平台使用 Claude Code 原生命令执行和超时设置。
+可参考[业务修复指导模板](examples/business-repair/SKILL.md)，介绍测试环境启动、版本确认、登录方式、辅助查询和业务修复约定。凭据由本地脚本或预置会话使用，禁止明文写入模板、命令和输出。Agent-3 按需使用已授权工具。纯分析模式在源目录运行诊断时应保持只读，自动改码阶段使用隔离工作树。Skill 不扩展平台工具权限。
 
-报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。技能检查日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。改动前已经无法执行的项目检查标记为 `blocking=false`，单项保留 `blocked`。改动后新增错误、原本可用的检查失效或基础语法未完成都会阻止提交，保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
+报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。业务 Skill 命令日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。改动前已经无法执行的项目检查标记为 `blocking=false`，单项保留 `blocked`。改动后新增错误、原本可用的检查失效或基础语法未完成都会阻止提交，保留诊断补丁与日志供续跑。Skill 命令记录标为 `backend=claude_bash`、`blocking=false`、`finalCandidate=false`。仅供排查，不触发返修、不阻止提交、不代替平台检查。
 
 使用 `cartography_profile=micro_frontend` 时，请将 `work_dir` 指向包含 `.gitmodules` 和根 `package.json` 的主项目。共享安装的子模块无需重复装包，独立包仍使用自己的配置。保留主仓本地依赖与 ESLint 插件。平台在验证期间按静态相对引用临时补齐 `build/eslint-plugins/` 中的 JS 辅助文件，检查结束后清理。可识别的直接 ESLint 命令按改动文件执行。无法确认覆盖范围的 ESLint 包装脚本会阻止自动提交。预检成功只表示配置可加载，文件被忽略或无法实际检查时不会凭预检结果提交。
 
@@ -141,7 +143,7 @@ Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Ski
 
 Agent-2 按仓库和已声明的 workspace 子包发现现有命令。Agent-3 在模型复核通过后运行适用的语法、编译、lint 和单元测试检查。单测优先选用 `test:bugfix`、`test:unit`、`test` 中可识别的单次测试脚本。业务侧应事先准备好可重复执行的命令和依赖。平台对比源仓与隔离工作区，允许可确认的存量 lint 报错。单测在改动后必须通过。
 
-复核失败或发现新增问题会带着原因重修，每票最多 3 次编辑。缺少复核时可在原会话只补交一次报告。复核仍未通过、没有有效检查或任一检查受阻时，平台保留诊断补丁与原因，恢复本票基线，禁止自动提交。
+复核明确失败或平台发现新增问题时，Agent-3 会参考多行诊断返修。每票首次改码加返修最多 3 次。缺少工具、超时等环境阻塞本身不触发返修。缺少复核时可在原会话只补交一次报告。复核仍未通过、没有有效检查或必要的平台检查受阻时，平台保留诊断补丁与原因，恢复本票基线，禁止自动提交。
 
 `apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票在分析前，根据 Agent2 候选文件和已核验的引用按需挂载缺失的仓，在包含前序修复的同一工作树中分析和改码。辅助仓挂载失败且批次状态安全时，按最终改动目标和有效证据重新检查。只有所需文件基线一致才允许改码。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动（只有换行符不同不算，`core.autocrlf` 检出的 CRLF 与工作副本的 LF 视为同一内容）。源仓未跟踪的本地文件不会复制进批次 worktree。
 

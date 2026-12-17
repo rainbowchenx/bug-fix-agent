@@ -1,5 +1,7 @@
 # bugfix-agent
 
+**重要** · [自动修复的业务与工程阻碍、实施路线](docs/repair-quality-roadmap.md) · [三种仓型映射与业务修复 Skill 模板](packaging/platform/examples/README.md)
+
 本地 **三 Agent 缺陷分析** 工作流（Python ≥ 3.11）。Agent-1 在图外（skill + Claude Code / `prepare-batch`）；LangGraph 只编排 Agent-2→3。默认**只分析、不出 MR**。
 
 [架构与恢复链路](docs/architecture.md) · [文档索引](docs/README.md) · [工程测试](#调试) · [离线评测](evals/README.md) · [构建发布](#打包) · [实测归档](docs/field-eval/archive.md)

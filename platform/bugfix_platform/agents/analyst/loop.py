@@ -225,28 +225,14 @@ def run_ticket(
             raw = check(context, decision, last_patch)
             runs = _as_checks(raw)
             checks.extend(runs)
-            if not runs or _checks_failed(runs):
+            failed = [run for run in runs if run.blocking and run.result == "failed"]
+            if failed:
                 produced = False
-                feedback: list[Hypothesis] = []
-                for item in runs or [
-                    VerificationRun(command=["check"], result="blocked", coverage="no_runs")
-                ]:
-                    claim = " ".join(
-                        part
-                        for part in [
-                            f"check {item.result}",
-                            " ".join(item.command),
-                            _log_excerpt(item),
-                        ]
-                        if part
-                    )
-                    feedback.append(
-                        Hypothesis(claim=claim[:240] or "check failed", status="refuted")
-                    )
-                context = context.model_copy(
-                    update={"hypotheses": list(context.hypotheses) + feedback}
-                )
+                feedback = Hypothesis(claim="check failed: " + retry_diagnostics(failed), status="refuted")
+                context = context.model_copy(update={"hypotheses": [*context.hypotheses, feedback]})
                 continue
+            if not runs or any(run.blocking and run.result == "blocked" for run in runs):
+                break
         last_review = _as_review(
             review_fn(last_diff, context, decision) if review_fn is not None else None
         )
@@ -268,7 +254,7 @@ def run_ticket(
                     "hypotheses": list(context.hypotheses)
                     + [
                         Hypothesis(
-                            claim=f"semantic review failed: {last_review.get('text') or ''}"[:240],
+                            claim=f"review failed: {last_review.get('text') or ''}"[:4096],
                             status="refuted",
                         )
                     ]
@@ -393,18 +379,29 @@ def _as_checks(raw: Any) -> list[VerificationRun]:
         return []
 
 
-def _checks_failed(runs: list[VerificationRun]) -> bool:
-    return any(item.result in {"failed", "blocked"} for item in runs)
-
-
-def _log_excerpt(item: VerificationRun) -> str:
-    ref = item.logRef or ""
-    if not ref:
-        return item.coverage or ""
-    path = Path(ref)
-    if path.is_file():
-        return path.read_text(encoding="utf-8", errors="replace")[:400]
-    return ref
+def retry_diagnostics(failed: list[VerificationRun]) -> str:
+    """Bound each failure separately. Never send the baseline log as a repair target."""
+    sections = []
+    for run in failed[:6]:
+        header = f"{run.coverage} (exit {run.exitCode}): {' '.join(run.command)[:240]}"
+        try:
+            output = Path(run.logRef).read_text(encoding="utf-8", errors="replace") if run.logRef else ""
+        except (OSError, ValueError):
+            output = ""
+        if run.backend == "host" and "\n== before (" in output:
+            summary, _, rest = output.partition("\n== before (")
+            after = rest.partition("\n== after (")[2].partition("\n")[2]
+            output = summary.partition("\n")[0] + "\n" + after
+        lines = list(dict.fromkeys(line.strip()[:400] for line in output.splitlines() if line.strip()))
+        important = [line for line in lines if re.search(
+            r"error|fail|assert|expected|received|actual|:\d+:\d+|\(\d+,\s*\d+\)", line, re.I
+        )]
+        excerpt = "\n".join(dict.fromkeys(lines[:1] + important[:10] + lines[-5:]))
+        section = header + "\n" + excerpt
+        section = re.sub(r"(?i)\b(authorization|password|token|api[_-]?key)([=:]\s*)(?:bearer\s+)?\S+",
+                         r"\1\2[redacted]", section)
+        sections.append(section[:min(1600, 3950 // min(len(failed), 6))])
+    return "\n".join(sections)
 
 
 def _synthetic_patch(diff: str) -> PatchSet:

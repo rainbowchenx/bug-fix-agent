@@ -196,7 +196,7 @@ def test_command_check_refuses_a_script_that_writes_files(tmp_path: Path):
 
 def _delivery(
     tmp_path: Path, monkeypatch, *, patched: str | list[str], deps: bool = True,
-    requests: list | None = None, commands=(),
+    requests: list | None = None, commands=(), skill_check=None,
 ) -> object:
     """走完整的 run_analyst：补丁把 src/a.js 改成 ``patched``，其余不变。
 
@@ -239,6 +239,8 @@ def _delivery(
         calls.append(req)
         body = bodies[min(len(calls), len(bodies)) - 1]
         (Path(req.worktree_path) / "src" / "a.js").write_text(body, encoding="utf-8")
+        if skill_check:
+            skill_check(req, len(calls))
         return FixResult(ok=True, source="sdk", payload={
             "commitMessage": "fix: correct a",
             "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
@@ -250,6 +252,7 @@ def _delivery(
     report = run_analyst(
         work_dir=source, defect_batch=_batch(), code_knowledge=knowledge,
         analyze_fn=analyze, fix_fn=fix, apply_fix=True, artifact_dir=tmp_path / "art",
+        repair_skill_path=tmp_path / "SKILL.md" if skill_check else None,
     )
     return report.tickets[0]
 
@@ -406,3 +409,49 @@ def test_frozen_baseline_is_the_before_side_for_every_profile(tmp_path: Path):
     log = Path(runs[-1].logRef).read_text(encoding="utf-8")
     assert str(base) in log.split("== after")[0]
     assert str(source) not in log.split("== after")[0].split("== before")[1]
+
+
+@pytest.mark.parametrize("mode", ["failure", "environment", "success", "no_platform", "syntax_failure"])
+def test_skill_receipts_neither_gate_nor_replace_platform_checks(tmp_path, monkeypatch, mode):
+    import anyio
+
+    calls = []
+    (tmp_path / "SKILL.md").write_text("Read the test environment", encoding="utf-8")
+    if mode == "no_platform":
+        monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", lambda *a, **kw: [])
+
+    def check(req, n):
+        hooks = req.shell_checks
+        identifier = f"check-{n}"
+        command = "lookup --password=example-secret"
+        anyio.run(hooks.before, {"tool_input": {"command": command}}, identifier, None)
+        error = {"environment": "Exit code 127\nsh: lookup: not found",
+                 "failure": "Exit code 1\nno matching records"}.get(mode)
+        event = {"hook_event_name": "PostToolUseFailure", "error": error} if error else {
+            "hook_event_name": "PostToolUse", "tool_response": "token=example-secret",
+        }
+        anyio.run(hooks.after, event, identifier, None)
+
+    patched = BROKEN if mode == "syntax_failure" else GOOD + "export const b = 9;\n"
+    ticket = _delivery(tmp_path, monkeypatch, requests=calls, skill_check=check, patched=patched)
+    assert len(calls) == (3 if mode == "syntax_failure" else 1)
+    expected = {"syntax_failure": "failed", "no_platform": "skipped"}.get(mode, "passed")
+    assert ticket.verifyStatus == expected and bool(ticket.repairShas) == (expected == "passed")
+    receipt = ticket.suggestedVerify.commands[0]
+    assert receipt["backend"] == "claude_bash" and not receipt["blocking"] and not receipt["finalCandidate"]
+    assert receipt["result"] == {"failure": "failed", "environment": "blocked"}.get(mode, "passed")
+    assert "example-secret" not in str(receipt) + Path(receipt["logRef"]).read_text(encoding="utf-8")
+
+
+def test_retry_diagnostics_include_after_locations_without_baseline(tmp_path):
+    from bugfix_contracts.repair import VerificationRun
+    from bugfix_platform.agents.analyst.loop import retry_diagnostics
+
+    log = tmp_path / "lint.log"
+    log.write_text("new errors\n== before (failed) ==\nold.ts:4:6 error baseline\n"
+                   "== after (failed) ==\n" + "loading\n" * 200 +
+                   "foo.ts(51,2): error TS1234\nbar.ts(3,4): error TS2222\ntoken=secret\n", encoding="utf-8")
+    run = VerificationRun(command=["tsc"], coverage="compile", logRef=str(log), result="failed")
+    feedback = retry_diagnostics([run])
+    assert "foo.ts(51,2)" in feedback and "bar.ts(3,4)" in feedback
+    assert "old.ts" not in feedback and "secret" not in feedback

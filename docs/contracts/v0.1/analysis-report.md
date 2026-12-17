@@ -59,7 +59,7 @@
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
 | `analysisStatus` | 已筛除票为 `not_executed`。统计旧报告时按 blockers.kind 区分 excluded、duplicate、security 和 hard_reject，避免计为分析失败 |
 | `phaseSeconds` | 可选。按单票累计，含 preparation、分析与补收、edit setup、repair、verification、delivery 等。合并报告保留其他票之前的耗时 |
-| `suggestedVerify` | 模型只需提供 steps。平台负责 executed（默认 false）和 commands。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，`blocking` 缺省为 true。`blocking=false` 且 `reason=baseline_unavailable` 表示改动前已无法执行的项目命令，保留原始结果，不计入有效检查数 |
+| `suggestedVerify` | 模型只需提供 steps。平台负责 executed（默认 false）和 commands。业务 Skill 命令以 `backend=claude_bash`、`blocking=false`、`finalCandidate=false` 记录，仅作诊断，不参与 executed、verifyStatus、返修或提交判断。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，`blocking` 缺省为 true。`blocking=false` 且 `reason=baseline_unavailable` 表示改动前已无法执行的项目命令，保留原始结果，不计入有效检查数 |
 | `confidence` | high/medium/low |
 | `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。passed 表示满足提交的校验条件，可能包含非阻塞提醒。blocked 表示仍有必须完成的检查受阻。 |
 | `sdkTurnBudgetUsed` | 探索、补证和收尾共用的逐票分析预算消耗。实际首轮上限见 `runtimeProfile.budgets.initialAnalyzeMaxTurns` 和 `needsInfoMaxTurns` |

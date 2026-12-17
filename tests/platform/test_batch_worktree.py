@@ -50,7 +50,12 @@ def init_repo(repo: Path, path: str, content: str) -> None:
 ])
 def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeypatch, profile, layout):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
-    _pass_platform_checks(monkeypatch)
+    def platform_checks(_knowledge, root, *_args, **_kwargs):
+        failed = "FAILED" in (root / target).read_text(encoding="utf-8")
+        return [VerificationRun(command=["lint"], result="failed" if failed else "passed",
+                                coverage="lint", exitCode=int(failed))]
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", platform_checks)
     body = "function preview() { return 'BASE'; }\n"
     source = tmp_path / "source"
     if layout == "siblings":
@@ -109,23 +114,28 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
     def fix(req):
         worktree = Path(req.worktree_path)
         assert req.analysis_session_id == (
-            None if req.ticket.defectId == "D1" else f"analysis-{req.ticket.defectId}"
+            None if req.ticket.defectId == "D1" or req.analysis.get("retryFeedback") else f"analysis-{req.ticket.defectId}"
         )
         edited.append(worktree)
         path = worktree / target
         current = path.read_text(encoding="utf-8")
         # Consecutive tickets may change the same function. The edit must see the latest baseline.
-        assert req.analysis["localization"]["candidates"][0]["snippet"] == current.strip()
+        if req.analysis.get("retryFeedback"):
+            assert req.ticket.defectId == "D2" and "FAILED" in current
+            assert "lint" in req.analysis["retryFeedback"][-1]
+            assert "verification failure" not in req.analysis["retryFeedback"][-1]
+        else:
+            assert req.analysis["localization"]["candidates"][0]["snippet"] == current.strip()
         verification_ids = []
         if req.ticket.defectId == "D1":
             assert "BASE" in current
             path.write_text(current.replace("BASE", "FIRST"), encoding="utf-8")
             (worktree / companion).write_text("export const config = 1;\n", encoding="utf-8")
         elif req.ticket.defectId == "D2":
-            assert "FIRST" in current
+            assert "FIRST" in current or "FAILED" in current
             path.write_text(current.replace("FIRST", "FAILED"), encoding="utf-8")
             (worktree / companion).write_text("export const config = 99;\n", encoding="utf-8")
-            (worktree / ticket_repo / "build").mkdir()
+            (worktree / ticket_repo / "build").mkdir(exist_ok=True)
             if layout == "siblings":
                 (worktree / "scratch.txt").write_text("failed ticket", encoding="utf-8")
             verification_ids.append(_native_bash(req, command))
@@ -163,7 +173,7 @@ def test_batch_advances_same_file_and_rolls_back_failed_ticket(tmp_path, monkeyp
         assert all(value >= 0 for value in ticket.phaseSeconds.values())
     worktree = Path(report.batchWorktree)
     assert not worktree.is_relative_to(source)
-    assert edited == [worktree] * 3
+    assert edited == [worktree] * 5
     assert [where for _, where, _ in analyzed] == [source, worktree, worktree]
     assert all("FIRST" in current for _, _, current in analyzed[1:])
     assert first.baselineShas[ticket_repo] == baseline
@@ -415,7 +425,7 @@ def test_plan_only_can_run_declared_skill_command_in_source(tmp_path, monkeypatc
                 for hook in matcher.hooks if isinstance(getattr(hook, "__self__", None), SkillShellChecks)
             )
             identifier = await _emit_bash(checks, command)
-            assert checks.receipts[identifier][0].result == "passed"
+            assert checks.receipts[identifier].result == "passed"
         payload = {
             "outcome": "plan_only",
             "rootCause": {"summary": "preview returns too soon", "claims": [], "questions": []},

@@ -1,5 +1,7 @@
 # 仓型分析 · 索引
 
+[业务模块与页面入口映射模板](../../packaging/platform/examples/README.md)可按需补充现有仓图。未配置时自动发现仍然有效。
+
 Agent-2 **不再判仓型**：`cartographyProfile` 由调用方传入（`--cartography-profile` /
 `options.cartographyProfile`）。这份目录是类型已知之后的**读码地图**——每类该先打开哪些
 清单、缺陷沿哪条边跳。评测夹具在 `tests/fixtures/repos/`（`pytest tests/platform/test_cartography_eval.py`）。

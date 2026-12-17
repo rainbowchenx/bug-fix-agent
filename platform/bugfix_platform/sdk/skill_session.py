@@ -17,7 +17,9 @@ _ENV_ERROR = re.compile(
     r"(?im)(?:^|\n)\s*(?:error:\s*)?(?:bash: .+: command not found|[^\n]+: command not found|"
     r"sh: .+: not found|'.+' is not recognized as an internal or external command|"
     r"npm (?:ERR!|error) code (?:ENOENT|EACCES|ENOTFOUND|ECONNREFUSED)|"
-    r"Exit code (?:126|127)\b)"
+    r"(?:npm (?:ERR!|error) )?Missing script:|ESLint couldn't (?:find|determine)|"
+    r"(?:Error: )?(?:Cannot find (?:module|package)|Failed to load (?:config|plugin|parser))|"
+    r"ModuleNotFoundError: No module named|Exit code (?:126|127)\b)"
 )
 
 
@@ -62,20 +64,28 @@ def skill_options(
     return options, tools
 
 
+_SECRET = re.compile(
+    r"""(?i)(?:["']?\b(?:authorization|cookie|password|passwd|token|access_token|api[_-]?key)["']?"""
+    r"""(?:\s*[:=]\s*|\s+))(?:"[^"\n]*"|'[^'\n]*'|(?:bearer\s+)?[^\s,;]+)"""
+)
+
+
+def _redact(text: str) -> str:
+    return _SECRET.sub("[redacted]", text)
+
+
 class SkillShellChecks:
-    """Record native Bash receipts and bind selected verification to actual edits."""
+    """Keep diagnostic receipts separate from platform verification."""
 
     def __init__(
         self, cwd: str | Path, logs: Path | None, *,
-        fingerprint: Callable[[], str | None] | None = None,
         invalidate: Callable[[], None] | None = None,
     ) -> None:
         self.cwd = str(cwd)
         self.logs = logs
-        self.fingerprint = fingerprint
         self.invalidate = invalidate
-        self.pending: dict[str, tuple[str, str | None, bool]] = {}
-        self.receipts: dict[str, tuple[VerificationRun, str | None]] = {}
+        self.pending: dict[str, tuple[str, bool]] = {}
+        self.receipts: dict[str, VerificationRun] = {}
 
     def hooks(self) -> dict[str, list[Any]]:
         from claude_agent_sdk import HookMatcher
@@ -90,10 +100,7 @@ class SkillShellChecks:
         args = event.get("tool_input") or {}
         identifier = tool_id or event.get("tool_use_id")
         if identifier and isinstance(command := args.get("command"), str):
-            self.pending[identifier] = (
-                command, self.fingerprint() if self.fingerprint else None,
-                bool(args.get("run_in_background")),
-            )
+            self.pending[identifier] = (_redact(command), bool(args.get("run_in_background")))
         return {}
 
     async def after(self, event: Any, tool_id: str | None, _context: Any) -> dict[str, Any]:
@@ -101,11 +108,10 @@ class SkillShellChecks:
         pending = self.pending.pop(identifier, None)
         if pending is None:
             return {}
-        command, before, background = pending
+        command, background = pending
         failed = event.get("hook_event_name") == "PostToolUseFailure"
         response = event.get("error") if failed else event.get("tool_response")
         output = response if isinstance(response, str) else json.dumps(response, ensure_ascii=False, default=str)
-        ended = self.fingerprint() if self.fingerprint else None
         if self.invalidate:
             self.invalidate()
         if background or isinstance(response, dict) and response.get("backgroundTaskId"):
@@ -123,22 +129,12 @@ class SkillShellChecks:
         if self.logs:
             self.logs.mkdir(parents=True, exist_ok=True)
             log = self.logs / f"bash-{len(self.receipts) + 1}.log"
-            log.write_text(output, encoding="utf-8")
-        self.receipts[identifier] = (
-            VerificationRun(
-                command=[command], cwd=self.cwd, backend="claude_bash", logRef=str(log) if log else None,
-                timeoutSeconds=None, exitCode=exit_code, result=result, coverage=coverage,
-            ),
-            before if before == ended else None,
+            log.write_text(_redact(output), encoding="utf-8")
+        self.receipts[identifier] = VerificationRun(
+            command=[command], cwd=self.cwd, backend="claude_bash", logRef=str(log) if log else None,
+            timeoutSeconds=None, exitCode=exit_code, result=result, coverage=coverage, blocking=False,
         )
-        if not self.fingerprint:
-            return {}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": event.get("hook_event_name"),
-                "additionalContext": f"Recorded Bash tool ID: {identifier}",
-            }
-        }
+        return {}
 
     def runs(self) -> list[VerificationRun]:
-        return [run for run, _ in self.receipts.values()]
+        return list(self.receipts.values())

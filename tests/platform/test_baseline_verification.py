@@ -97,23 +97,6 @@ def test_syntax_parser_omitting_one_file_fails_closed(tmp_path, monkeypatch):
     assert result.result == "blocked" and result.blocking
 
 
-def test_model_receipt_matches_only_the_same_unavailable_check(tmp_path):
-    from bugfix_contracts.repair import VerificationRun
-    from bugfix_platform.agents.analyst.attempt import _match_baseline_receipt
-
-    command = "npm run test:unit"
-    check = VerificationRun(command=[command], result="blocked", coverage="test", cwd=str(tmp_path / "web"),
-                            reason="baseline_unavailable", blocking=False)
-    log = tmp_path / "bash.log"
-    log.write_text('ERROR command "test:unit" does not exist.')
-    receipt = VerificationRun(command=["cd web && " + command], result="failed", backend="claude_bash",
-                              cwd=str(tmp_path), logRef=str(log))
-    assert not _match_baseline_receipt(receipt, [check]).blocking
-    assert _match_baseline_receipt(receipt.model_copy(update={"command": [command]}), [check]).blocking
-    log.write_text("FAIL src/component.test.js")
-    assert _match_baseline_receipt(receipt, [check]).blocking
-
-
 def test_historical_failure_does_not_hide_other_repo_regression(tmp_path, monkeypatch):
     from bugfix_contracts.code_knowledge import RepoRoot
     from tests.platform.test_platform_checks import _scope_knowledge
@@ -153,3 +136,23 @@ def test_unavailable_unit_script_is_not_run_again(tmp_path, monkeypatch):
     monkeypatch.setattr(verify, "run_command", lambda *a, **kw: pytest.fail("repeated broken command"))
     run = verify.command_check(checked, tmp_path, tmp_path, tmp_path / "log")
     assert not run.blocking and run.reason == "baseline_unavailable"
+
+
+def test_skill_startup_failure_matching_unavailable_baseline_never_retries(tmp_path, monkeypatch):
+    import anyio
+
+    (tmp_path / "SKILL.md").write_text("Run type checking", encoding="utf-8")
+    monkeypatch.setattr(verify, "run_command", lambda *a, **kw: CRASH)
+    calls = []
+
+    def check(req, n):
+        hooks = req.shell_checks
+        anyio.run(hooks.before, {"tool_input": {"command": TYPECHECK.command}}, "tsc", None)
+        anyio.run(hooks.after, {"hook_event_name": "PostToolUseFailure",
+                                "error": "Exit code 1\n" + CRASH[2]}, "tsc", None)
+
+    ticket = _delivery(tmp_path, monkeypatch, deps=False, commands=[TYPECHECK], requests=calls,
+                       patched=GOOD + "export const c = 3;\n", skill_check=check)
+    assert len(calls) == 1 and ticket.verifyStatus == "passed" and ticket.repairShas
+    skill = ticket.suggestedVerify.commands[0]
+    assert not skill["finalCandidate"] and not skill["blocking"] and skill["reason"] is None

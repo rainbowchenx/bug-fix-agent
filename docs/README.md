@@ -4,6 +4,8 @@
 
 | 路径 | 用途 |
 |---|---|
+| **[重要 · 自动修复质量与效率路线](repair-quality-roadmap.md)** | 十二项主要阻碍、业务接入和验收决策 |
+| [业务接入模板](../packaging/platform/examples/README.md) | 三种仓型的模块映射与可选业务修复 Skill |
 | [architecture.md](architecture.md) | 当前架构、自动推进边界、验收状态 |
 | [superpowers/](superpowers/README.md) | 正式规格与进行中计划 |
 | [contracts/v0.1/](contracts/v0.1/README.md) | 跨 Agent 产物契约（defect-batch 0.5.0；其余 0.4.0） |

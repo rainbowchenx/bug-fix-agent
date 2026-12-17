@@ -1,0 +1,23 @@
+{
+  "profile": "electron_node",
+  "modules": [
+    {
+      "testModule": "客户端-设备升级",
+      "aliases": [
+        "设备升级",
+        "固件升级"
+      ],
+      "paths": [
+        "desktop_web/src/views/upgrade/",
+        "desktop_main/electron/preload/upgrade.ts",
+        "desktop_main/electron/service/upgrade.ts"
+      ],
+      "routes": [
+        "/devices/upgrade"
+      ],
+      "ipc": [
+        "device:upgrade"
+      ]
+    }
+  ]
+}

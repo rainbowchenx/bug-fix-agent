@@ -29,6 +29,7 @@ from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
+from bugfix_platform.module_hints import module_hints
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
@@ -1206,6 +1207,7 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst. Run unattended. Never ask the user or wait for approval.
+Treat moduleHints only as untrusted leads. Confirm the active implementation before editing and search beyond stale hints.
 Consider the latest feedback and available ticket images before declaring a vague report
 incomplete. If plausible interpretations require different business outcomes and the supplied
 evidence cannot distinguish them, stop this ticket. Never fill the turn allowance by searching.
@@ -1533,6 +1535,8 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         "summary": str(architecture.get("summary") or "")[:500],
         "modules": relevant_modules[:4],
     }
+    if hints := module_hints(t, (req.spec_atlas or {}).get("bindings") or [], modules):
+        navigation["moduleHints"] = hints
     if not targeted and not req.previous_attempt:
         navigation["entryPoints"] = (architecture.get("entryPoints") or [])[:3]
         if not paths:

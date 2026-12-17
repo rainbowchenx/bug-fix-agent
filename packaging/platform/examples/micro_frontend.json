@@ -1,0 +1,19 @@
+{
+  "profile": "micro_frontend",
+  "modules": [
+    {
+      "testModule": "T-云视频-轨迹播放",
+      "aliases": [
+        "轨迹播放",
+        "目标轨迹"
+      ],
+      "paths": [
+        "src/HCBVideo/components/FocusView/index.vue",
+        "src/HCBVideo/components/FocusView/"
+      ],
+      "routes": [
+        "/video/track"
+      ]
+    }
+  ]
+}

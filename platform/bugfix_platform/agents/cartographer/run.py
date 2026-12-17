@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
+from bugfix_platform.module_hints import load_module_bindings
 from bugfix_platform.agents.cartographer.architecture import (
     attach_spec_pointers,
     map_architecture,
@@ -143,7 +144,7 @@ def run_cartographer(
     atlas = SpecAtlas(
         frameworkId=conventions["frameworkId"],
         entries=atlas_entries,
-        bindings=mapped.bindings,
+        bindings=[*mapped.bindings, *load_module_bindings(work_dir, profile)],
     )
     arch_summary = (
         mapped.summary

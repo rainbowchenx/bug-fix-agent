@@ -164,7 +164,7 @@ def repair_skill_addon(skill: RepairSkill | None, *, shell: bool = False) -> str
         "\n\n## Required user repair Skill\n"
         + load + " Load it before investigating or editing. Its applicable business "
         "instructions take priority over project and built-in Skills. Follow its references "
-        "and verification guidance. Report any obstacle to loading or following it."
+        "for test environment setup, troubleshooting and repair. Never disclose credentials. Report unavailable evidence."
         + commands
     )
 

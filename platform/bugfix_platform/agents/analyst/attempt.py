@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
@@ -22,12 +22,11 @@ from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.disposition import NO_EDIT, disposition_gap
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
-from bugfix_platform.agents.analyst.loop import assertion_removal_warning, run_ticket, semantic_review
+from bugfix_platform.agents.analyst.loop import assertion_removal_warning, retry_diagnostics, run_ticket, semantic_review
 from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
-from bugfix_platform.agents.cartographer.verify import recognizable_diagnostics, startup_failure
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -249,10 +248,9 @@ def _without_crlf(data: bytes) -> bytes:
 
 def _skill_checks(
     cwd: str | Path, out_dir: str | None, defect_id: str, attempt_id: str,
-    *, fingerprint: Callable[[], str | None] | None = None,
 ) -> SkillShellChecks:
     logs = Path(out_dir) / "defects" / defect_id / "attempts" / attempt_id / "checks" if out_dir else None
-    return SkillShellChecks(cwd, logs, fingerprint=fingerprint)
+    return SkillShellChecks(cwd, logs)
 
 
 def _run_matched_ticket(
@@ -1198,10 +1196,7 @@ def _run_fix_loop(
         if ctx.hypotheses:
             analysis["retryFeedback"] = [h.claim for h in ctx.hypotheses]
         if repair_skill and shell_checks is None:
-            shell_checks = _skill_checks(
-                wt, out_dir, ticket.defectId, attempt_id,
-                fingerprint=batch.candidate_digest if batch else lambda: _check_workspace_digest(wt),
-            )
+            shell_checks = _skill_checks(wt, out_dir, ticket.defectId, attempt_id)
         # The SDK may request the final diff for one tools-disabled report correction.
         # Review and delivery must use that same archived patch.
         @cache
@@ -1321,13 +1316,10 @@ def _run_fix_loop(
                 platform_runs_for(last_collected)
                 return {"status": "not_executed", "text": gap}
             # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
-            failed = [run for run in platform_runs_for(last_collected) if run.result == "failed"]
+            platform = platform_runs_for(last_collected)
+            failed = [run for run in platform if run.blocking and run.result == "failed"]
             if failed:
-                problems = "; ".join(
-                    f"{run.coverage}: {(_check_note(run).splitlines() or ['new problems'])[0]}"
-                    for run in failed
-                )
-                return {"status": "failed", "text": f"platform check failed: {problems}"}
+                return {"status": "failed", "text": "verification failed:\n" + retry_diagnostics(failed)}
         return {"status": status, "text": text}
 
     attempt = run_ticket(
@@ -1344,23 +1336,12 @@ def _run_fix_loop(
             "patchSet": last_collected.model_copy(update={"delivery": "diagnostic"}),
             "patchDelivery": "diagnostic",
         })
-    checks = []
     patch_digest = _patchset_digest(attempt.patchSet)
-    if shell_checks:
-        final = shell_checks.fingerprint() if last_edit_has_patch else None
-        reported_checks = last_payload.get("verificationToolIds") or ()
-        for identifier, (run, observed) in shell_checks.receipts.items():
-            # Observed failures on the final candidate still gate delivery if the model omits their IDs.
-            gates_delivery = run.result in {"failed", "blocked"} or identifier in reported_checks
-            if patch_digest and final is not None and final == observed and gates_delivery:
-                run = run.model_copy(update={"candidateDigest": patch_digest})
-            checks.append(run)
-    # 三轮都没过平台检查的诊断补丁也记下检查结果，报告里才看得到失败原因。
+    platform_results = []
     if batch and patch_digest and (attempt.patchDelivery == "candidate" or patch_digest in platform_runs):
         platform_results = platform_runs_for(attempt.patchSet)
-        checks = [_match_baseline_receipt(run, platform_results) if run.candidateDigest == patch_digest else run
-                  for run in checks]
-        checks.extend(run.model_copy(update={"candidateDigest": patch_digest}) for run in platform_results)
+    checks = shell_checks.runs() if shell_checks else []
+    checks.extend(run.model_copy(update={"candidateDigest": patch_digest}) for run in platform_results)
     attempt = attempt.model_copy(
         update={
             "revisionId": revision.revisionId if revision else attempt.revisionId,
@@ -1502,14 +1483,6 @@ def _deliver_batch_ticket(
     }), entry
 
 
-def _check_workspace_digest(workspace: Path) -> str | None:
-    try:
-        return workspace_digest(workspace)
-    except OSError:
-        # A changing or unreadable workspace cannot establish patch verification.
-        return None
-
-
 def _bind_previous_patch(
     collected: PatchSet,
     previous: Optional[AttemptRecord],
@@ -1582,34 +1555,16 @@ def _feedback_application(
     return str(raw) if raw else None
 
 
-def _match_baseline_receipt(run: VerificationRun, platform: list[VerificationRun]) -> VerificationRun:
-    """Only deduplicate the same project command in the same checkout directory."""
-    if run.result not in {"blocked", "failed"} or len(run.command) != 1:
-        return run
-    cwd, command = Path(run.cwd), run.command[0].strip()
-    if match := re.fullmatch(r"""cd\s+("[^"]+"|'[^']+'|[\w./-]+)\s*&&\s*(.+)""", command):
-        cwd = cwd / match[1].strip("\"'")
-        command = match[2]
-    if not any(check.reason == "baseline_unavailable" and check.command == [command]
-               and Path(check.cwd).resolve() == cwd.resolve() for check in platform):
-        return run
-    if run.result == "failed":
-        # Bash may call a tool startup crash a failure. Never suppress a real diagnostic.
-        try:
-            output = Path(run.logRef or "").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return run
-        if not output.strip() or recognizable_diagnostics(output) or not startup_failure(output, run.exitCode or 1):
-            return run
-    return run.model_copy(update={"blocking": False, "reason": "baseline_unavailable"})
-
-
 def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> dict[str, Any]:
     verify = dict(entry.get("suggestedVerify") or {})
     commands = []
     for run in attempt.checks:
+        # Older saved Skill receipts may still carry a candidate digest.
+        if run.backend == "claude_bash":
+            run = run.model_copy(update={"blocking": False, "candidateDigest": None})
         commands.append(
             {
+                "backend": run.backend,
                 "command": list(run.command),
                 "result": run.result,
                 "blocking": run.blocking,
@@ -1626,7 +1581,10 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
     for command in commands:
         command["finalCandidate"] = bool(final_digest and command.get("candidateDigest") == final_digest)
     verify["commands"] = commands
-    verify["executed"] = any(run.exitCode is not None or run.result in {"failed", "blocked"} for run in attempt.checks)
+    verify["executed"] = any(
+        run.backend != "claude_bash" and (run.exitCode is not None or run.result in {"failed", "blocked"})
+        for run in attempt.checks
+    )
     verify.setdefault("steps", [])
     entry["suggestedVerify"] = verify
     current = [c for c in commands if c["finalCandidate"]]
@@ -1658,6 +1616,8 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
         entry["verifyStatus"] = "skipped"
     elif any(c.get("result") == "failed" for c in applicable):
         entry["verifyStatus"] = "failed"
+        if attempt.patchDelivery == "diagnostic":
+            entry.setdefault("deliveryError", "Verification of the final candidate failed")
     elif blocked:
         entry["verifyStatus"] = "blocked"
     else:
