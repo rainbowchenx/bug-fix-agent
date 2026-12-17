@@ -25,9 +25,10 @@ def skill_options(
     project: ProjectMcp, cwd: str, skill: RepairSkill | None, *,
     shell: bool, codegraph: CodeGraphStatus | None = None,
     checks: SkillShellChecks | None = None, project_source: str | None = None,
+    internal_tools: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     tools = (() if skill is None else ("Skill", *SHELL_TOOLS) if shell else ("Skill",))
-    options = project.sdk_options(cwd, codegraph)
+    options = project.sdk_options(cwd, codegraph, extra_tools=internal_tools)
     if skill is None:
         return options, tools
     if skill.skill_md:

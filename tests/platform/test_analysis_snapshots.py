@@ -70,7 +70,10 @@ def test_snapshot_digest_matches_older_candidate_and_usage_layout():
     if ticket.get("formatRepairUsage") is None:
         ticket.pop("formatRepairUsage")
     ticket["localization"]["candidates"][0].pop("evidenceId")
-    for key in ("duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed"):
+    for key in (
+        "duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed",
+        "batchReadCalls", "batchReadRanges",
+    ):
         ticket["analysisUsage"].pop(key)
     for key in (
         "costUsd", "costComplete", "costMissingSegments",
@@ -84,6 +87,9 @@ def test_snapshot_digest_matches_older_candidate_and_usage_layout():
     original = sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
     loaded = AnalysisSnapshot.model_validate({**payload, "digest": original})
     assert snapshot_digest(loaded.model_dump()) == original
+    current = loaded.model_dump()
+    current["ticketReport"]["analysisUsage"].update(batchReadCalls=1, batchReadRanges=2)
+    assert snapshot_digest(current) != original
 
 
 def test_first_round_snapshot_keeps_full_record(tmp_path: Path):

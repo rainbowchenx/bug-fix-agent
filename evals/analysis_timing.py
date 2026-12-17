@@ -68,6 +68,8 @@ def _summarize(root: Path | zipfile.Path) -> dict:
     # Older reports also labeled screened tickets as other_blocked/incomplete.
     screened = incomplete_analysis = not_executed = 0
     ticket_seconds = Counter()
+    reads = Counter()
+    repairs = {}
     for ticket in tickets:
         if (ticket.get("blockers") or {}).get("kind") in {"excluded", "duplicate", "security", "hard_reject"}:
             screened += 1
@@ -76,6 +78,15 @@ def _summarize(root: Path | zipfile.Path) -> dict:
         elif ticket.get("analysisStatus") == "not_executed":
             not_executed += 1
         ticket_seconds.update(ticket.get("phaseSeconds") or {})
+        repair = ticket.get("repairUsage") or {}
+        if "elapsedMs" in repair:
+            repairs[ticket.get("defectId")] = {key: repair.get(key) for key in (
+                "elapsedMs", "firstEditMs", "afterLastEditMs", "readCalls", "grepGlobCalls", "shellCalls", "editCalls",
+            )}
+        usage = ticket.get("analysisUsage") or {}
+        for key in ("readCalls", "batchReadCalls", "batchReadRanges", "readResultLines", "readResultBytes"):
+            if key in usage:
+                reads[key] += usage[key] or 0
 
     phases = Counter()
     intervals = []
@@ -145,6 +156,8 @@ def _summarize(root: Path | zipfile.Path) -> dict:
             remainder = round(delta, 3)
     budgets = [t["sdkTurnBudgetUsed"] for t in tickets if t.get("sdkTurnBudgetUsed") is not None]
     return {
+        "ticketReads": dict(reads),
+        "ticketRepair": repairs,
         "ticketBudgetUsed": sum(budgets) if budgets else None,
         "reportedSdkTurns": sum(turns.values()) if turns and not missing_turns and not incomplete else None,
         "sdkCostUsd": round(sum(costs.values()), 6) if costs and not missing_cost and not incomplete else None,

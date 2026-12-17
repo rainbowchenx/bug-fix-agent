@@ -323,7 +323,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     while evidence_name in req.project_mcp.servers:
         evidence_name += "-internal"
     evidence_tool = f"mcp__{evidence_name}__get"
+    batch_tool = f"mcp__{evidence_name}__ranges"
+    internal_tools = ()
     if deferred:
+        internal_tools += (evidence_tool,)
         prompt += f"Use {evidence_tool} by evidence ID to retrieve only a needed deferred quotation.\n"
     tools = AnalysisTools(
         req.work_dir,
@@ -336,6 +339,19 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         shell=shell_open and not req.apply_fix,
         shell_phase="analysis",
     )
+    import claude_agent_sdk as sdk
+    if tools.upstream_ranges or (
+        req.apply_fix and req.ticket.pool != "needs_info"
+        and hasattr(sdk, "create_sdk_mcp_server") and hasattr(sdk, "tool")
+    ):
+        internal_tools += (batch_tool,)
+        prompt += (
+            f"For missing context in verified files, group up to four independent ranges in one {batch_tool} "
+            "call (use evidence_id or the exact workspace-relative path with / after successful Read or verified "
+            "CodeGraph source, offset is absolute, limit <=80). Cite new lines as fresh "
+            "source, never extend an Agent2 quotation. Use Read if unavailable. A focused text Grep on an "
+            "unchanged verified file is allowed directly.\n"
+        )
     tools.usage.reusedReferences = len(investigation.get("verifiedReferences", []))
     model = model_from_env(req.model)
     if req.injected_skills:
@@ -400,7 +416,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         shell = shell_open and not output_only
         integrations, extra_tools = skill_options(
             project, req.work_dir, req.repair_skill, shell=shell,
-            codegraph=req.codegraph, checks=req.shell_checks,
+            codegraph=req.codegraph, checks=req.shell_checks, internal_tools=internal_tools,
         )
         allowed = [*analyze_allowed_tools(req.codegraph), *project.allowed_tools(), *extra_tools]
         if shell:
@@ -418,9 +434,14 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             kwargs.update(tools=[], allowed_tools=[])
         else:
             kwargs.update(integrations)
-        if deferred and not output_only:
-            kwargs["mcp_servers"] = {**kwargs["mcp_servers"], evidence_name: evidence_server(evidence_name, upstream)}
-            kwargs["allowed_tools"].append(evidence_tool)
+        if internal_tools and not output_only:
+            servers = kwargs["mcp_servers"]
+            # Without CodeGraph the SDK receives the explicit empty JSON config.
+            if isinstance(servers, str):
+                servers = json.loads(servers)["mcpServers"]
+            server = evidence_server(evidence_name, upstream, tools, deferred=deferred)
+            kwargs["mcp_servers"] = {**servers, evidence_name: server}
+            kwargs["allowed_tools"].extend(internal_tools)
         # CLI 原生 --json-schema：在生成阶段就把结构约束住，比事后校验省一轮。
         # output_only 轮是收尾/补救指令，同样要求返回同一份结构。
         if native_schema:
@@ -1185,6 +1206,11 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst. Run unattended. Never ask the user or wait for approval.
+Stop early for genuinely missing ticket essentials. For an identifiable feature, if upstream
+code contradicts the symptom or seems unrelated, check the actual route/import/caller and
+one plausible alternate implementation before concluding missing information, wrong repository
+or already fixed. Switch to the active component when supported. Do not repeat a confirmed trace.
+For relocated quotations only the text was matched. Recheck the surrounding logic before relying on it.
 Check input sufficiency first. A sparse ticket can still be clear from the title, attachment,
 project rule or verified upstream observation. If a decisive symptom or business target is
 missing or contradictory, stop this ticket without further exploration. Return needs_ticket_info
@@ -1229,7 +1255,9 @@ impact. If the runtime marks CodeGraph lines verified, cite them directly.
 Use a focused Read or path-scoped Grep/Glob when the graph is unavailable, stale
 or does not answer the question. If the exact file and range are known and only
 the current text is needed, Read that range directly (offset and limit, up to
-80 lines). Read another range only for a new question.
+80 lines). Request independent reads together in one response. Always set path
+on Grep/Glob. Use connected CodeGraph first for structural discovery.
+Read another range only for a new question.
 Expand only for a specific unresolved blocker. Once evidence supports a conclusion
 or a specific request for missing information, stop searching and return the JSON.
 Heuristic paths and unverified claims are leads. Reuse relevant ruledOut findings
@@ -1445,7 +1473,7 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
     cg_line = (
         cg.prompt_roots_line(include_guidance=False)
         if cg is not None
-        else "codeGraph: unavailable — use Grep/Read/Glob only"
+        else "codeGraph: unavailable — use focused reads and path-scoped Grep/Glob"
     )
     if investigation is None:
         investigation = _select_investigation(req)

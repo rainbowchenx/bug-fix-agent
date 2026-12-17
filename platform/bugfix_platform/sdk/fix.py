@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
-from bugfix_contracts.analysis_report import SdkUsage
+from bugfix_contracts.analysis_report import RepairUsage, SdkUsage
+from bugfix_platform.sdk.match_payload import safe_repo_file
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_platform.sdk.acceptance import acceptance_guidance, acceptance_target
 from bugfix_platform.sdk.credentials import guard_auth, has_credentials
@@ -165,7 +166,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. Keep repairs in the supplied isolated worktree."
     texts: list[str] = []
-    usage = SdkUsage()
+    usage = RepairUsage()
 
     trace = open_recorder(
         req.artifact_dir,
@@ -185,7 +186,10 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         timeout = 1800
     if not math.isfinite(timeout) or timeout <= 0:
         timeout = 1800
-    deadline = time.monotonic() + timeout
+    began = time.monotonic()
+    deadline = began + timeout
+    last_edit_ms = None
+    seen_calls = set()
 
     async def _run(text: str, options: Any, turns: int | None, phase: str) -> None:
         try:
@@ -195,7 +199,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             raise TimeoutError(f"{phase} timeout (limit {timeout:g}s)") from err
 
     async def _stream(text: str, options: Any, turns: int | None, phase: str) -> None:
-        nonlocal session, started, repair_activity
+        nonlocal session, started, repair_activity, last_edit_ms
         trace.begin(phase, text, tickets=[req.ticket.defectId])
         usage.sdkCalls += 1
         terminal_error: str | None = None
@@ -205,6 +209,25 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             async for message in guard_auth(query(prompt=text, options=options)):
                 started = True
                 trace.message(message)
+                if type(message).__name__ == "AssistantMessage":
+                    for block in getattr(message, "content", None) or ():
+                        name = getattr(block, "name", None)
+                        call_id = getattr(block, "id", None)
+                        if not name or (call_id and call_id in seen_calls):
+                            continue
+                        if call_id:
+                            seen_calls.add(call_id)
+                        if name in {"Edit", "Write", "MultiEdit"}:
+                            usage.editCalls += 1
+                            last_edit_ms = int((time.monotonic() - began) * 1000)
+                            if usage.firstEditMs is None:
+                                usage.firstEditMs = last_edit_ms
+                        elif name == "Read":
+                            usage.readCalls += 1
+                        elif name in {"Grep", "Glob"}:
+                            usage.grepGlobCalls += 1
+                        elif name in {"Bash", "PowerShell"}:
+                            usage.shellCalls += 1
                 if isinstance(message, ResultMessage):
                     received_result = True
                     record_sdk_usage(usage, message)
@@ -356,6 +379,9 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             payload={}, usage=usage,
         )
     finally:
+        usage.elapsedMs = int((time.monotonic() - began) * 1000)
+        if last_edit_ms is not None:
+            usage.afterLastEditMs = usage.elapsedMs - last_edit_ms
         trace.close()
 
     review = _parse_semantic_review(texts)
@@ -421,6 +447,11 @@ Apply the proposed fix already written in the analysis JSON.
 Use the supplied analysis and any existing conversation evidence to start at the
 proposed files and symbols. Read only the current lines needed to edit safely or
 answer a specific gap. Do not repeat broad repository exploration.
+Group independent native Read calls in one message, starting at currentLines in target files.
+Read before Edit even when a quotation is supplied. If evidence conflicts, follow the live
+business entry and caller before editing. For i18n follow the selected Skill, otherwise
+look locally, then in the module, then shared keys. Stop once semantics and parameters match.
+Review the combined final changes together, repeating only for later changes or unresolved risks.
 Use Edit/Write for file changes. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
 Do not commit or push. Use Bash only for commands directed by the selected user repair Skill when available. Do not invent extra features.
@@ -580,6 +611,54 @@ def target_review_gap(ticket: BatchTicket, report: dict[str, Any], diff: str) ->
     return "复核未引用最终补丁中的实际增删行 (changedLine)"
 
 
+def _locate_current_lines(analysis: dict, root: Path) -> None:
+    """Enrich only the prompt copy. Preserve candidate indexes used by evidence references."""
+    localization = analysis.get("localization") or {}
+    candidates = localization.get("candidates") or []
+    references = analysis.get("verifiedReferences") or []
+    contents = {}
+    seen = {}
+
+    def locate(item: dict, label: str) -> dict:
+        rel, snippet = item.get("path"), item.get("snippet")
+        if not rel or not snippet or not snippet.strip():
+            return item
+        try:
+            path = safe_repo_file(root, item.get("repoPath") or ".", rel)
+            if not path or path.suffix.lower() not in {
+                ".vue", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".css", ".scss", ".html",
+            }:
+                return item
+            if path not in contents:
+                # Persisted candidate snippets have outer indentation stripped.
+                contents[path] = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        except (OSError, ValueError):
+            return item
+        key = (path, snippet)
+        result = dict(item)
+        if key in seen:
+            result.pop("snippet")
+            result["quotedIn"] = seen[key]
+        else:
+            seen[key] = label
+        lines = contents[path]
+        quote = [line.strip() for line in snippet.strip().splitlines()]
+        matches = (i for i, line in enumerate(lines) if line == quote[0] and lines[i:i + len(quote)] == quote)
+        first = next(matches, None)
+        result["currentLines"] = (
+            [first + 1, first + len(quote)] if first is not None and next(matches, None) is None
+            else "unconfirmed; Read current source"
+        )
+        return result
+
+    if references:
+        analysis["verifiedReferences"] = [locate(ref, f"verifiedReferences[{i}]") for i, ref in enumerate(references)]
+    if candidates:
+        analysis["localization"] = {**localization, "candidates": [
+            locate(item, f"localization.candidates[{i}]") for i, item in enumerate(candidates)
+        ]}
+
+
 def _build_fix_prompt(req: FixRequest) -> str:
     t = req.ticket
     # Usage and timing are report metadata. Keep the original payload intact for publication.
@@ -589,6 +668,7 @@ def _build_fix_prompt(req: FixRequest) -> str:
     priority = ("retryFeedback", "proposedFix", "verifiedReferences", "rootCause")
     analysis = {k: req.analysis[k] for k in priority if k in req.analysis}
     analysis.update((k, v) for k, v in req.analysis.items() if k not in omit)
+    _locate_current_lines(analysis, Path(req.worktree_path).resolve())
     # The goal above already carries the effective ticket. Keep differing revisions and all feedback.
     for key in ("ticket", "inputRevision"):
         if isinstance(values := analysis.get(key), dict):

@@ -59,7 +59,7 @@ def test_fix_drains_sdk_error_before_returning_failure(tmp_path, monkeypatch):
 
 
 def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monkeypatch, capsys):
-    from claude_agent_sdk.types import AssistantMessage, TextBlock
+    from claude_agent_sdk.types import AssistantMessage, TextBlock, ToolUseBlock
 
     from bugfix_platform.sdk.trace import trace_output
 
@@ -93,6 +93,10 @@ def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monke
         Path(options.cwd, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
+        yield AssistantMessage(content=[
+            ToolUseBlock(id=str(i), name=name, input={})
+            for i, name in enumerate(("Read", "Glob", "Grep", "Edit", "Bash", "Write"))
+        ], model="m")
         yield AssistantMessage(content=[TextBlock(text="Updating the failure handler")], model="m")
         yield Result()
 
@@ -108,6 +112,9 @@ def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monke
             )
         )
     live = capsys.readouterr()
+    usage = result.usage
+    assert (usage.readCalls, usage.grepGlobCalls, usage.editCalls, usage.shellCalls) == (1, 2, 2, 1)
+    assert 0 <= usage.firstEditMs <= usage.elapsedMs - usage.afterLastEditMs
     assert "repair [D1]" in live.err
     assert "Updating the failure handler" in live.err
     assert result.ok
@@ -455,3 +462,33 @@ def test_edit_prompt_compacts_only_identical_context_and_checks_deciding_facts()
     assert prompt.count("check error status") == 1
     assert "verification or follow_up" in _FIX_SYSTEM_PROMPT
     assert analysis["ticket"]["expected"] == t.expected and analysis["rootCause"]["openQuestions"]
+
+
+def test_fix_handoff_locates_only_unique_current_lines_without_mutation(tmp_path):
+    from bugfix_platform.sdk.fix import _build_fix_prompt
+
+    (tmp_path / "mod").mkdir()
+    (tmp_path / "mod/a.vue").write_text("before\n    unique\nrepeat\n  repeat")
+    ref = dict(repoPath="mod", path="a.vue", snippet="unique")
+    analysis = {"verifiedReferences": [ref], "localization": {"candidates": [
+        dict(ref, why="trigger"), dict(ref, snippet="repeat"), dict(ref, snippet="removed"),
+    ]}}
+    prompt = _build_fix_prompt(FixRequest(work_dir=".", worktree_path=str(tmp_path), ticket=_ticket(), analysis=analysis))
+    body = json.loads(next(line[10:] for line in prompt.splitlines() if line.startswith("analysis: ")))
+    first, ambiguous, removed = body["localization"]["candidates"]
+    assert first["currentLines"] == [2, 2] and first["why"] == "trigger"
+    assert "snippet" not in first and first["quotedIn"] == "verifiedReferences[0]"
+    assert ambiguous["currentLines"] == removed["currentLines"] == "unconfirmed; Read current source"
+    assert "currentLines" not in ref and analysis["localization"]["candidates"][0]["snippet"] == "unique"
+
+
+def test_repair_usage_combines_retries_without_edit():
+    from bugfix_contracts.analysis_report import RepairUsage
+
+    wait = RepairUsage(elapsedMs=100, readCalls=2)
+    edit = RepairUsage(elapsedMs=200, firstEditMs=30, afterLastEditMs=10, editCalls=1)
+    combined = wait.plus(edit).plus(wait)
+    assert combined.firstEditMs == 130 and combined.afterLastEditMs == 110
+    assert combined.readCalls == 4 and combined.editCalls == 1
+    assert combined.plus(edit).afterLastEditMs == 10
+    assert wait.plus(wait).firstEditMs is None

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
 
 from pydantic import ValidationError
 
@@ -36,20 +39,23 @@ def select_investigation(
             continue
         # A batch worktree can advance in unrelated files after the preceding ticket.
         # The verified file digest still identifies the exact source being cited.
-        checked = verify_code_reference(root, fact.reference.model_copy(update={"revision": None}))
+        checked = verify_code_reference(root, fact.reference.model_copy(update={"revision": None}), relocate=True)
         if checked is not None:
             evidence_id = reference_evidence_id(defect_id, checked)
+            moved = checked.contentDigest != fact.reference.contentDigest
+            claim = "Recheck current context. Prior hypothesis: " + fact.claim if moved else fact.claim
             verified_claims.add(fact.claim)
             if evidence_id in verified:
                 prior = verified[evidence_id]
-                if fact.claim != prior["claim"] and fact.claim not in prior.get("relatedClaims", []):
-                    prior.setdefault("relatedClaims", []).append(fact.claim)
+                if claim != prior["claim"] and claim not in prior.get("relatedClaims", []):
+                    prior.setdefault("relatedClaims", []).append(claim)
                 continue
             verified[evidence_id] = {
-                "evidenceId": evidence_id, "claim": fact.claim,
+                "evidenceId": evidence_id, "claim": claim,
                 "repoPath": checked.repoId, "path": checked.path, "snippet": checked.snippet,
                 "startLine": checked.startLine, "endLine": checked.endLine,
-                "contentDigest": checked.contentDigest, "revision": fact.reference.revision,
+                "contentDigest": checked.contentDigest, "revision": None if moved else fact.reference.revision,
+                **({"relocated": True} if moved else {}),
             }
 
     matched_paths = {(ref["repoPath"], ref["path"]) for ref in verified.values()}
@@ -133,7 +139,9 @@ def prompt_investigation(packet: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return result, deferred
 
 
-def evidence_server(name: str, references: dict[str, dict[str, Any]]) -> Any:
+def evidence_server(
+    name: str, references: dict[str, dict[str, Any]], tools: AnalysisTools, *, deferred: bool,
+) -> Any:
     from claude_agent_sdk import create_sdk_mcp_server, tool
 
     @tool("get", "Return an Agent2 verified quotation by its evidence ID.", {"evidence_id": str})
@@ -144,7 +152,30 @@ def evidence_server(name: str, references: dict[str, dict[str, Any]]) -> Any:
             return {"content": [{"type": "text", "text": "Choose an evidence ID from this ticket."}], "is_error": True}
         return {"content": [{"type": "text", "text": json.dumps(reference, ensure_ascii=False)}]}
 
-    return create_sdk_mcp_server(name=name, tools=[get])
+    @tool("ranges", "Read up to four source windows by verified ID or previously observed path and 1-based offset.", {
+        "type": "object", "required": ["ranges"],
+        "properties": {"ranges": {
+            "type": "array", "minItems": 1, "maxItems": 4,
+            "items": {
+                "type": "object", "required": ["offset"],
+                "oneOf": [{"required": ["evidence_id"]}, {"required": ["path"]}],
+                "properties": {
+                    "path": {"type": "string"},
+                    "evidence_id": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 1},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 80},
+                },
+            },
+        }},
+    })
+    async def ranges(args: dict[str, Any]) -> dict[str, Any]:
+        items = tools.read_batch(references, args.get("ranges", []))
+        return {"content": [{"type": "text", "text": json.dumps(items, ensure_ascii=False)}],
+                "is_error": all("error" in item for item in items)}
+
+    enabled = [get] if deferred else []
+    enabled.append(ranges)
+    return create_sdk_mcp_server(name=name, tools=enabled)
 
 
 def upstream_reference_ids(payload: dict[str, Any]) -> set[str]:

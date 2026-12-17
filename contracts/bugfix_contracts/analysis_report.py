@@ -189,7 +189,30 @@ class SdkUsage(BaseModel):
         return merged
 
 
+class RepairUsage(SdkUsage):
+    readCalls: int = 0
+    grepGlobCalls: int = 0
+    shellCalls: int = 0
+    editCalls: int = 0
+    elapsedMs: int = 0
+    firstEditMs: int | None = None
+    afterLastEditMs: int | None = None
+
+    def plus(self, other: SdkUsage) -> "RepairUsage":
+        merged = super().plus(other)
+        merged.firstEditMs = self.firstEditMs
+        if isinstance(other, RepairUsage):
+            if self.firstEditMs is None and other.firstEditMs is not None:
+                merged.firstEditMs = self.elapsedMs + other.firstEditMs
+            merged.afterLastEditMs = other.afterLastEditMs
+            if other.afterLastEditMs is None and self.afterLastEditMs is not None:
+                merged.afterLastEditMs = self.afterLastEditMs + other.elapsedMs
+        return merged
+
+
 class AnalysisUsage(SdkUsage):
+    batchReadCalls: int = 0
+    batchReadRanges: int = 0
     readCalls: int = 0
     readRequests: int = 0
     readBlocked: int = 0
@@ -232,7 +255,7 @@ class TicketReport(BaseModel):
     deliveryError: Optional[str] = None
     analysisStatus: Literal["completed", "incomplete", "not_executed"] = "not_executed"
     analysisUsage: Optional[AnalysisUsage] = None
-    repairUsage: Optional[SdkUsage] = None
+    repairUsage: Optional[RepairUsage] = None
     formatRepairUsage: Optional[FormatRepairUsage] = None
     sdkTurnBudgetUsed: Optional[int] = None
     phaseSeconds: Optional[dict[str, float]] = None

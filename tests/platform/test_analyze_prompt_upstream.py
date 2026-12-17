@@ -139,6 +139,13 @@ def test_agent2_verified_reference_is_reused_only_while_current(tmp_path):
     assert "unrelated-entry.py" not in prompt
     assert "unrelated-binding" not in prompt
     path.write_text(f"# Changed since Agent2\n{snippet}", encoding="utf-8")
+    moved, = _select_investigation(req)["verifiedReferences"]
+    assert moved["startLine"] == 2 and moved["relocated"] and "hypothesis" in moved["claim"]
+    assert moved["evidenceId"] != packet["verifiedReferences"][0]["evidenceId"]
+    assert moved["contentDigest"] == sha256(path.read_bytes()).hexdigest()
+    path.write_text(f"{snippet}\n{snippet}", encoding="utf-8")
+    assert "verifiedReferences" not in _select_investigation(req)
+    path.write_text(f"{snippet}Changed", encoding="utf-8")
     stale = _select_investigation(req)
     assert "verifiedReferences" not in stale
     assert stale["unverifiedClaims"] == ["Uses pending state"]

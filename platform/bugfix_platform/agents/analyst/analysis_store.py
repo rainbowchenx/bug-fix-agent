@@ -41,6 +41,7 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
             }
         if isinstance(usage := ticket.get("analysisUsage"), dict):
             added_counts = {
+                "batchReadCalls", "batchReadRanges",
                 "duplicateSearchesBlocked", "upstreamReadsBlocked", "upstreamSearchesReused", "upstreamReferencesUsed",
             }
             billing_noise = {
@@ -59,10 +60,12 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
                 "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
                 "costUsd", "costMissingSegments",
             }
+            billing_noise.update({"readCalls", "grepGlobCalls", "shellCalls", "editCalls", "elapsedMs"})
             ticket["repairUsage"] = {
                 key: value
                 for key, value in usage.items()
                 if (key not in billing_noise or value)
+                and (key not in {"firstEditMs", "afterLastEditMs"} or value is not None)
                 and (key != "costComplete" or value is False)
             }
         if isinstance(loc := ticket.get("localization"), dict) and isinstance(loc.get("candidates"), list):

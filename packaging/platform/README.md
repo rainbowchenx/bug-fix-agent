@@ -164,7 +164,7 @@ Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，�
 
 Agent2 先对照现有入口、模块和校验命令补齐仓图。重名模块或缺失入口需要结合实际装配代码判断。升级后首次运行可能重建仓图，逐票调查仍按原条件复用。无需新增入参。
 
-Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已验证的源码证据、已查范围和剩余问题。Agent3 按稳定证据 ID 引用源码，程序填入原始片段并在当前工作树核对文件摘要。较长证据集按 ID 提供完整片段。现有证据足够时可直接完成分析。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。普通源码每次 `Read` 最多返回 80 行。
+Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已验证的源码证据、已查范围和剩余问题。Agent3 按稳定证据 ID 引用源码，程序填入原始片段并在当前工作树核对文件摘要。较长证据集按 ID 提供完整片段。现有证据足够时可直接完成分析。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。普通源码每次 `Read` 最多返回 80 行。分析阶段可通过内置 `ranges` 工具按证据 ID 或本会话已读取、经核实的文件路径一次读取最多 4 段相互独立的源码。每段最多 80 行，文件变动后重新读取核实。无需增加运行参数。
 
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
@@ -184,7 +184,7 @@ Agent3 首轮提示显示本次实际可用轮次，优先处理仍影响修复�
 
 `analysis-report.json` 每票的 `analysisUsage` 记录分析、补救和收尾的 SDK 轮次、输入/输出及缓存 token。 `reusedReferences` 是可引用的 Agent2 证据数，`upstreamReferencesUsed` 是当轮结论、问题或定位实际引用的有效证据数，按证据 ID 去重。 `duplicateReadsBlocked` 和 `duplicateSearchesBlocked` 记录重复拦截，`upstreamReadsBlocked` 和 `upstreamSearchesReused` 记录来自 Agent2 的子集。
 
-`Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次和 token。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
+`Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次、token 和工具请求数。用 evals/analysis_timing.py 的 ticketRepair 查看各票首次编辑前和末次编辑后的耗时。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
 
 #### 进 `output_files` 的三份产物
 

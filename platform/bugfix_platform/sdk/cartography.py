@@ -756,6 +756,9 @@ Commands must only check files: no --fix, no install, no build, no dev server. D
 """
 
 _SYSTEM_PROMPT = """You are Agent-2 Code Cartographer for an automated bugfix pipeline.
+When similar components compete or a candidate contradicts the symptom, trace the reported
+screen's route/import/caller to the active implementation. Record that link and any remaining
+ambiguity for Agent-3. A name match alone cannot establish which implementation runs.
 Run unattended. Never ask the user, wait for input, or present options. Give Agent-3 a
 reliable starting point for every listed ticket when the evidence permits it.
 First check whether the ticket (including title, source, available screenshots and applicable

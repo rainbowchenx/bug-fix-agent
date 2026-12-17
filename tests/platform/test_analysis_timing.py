@@ -32,8 +32,10 @@ def test_intervals_overlap_and_unfinished_calls_stay_unknown(tmp_path):
 def test_report_metrics_are_distinct_from_historical_trace(tmp_path):
     (tmp_path / "analysis-report.json").write_text(json.dumps({
         "runtimeProfile": {"agent3Seconds": 8},
-        "tickets": [{"analysisStatus": "incomplete", "phaseSeconds": {"analysis": 2.25}},
-                    {"analysisStatus": "completed", "phaseSeconds": {"repair": 3}}],
+        "tickets": [{"analysisStatus": "incomplete", "phaseSeconds": {"analysis": 2.25},
+                     "analysisUsage": {"readCalls": 3, "batchReadCalls": 1, "batchReadRanges": 2}},
+                    {"analysisStatus": "completed", "phaseSeconds": {"repair": 3}, "defectId": "D",
+                     "repairUsage": {"elapsedMs": 2200, "firstEditMs": 1250}}],
     }))
     (tmp_path / "code-knowledge.json").write_text(json.dumps({
         "investigationProgress": {"agent2Seconds": 3, "trialSeconds": 0.25},
@@ -42,6 +44,8 @@ def test_report_metrics_are_distinct_from_historical_trace(tmp_path):
     assert result["finalIncompleteTickets"] == 1
     assert result["agent3Seconds"] == 8 and result["agent2Seconds"] == 3
     assert result["ticketPhaseSeconds"] == {"analysis": 2.25, "repair": 3}
+    assert result["ticketRepair"]["D"]["firstEditMs"] == 1250
+    assert result["ticketReads"] == {"readCalls": 3, "batchReadCalls": 1, "batchReadRanges": 2}
     assert result["observedSdkSeconds"] is None
 
 

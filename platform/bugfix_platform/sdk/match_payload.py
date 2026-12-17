@@ -160,18 +160,26 @@ def normalize_observed_path(path: str) -> str:
 
 def verify_code_reference(
     root: Path, ref: CodeReference, *, heads: dict[str, str] | None = None,
+    relocate: bool = False,
 ) -> CodeReference | None:
     """Return the quotation with its actual file digest after checking live source."""
     if not ref.snippet:
         return None
-    path = _safe_repo_file(root, ref.repoId, ref.path)
+    path = safe_repo_file(root, ref.repoId, ref.path)
     if path is None:
         return None
     try:
         content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
+        if relocate and ref.contentDigest and digest != ref.contentDigest:
+            # Only investigation hints may move. Never reuse the old version or line number.
+            start, end = quote_lines(ref.snippet, content)
+            if start is None:
+                return None
+            return ref.model_copy(update={"contentDigest": digest, "revision": None,
+                                          "startLine": start, "endLine": end})
         if _quoted(ref.snippet, content) and _version_matches(ref, digest, heads or {}, root=root):
-            start, end = _quote_lines(ref, content)
+            start, end = quote_lines(ref.snippet, content, ref.startLine)
             return ref.model_copy(update={"contentDigest": digest, "startLine": start, "endLine": end})
     except OSError:
         pass
@@ -185,10 +193,10 @@ def reference_evidence_id(defect_id: str, ref: CodeReference) -> str:
     return f"a2:{digest[:24]}"
 
 
-def _quote_lines(ref: CodeReference, content: bytes) -> tuple[int | None, int | None]:
+def quote_lines(snippet: str, content: bytes, hint: int | None = None) -> tuple[int | None, int | None]:
     """Only deduplicate Read when the actual full source lines are known."""
     lines = content.decode("utf-8", errors="replace").splitlines()
-    quote = (ref.snippet or "").splitlines()
+    quote = snippet.splitlines()
     if not quote:
         return None, None
     starts = (idx + 1 for idx, line in enumerate(lines)
@@ -196,11 +204,11 @@ def _quote_lines(ref: CodeReference, content: bytes) -> tuple[int | None, int | 
     first = next(starts, None)
     if first is None:
         return None, None
-    if first != ref.startLine:
+    if first != hint:
         second = next(starts, None)
         if second is not None:
-            if ref.startLine == second or ref.startLine in starts:
-                first = ref.startLine
+            if hint == second or hint in starts:
+                first = hint
             else:
                 return None, None
     return first, first + len(quote) - 1
@@ -218,7 +226,7 @@ def _quoted(snippet: str, content: bytes) -> bool:
     return snippet.replace("\r\n", "\n") in text.replace("\r\n", "\n")
 
 
-def _safe_repo_file(root: Path, repo_id: str, rel: str) -> Path | None:
+def safe_repo_file(root: Path, repo_id: str, rel: str) -> Path | None:
     base = root if repo_id in {".", ""} else (root / str(repo_id)).resolve()
     if repo_id not in {".", ""}:
         try:

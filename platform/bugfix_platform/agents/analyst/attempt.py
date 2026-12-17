@@ -319,7 +319,8 @@ def _run_matched_ticket(
             Evidence(
                 evidenceId=evidence_id, category="code_observation", source="agent2",
                 summary=ref["claim"], path=ref["path"], repoId=ref["repoPath"],
-                revision=ref["revision"], persistentRef=f"code-knowledge.json#{evidence_id}",
+                revision=ref["revision"],
+                persistentRef=None if ref.get("relocated") else f"code-knowledge.json#{evidence_id}",
                 validity="historical" if drifted_flag else (
                     "pending_review" if entry_obj.get("outcome") in NO_EDIT
                     and not _substantive_quote(ref["snippet"]) else "valid"

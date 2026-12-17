@@ -46,6 +46,7 @@ class AnalysisTools:
                 path = self.resolve(str(Path(ref["repoPath"]) / ref["path"]))
                 self.upstream_ranges.setdefault(path, []).append(ref)
         self.upstream_searches = {record.identity: record for record in upstream_searches if record.result}
+        self._observed_files: dict[str, str] = {}
         self.graph_ranges: dict[Path, list[tuple[int, list[str]]]] = {}
         self.usage = AnalysisUsage()
         self.read_paths: set[str] = set()
@@ -59,6 +60,7 @@ class AnalysisTools:
     def begin_query(self, resume: str | None = None, history: AnalysisToolHistory | None = None) -> None:
         if not resume:
             self.graph_ranges.clear()
+            self._observed_files.clear()
         self.graph_tried = False
         self._graph_connected = False
         self._resume = resume
@@ -135,6 +137,7 @@ class AnalysisTools:
         self._completed_queries.clear()
         self.source_digest = None
         self.graph_ranges.clear()
+        self._observed_files.clear()
         self.graph_tried = False
 
     def hooks(self, *, output_only: bool) -> list[Any]:
@@ -176,7 +179,7 @@ class AnalysisTools:
             ranges = verified_graph_ranges(payload.get("tool_response"), self.work_dir, project)
             locations = []
             for path, blocks in ranges.items():
-                self.graph_ranges.setdefault(path, []).extend(blocks)
+                self._remember_graph(path, blocks)
                 for start, lines in blocks:
                     locations.append(f"{path.relative_to(self.work_dir).as_posix()}:{start}-{start + len(lines) - 1}")
             if not locations:
@@ -199,6 +202,86 @@ class AnalysisTools:
             return False
         path = self.resolve(str(Path(candidate.get("repoPath") or ".") / candidate["path"]))
         return any(snippet in "\n".join(lines) for _, lines in self.graph_ranges.get(path, ()))
+
+    def _remember_graph(self, path: Path, blocks: list[tuple[int, list[str]]]) -> None:
+        self.graph_ranges.setdefault(path, []).extend(blocks)
+        if blocks and path.is_relative_to(self.work_dir) and (digest := _file_digest(path)):
+            self._remember_file(path, digest)
+
+    def _remember_file(self, path: Path, digest: str) -> None:
+        if path not in self.full_read_paths and not (self.skill_dir and path.is_relative_to(self.skill_dir)):
+            self._observed_files[path.relative_to(self.work_dir).as_posix()] = digest
+
+    def read_batch(self, references: dict[str, dict], requests: list[dict]) -> list[dict]:
+        """Read bounded windows in this ticket's verified files, never a model-provided path."""
+        if not isinstance(requests, list) or not 1 <= len(requests) <= 4:
+            return [{"error": "Request 1 to 4 ranges."}]
+        self.usage.batchReadCalls += 1
+        result = []
+        windows: dict[Path, list[tuple[int, int, str, str]]] = {}
+        for index, item in enumerate(requests):
+            item = item if isinstance(item, dict) else {}
+            key = item.get("evidence_id")
+            ref = references.get(key) if isinstance(key, str) else None
+            rel = item.get("path")
+            if isinstance(rel, str) and "evidence_id" not in item and rel in self._observed_files:
+                key = rel
+                ref = {"path": rel, "repoPath": ".", "contentDigest": self._observed_files[rel]}
+            elif "path" in item:
+                ref = None
+            start, size = item.get("offset"), item.get("limit", _MAX_READ_LINES)
+            if (not ref or type(start) is not int or start < 1
+                    or type(size) is not int or not 1 <= size <= _MAX_READ_LINES):
+                result.append({"index": index, "error": "Unknown evidence ID or invalid line range."})
+                continue
+            repo = self.resolve(ref["repoPath"])
+            path = (repo / ref["path"]).resolve()
+            valid = path in self.upstream_ranges if rel is None else path == self.work_dir / rel
+            if not repo.is_relative_to(self.work_dir) or not path.is_relative_to(repo) or not valid:
+                result.append({"index": index, "error": "Outside verified files."})
+                continue
+            windows.setdefault(path, []).append((start, start + size, key, ref.get("contentDigest") or ""))
+
+        remaining = 12000
+        for path, ranges in windows.items():
+            try:
+                content = path.read_bytes()
+                if b"\0" in content:
+                    raise ValueError("Binary source")
+                lines = content.decode("utf-8").splitlines()
+            except (OSError, ValueError):
+                result.append({"error": "Cannot read source.", "ids": [key for _, _, key, _ in ranges]})
+                continue
+            digest = hashlib.sha256(content).hexdigest()
+            merged: list[tuple[int, int]] = []
+            for start, end, key, expected in sorted(ranges):
+                if digest != expected or start > len(lines):
+                    result.append({"source": key, "error": "Changed file or offset past EOF. Use Read."})
+                    continue
+                end = min(end, len(lines) + 1)
+                if merged and start <= merged[-1][1] and end - merged[-1][0] <= _MAX_READ_LINES:
+                    start, previous = merged.pop()
+                    end = max(previous, end)
+                merged.append((start, end))
+            for start, end in merged:
+                text = "\n".join(lines[start - 1:end - 1])
+                location = {"path": path.relative_to(self.work_dir).as_posix(), "startLine": start, "endLine": end - 1}
+                if self._read_ranges.get((path, start, end - start)) == digest:
+                    self.usage.duplicateReadsBlocked += 1
+                    result.append({**location, "reuse": "Already returned in this session on unchanged source."})
+                    continue
+                if len(text) > remaining:
+                    result.append({**location, "error": "Output budget exceeded. Request a narrower range."})
+                    continue
+                remaining -= len(text)
+                result.append({**location, "text": text})
+                self.usage.batchReadRanges += 1
+                self._measure_read(str(path), text)
+                self._read_ranges[path, start, end - start] = digest
+                self.fresh_reads.setdefault(path, []).append((digest, text))
+                if reusable := reusable_text(text, self.work_dir):
+                    self._read_results[path, start, end - start] = reusable
+        return result
 
     def before_tool(self, payload: dict[str, Any], *, output_only: bool = False, tool_id: str | None = None) -> dict[str, Any]:
         tool = payload.get("tool_name")
@@ -271,10 +354,17 @@ class AnalysisTools:
                     if record.codeGraph:
                         ranges = verified_graph_ranges(record.result, self.work_dir, self.resolve(record.scope))
                         for path, blocks in ranges.items():
-                            self.graph_ranges.setdefault(path, []).extend(blocks)
+                            self._remember_graph(path, blocks)
                     return _deny(f"Reused {stage} search result on unchanged source:\n{record.result}")
             if self._graph_connected and not self.graph_tried and tool in _FALLBACK_TOOLS:
-                return _deny("Use the connected CodeGraph server first for structural search.")
+                # A text lookup inside one already verified file does not require
+                # a graph round trip. Keep structural discovery gated elsewhere.
+                path = self.resolve(params["path"])
+                refs = self.upstream_ranges.get(path, ()) if tool == "Grep" else ()
+                if not refs or not (digest := _file_digest(path)) or not any(
+                    ref.get("contentDigest") == digest for ref in refs
+                ):
+                    return _deny("Use the connected CodeGraph server first for structural search.")
             if identity:
                 self._completed_queries.pop(identity, None)
                 self._queries.add(identity)
@@ -355,6 +445,8 @@ class AnalysisTools:
         if path not in self.full_read_paths:
             start, limit = _read_window(params)
             self._read_ranges[path, start, limit] = _file_digest(path) if path.is_relative_to(self.work_dir) else None
+            if digest := self._read_ranges[path, start, limit]:
+                self._remember_file(path, digest)
             if result := reusable_text(block.content, self.work_dir):
                 self._read_results[path, start, limit] = result
                 if digest := self._read_ranges[path, start, limit]:
