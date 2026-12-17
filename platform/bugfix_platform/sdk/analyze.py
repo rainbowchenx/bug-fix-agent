@@ -136,7 +136,7 @@ def _analysis_turns(req: AnalyzeRequest) -> int:
 
 
 def _pass_limit(budget: TicketTurnBudget, needs_info: bool) -> int:
-    return 5 if needs_info else (budget.configured_limit or 18)
+    return 5 if needs_info else (budget.configured_limit or 24)
 
 
 def initial_analysis_turns(budget: TicketTurnBudget, *, needs_info: bool = False) -> int:
@@ -1206,7 +1206,10 @@ def _merge_with_routed(
 
 
 _SYSTEM_PROMPT = """You are Agent-3 defect analyst. Run unattended. Never ask the user or wait for approval.
-Stop early for genuinely missing ticket essentials. For an identifiable feature, if upstream
+Consider the latest feedback and available ticket images before declaring a vague report
+incomplete. If plausible interpretations require different business outcomes and the supplied
+evidence cannot distinguish them, stop this ticket. Never fill the turn allowance by searching.
+For an identifiable feature with a clear symptom and target, if upstream
 code contradicts the symptom or seems unrelated, check the actual route/import/caller and
 one plausible alternate implementation before concluding missing information, wrong repository
 or already fixed. Switch to the active component when supported. Do not repeat a confirmed trace.
@@ -1217,6 +1220,11 @@ missing or contradictory, stop this ticket without further exploration. Return n
 (or needs_design_input for a business conflict), blockers.detail naming the missing fact
 and its impact, and rootCause with a brief gap summary and empty claims. Do not invent a
 root cause, candidate or fix to satisfy a quota. List gaps as statements, not a questionnaire.
+For nontrivial repairs trace the reported action to the first point where the actual behavior
+diverges. Distinguish request values from response, persistence and display. Check the strongest
+counterexample using existing evidence first. A change to a label cannot fix wrong stored data.
+If relevant, put the decisive source link and behavior to preserve in the existing fix steps.
+For obvious local defects, stop once the local cause and remedy are clear.
 When supported, choose one recommended minimal fix. Do not present alternatives. Return the
 concrete target files and steps for immediate execution without confirmation. In suggestedVerify
 give a short regression check tied to the reported trigger and expected outcome. Avoid repeating
@@ -1255,7 +1263,7 @@ impact. If the runtime marks CodeGraph lines verified, cite them directly.
 Use a focused Read or path-scoped Grep/Glob when the graph is unavailable, stale
 or does not answer the question. If the exact file and range are known and only
 the current text is needed, Read that range directly (offset and limit, up to
-80 lines). Request independent reads together in one response. Always set path
+300 lines, default 160). Read a related function and its guard together when useful. Request independent reads together in one response. Always set path
 on Grep/Glob. Use connected CodeGraph first for structural discovery.
 Read another range only for a new question.
 Expand only for a specific unresolved blocker. Once evidence supports a conclusion

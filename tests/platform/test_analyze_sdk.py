@@ -530,7 +530,7 @@ def test_analysis_offers_same_turns_for_all_standard_tickets(tmp_path, monkeypat
         str(tmp_path), _sdk_ticket(), _sdk_routed(), apply_fix=apply_fix,
     ))
     assert result.ok
-    assert offered == [18]
+    assert offered == [24]
 
 
 def test_rejected_credentials_block_the_ticket_and_skip_the_next(tmp_path, monkeypatch):
@@ -1009,7 +1009,7 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
         assert (await use("Grep", fallback, "grep-duplicate"))["permissionDecision"] == "deny"
 
         effective = (await use("Read", read, "r"))["updatedInput"]
-        assert effective == {**read, "limit": 80}
+        assert effective == {**read, "limit": 160}
         yield event(name="Read", id="r", input=effective)
         body = "first\n第二行"
         yield event(tool_use_id="r", is_error=False, content=[{"type": "text", "text": body}])
@@ -1026,7 +1026,7 @@ def test_ticket_usage_and_bounded_tool_policy_include_salvage(tmp_path, monkeypa
         codegraph=CodeGraphStatus(ready=True, roots=[str(tmp_path)]),
     ))
     assert result.ok
-    assert attempts == [18, 3]
+    assert attempts == [24, 3]
     usage = result.usage
     # 同会话账单取累计快照（先 4 轮/20+4+100，再 1 轮/5+7）→ turns/tokens 取较大值，不跨段相加。
     assert (usage.sdkResults, usage.turns, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens) == (2, 4, 20, 7, 100)
@@ -1110,14 +1110,14 @@ def test_default_read_of_a_short_file_deduplicates_only_fully_covered_current_li
     ]
     read = {"tool_name": "Read", "tool_input": {"file_path": source.name}}
     partial = AnalysisTools(str(tmp_path), full_read_paths=[], upstream_references=refs[:1])
-    assert partial.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 80
+    assert partial.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 160
     complete = AnalysisTools(str(tmp_path), full_read_paths=[], upstream_references=refs)
     denied = complete.before_tool(read)["hookSpecificOutput"]
     assert denied["permissionDecision"] == "deny"
     assert "a2:1, a2:2" in denied["permissionDecisionReason"]
     assert complete.usage.upstreamReadsBlocked == complete.usage.duplicateReadsBlocked == 1
     source.write_bytes(b"const a = 1;\r\nconst b = 3;\r\n")
-    assert complete.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 80
+    assert complete.before_tool(read)["hookSpecificOutput"]["updatedInput"]["limit"] == 160
 
 def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
     from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
@@ -1135,7 +1135,7 @@ def test_graph_quotation_must_match_live_file_at_reported_lines(tmp_path):
 
 
 @pytest.mark.parametrize("limit,initial_turns,retry_turns", [
-    (None, 18, 11),
+    (None, 24, 16),
     (28, 23, 15),
 ])
 def test_analysis_retry_and_salvage_share_the_ticket_budget(
@@ -1182,7 +1182,7 @@ def test_analysis_retry_and_salvage_share_the_ticket_budget(
     assert run_claude_fix(req).ok
     # 改码会话不带 --max-turns（None），预算也不因它变化。
     assert attempts == [initial_turns, retry_turns, 3, None]
-    assert budget.used == 20 and budget.remaining == (limit or 24) - 20
+    assert budget.used == 20 and budget.remaining == (limit or 29) - 20
 
 
 @pytest.mark.parametrize("resume_unavailable", [False, True])
@@ -1226,7 +1226,7 @@ def test_unknown_sdk_turn_count_charges_all_offered_turns():
     from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
     budget = TicketTurnBudget()
-    budget.charge(18, None)
+    budget.charge(23, None)
     assert budget.offer(16) == 4
 
 
@@ -1249,7 +1249,7 @@ def test_salvage_allows_structured_output_but_no_retrieval(tmp_path):
 
 
 @pytest.mark.parametrize("limit,apply_fix,offered", [
-    (None, False, 18), (None, True, 18),
+    (None, False, 24), (None, True, 24),
     (48, False, 43), (48, True, 43),
     (6, False, 1), (6, True, 1),
 ])
@@ -1369,7 +1369,10 @@ def test_analyze_recovers_from_schema_or_optional_startup_failure(tmp_path, monk
         project_mcp=ProjectMcp(full_access=failure == "mcp_startup"),
     ))
     assert result.source == "sdk", result.detail
-    assert len(calls) == 2 and budget.used <= 24
+    assert len(calls) == 2 and budget.used <= DEFAULT_ANALYZE_MAX_TURNS
+    if failure == "schema_retries":
+        # Initial offer + one CLI terminal turn + one output-only recovery turn.
+        assert budget.used == calls[0]["max_turns"] + 2 == 26
     assert result.payload["localization"]["candidates"][0]["path"] == "route.ts"
 
 

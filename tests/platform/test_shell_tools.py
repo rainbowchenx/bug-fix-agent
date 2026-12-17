@@ -90,3 +90,39 @@ def test_analysis_tools_without_shell_does_not_gate_shell(tmp_path):
 
     tools = AnalysisTools(str(tmp_path), full_read_paths=[], shell=False)
     assert "PowerShell" not in tools.hooks(output_only=False)[0].matcher
+
+
+@pytest.mark.parametrize("command", [
+    'cd "C:/work tree" && ./node_modules/.bin/eslint src/a.vue 2>&1 | head',
+    "ls -d node_modules/.bin/eslint 2>/dev/null || echo missing",
+    "command -v eslint", "npm run lint", "pnpm lint", "Test-Path node_modules\\.bin\\eslint.cmd",
+])
+def test_repair_keeps_business_checks_available(command):
+    from bugfix_platform.sdk.shell import shell_gate_hooks
+
+    async def decision(text):
+        hook = shell_gate_hooks("repair")["PreToolUse"][0]
+        return await hook.hooks[0]({"tool_name": "PowerShell", "tool_input": {"script": text}}, "id", None)
+
+    assert asyncio.run(decision(command)) == {}
+    assert asyncio.run(decision("node scripts/add-i18n-key.mjs")) == {}
+    assert asyncio.run(decision("npm run test:unit")) == {}
+    assert asyncio.run(decision("npm install"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("[System.IO.File]::WriteAllText($path,$new)", True),
+    ("$text | Set-Content src/page.ts", True),
+    ("cd repo && node -e 'fs.writeFileSync(file, text)'", True),
+    ("node <<'EOF'\nfs.promises.writeFile(file, text)\nEOF", True),
+    ("python - <<'PY'\np.write_text(s)\nPY", True),
+    ("python -c \"open('src/a.ts', 'w').write(s)\"", True),
+    ("node -e 'fs.readFileSync(file)'", False),
+    ("rg 'writeFileSync(' src", False),
+    ("git status --short && git diff --stat", False),
+    ("node scripts/custom.mjs", False),
+])
+def test_shell_edit_request_only_counts_recognizable_write_requests(command, expected):
+    from bugfix_platform.sdk.shell import shell_edit_request
+
+    assert shell_edit_request(command) is expected

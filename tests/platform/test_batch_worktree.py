@@ -221,7 +221,7 @@ def test_tracked_dirty_source_is_preserved_and_reported(tmp_path, monkeypatch):
     assert "state = 1" in path.read_text(encoding="utf-8")
 
 
-def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, monkeypatch):
+def test_lazy_worktree_joins_sibling_before_analyzing_shared_target(tmp_path, monkeypatch):
     _pass_platform_checks(monkeypatch)
     from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 
@@ -268,7 +268,8 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, monke
         tree = Path(req.worktree_path)
         target = "first" if req.ticket.defectId == "D2" else "second"
         assert not (tree / "dirty").exists()
-        assert target == "first", "a drifted ticket must not edit the checkout"
+        if target == "second":
+            assert "200" in (tree / "first/route.ts").read_text()
         generated = tree / target / "coverage" / "lcov.info"
         generated.parent.mkdir()
         generated.write_text("coverage data", encoding="utf-8")
@@ -287,24 +288,20 @@ def test_lazy_worktree_preserves_analysis_when_repair_is_blocked(tmp_path, monke
     unfinished, first, second = report.tickets
     assert unfinished.repairShas is None
     assert set(first.baselineShas) == {"first"}
-    assert second.repairShas is None
-    assert second.outcome == "plan_only"
+    assert second.repairShas and second.outcome == "patch_ready"
     assert second.rootCause.summary == "Status.PENDING selects the wrong route"
-    assert second.proposedFix.targetFiles == ["second/route.ts", "first/route.ts"]
-    # 分析把所设预算用尽，改码仍然尝试，最终被「修复基线与分析源不一致」拦下。
-    assert "first/route.ts" in second.deliveryError.replace(chr(92), "/")
-    assert str(source) in second.deliveryError
-    assert report.batchWorktree in second.deliveryError
-    assert second.actionability["allowed"] is False
+    # Delivered reports list only files changed by this ticket.
+    assert second.proposedFix.targetFiles == ["second/route.ts"]
+    assert second.actionability["allowed"] is True
     saved = load_latest_attempt(artifact, "D3")
     assert saved is not None and saved.analysisRef is not None
     snapshot = load_analysis_snapshot(artifact, "D3", saved.attemptId)
-    assert snapshot.workspaceSnapshot.repoId == str(source)
+    assert snapshot.workspaceSnapshot.repoId == report.batchWorktree
     assert snapshot.workspaceSnapshot.contentDigest
     assert first.repairShas["first"] == second.baselineShas["first"]
     assert json.loads(manifest.read_text())["repos"] == ["first", "second"]
     assert "Review the cited behavior" in first.localization.notes
-    assert analyzed == [("D2", source), ("D3", source)]
+    assert analyzed == [("D2", source), ("D3", Path(report.batchWorktree))]
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()
 
 
@@ -486,7 +483,8 @@ def test_batch_branch_names_the_batch_not_the_first_ticket():
     assert batch_branch("line", 0, now=when).endswith("-1tickets-20261202")
 
 
-def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("optional", [False, True, "independent"])
+def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch, optional):
     """新仓已有批次分支时当前票 plan_only，下一票只碰健康仓仍继续。"""
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
     monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
@@ -497,6 +495,9 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
     source = tmp_path / "src"
     init_repo(source / "healthy", "route.ts", "export const route = 404;\n")
     init_repo(source / "blocked", "route.ts", "export const route = 500;\n")
+    (source / "healthy" / "other.ts").write_text("export const route = 404;\n")
+    git(source / "healthy", "add", "other.ts")
+    git(source / "healthy", "commit", "-m", "independent target")
     data = _batch().model_dump()
     data["tickets"] = [{**data["tickets"][0], "defectId": f"D{i}"} for i in range(1, 4)]
     data["funnel"].update(total=3, strict=3)
@@ -510,15 +511,16 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
     fixes = []
 
     def analyze(req):
-        target = "healthy" if req.ticket.defectId != "D2" else "blocked"
+        target = "healthy" if optional or req.ticket.defectId != "D2" else "blocked"
+        file = "other.ts" if optional == "independent" and req.ticket.defectId == "D2" else "route.ts"
         return AnalyzeResult(ok=True, source="sdk", session_id=f"s-{req.ticket.defectId}", payload={
             **req.routed,
             "outcome": "plan_only",
             "rootCause": {"summary": "wrong route"},
-            "proposedFix": {"summary": "fix route", "targetFiles": [f"{target}/route.ts"]},
+            "proposedFix": {"summary": "fix route", "targetFiles": [f"{target}/{file}"]},
             "localization": {"candidates": [
-                {"repoPath": target, "path": "route.ts",
-                 "snippet": (Path(req.work_dir) / target / "route.ts").read_text(encoding="utf-8").strip(),
+                {"repoPath": target, "path": file,
+                 "snippet": (Path(req.work_dir) / target / file).read_text(encoding="utf-8").strip(),
                  "why": "route state", "source": "grep"},
             ]},
         })
@@ -528,6 +530,8 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
         tree = Path(req.worktree_path)
         if req.ticket.defectId == "D1":
             (tree / "healthy" / "route.ts").write_text("export const route = 200;\n", encoding="utf-8")
+        elif req.ticket.defectId == "D2":
+            (tree / "healthy/other.ts").write_text("export const route = 200;\n")
         elif req.ticket.defectId == "D3":
             (tree / "healthy" / "route.ts").write_text("export const route = 201;\n", encoding="utf-8")
         return FixResult(ok=True, source="sdk", payload={
@@ -539,8 +543,8 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
 
     foreign_holder: dict[str, str] = {}
 
-    def analyze_with_foreign(req):
-        if req.ticket.defectId == "D2":
+    def fix_with_foreign(req):
+        if req.ticket.defectId == "D1":
             manifest = artifact / ".bugfix" / "batch-worktree.json"
             branch = json.loads(manifest.read_text(encoding="utf-8"))["branch"]
             git(source / "blocked", "branch", branch)
@@ -550,19 +554,24 @@ def test_batch_continues_after_new_repo_join_failure(tmp_path, monkeypatch):
             git(source / "blocked", "commit", "-m", "foreign")
             foreign_holder["sha"] = git(source / "blocked", "rev-parse", f"refs/heads/{branch}")
             git(source / "blocked", "checkout", "-")
-        return analyze(req)
+        return fix(req)
 
     report = run_analyst(
         work_dir=source, defect_batch=DefectBatch.model_validate(data),
         code_knowledge=CodeKnowledge.model_validate(knowledge),
-        analyze_fn=analyze_with_foreign, fix_fn=fix, apply_fix=True, artifact_dir=artifact,
+        analyze_fn=analyze, fix_fn=fix_with_foreign, apply_fix=True, artifact_dir=artifact,
     )
     _first, blocked, _third = report.tickets
     batch_branch = report.batchBranch
+    assert git(source / "blocked", "rev-parse", f"refs/heads/{batch_branch}") == foreign_holder["sha"]
+    if optional == "independent":
+        assert blocked.outcome == "patch_ready" and blocked.repairShas
+        assert fixes == ["D1", "D2", "D3"]
+        return
     assert blocked.outcome == "plan_only" and blocked.repairShas is None
     join_reason = blocked.deliveryError or (blocked.actionability or {}).get("reason", "")
-    assert "already exists" in join_reason
-    assert git(source / "blocked", "rev-parse", f"refs/heads/{batch_branch}") == foreign_holder["sha"]
+    # Even if the failed repository is optional, the first ticket changed this target.
+    assert ("baseline differs" if optional else "already exists") in join_reason
     assert fixes == ["D1", "D3"]
 
 
@@ -627,3 +636,91 @@ def test_cross_repo_change_is_flagged_for_manual_contract_review(tmp_path):
     steps = entry["suggestedVerify"]["steps"]
     assert steps[0] == "existing"
     assert any("跨 2 个仓" in step and "client" in step and "service" in step for step in steps)
+
+
+@pytest.mark.parametrize("owner,dependency", [("src/Video", "src/Portal"), (".", "src/ANPR")])
+def test_submodule_handoff_reads_previous_repair_and_new_dependency(tmp_path, monkeypatch, owner, dependency):
+    """A new candidate repository must not switch the entire ticket back to source."""
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    _pass_platform_checks(monkeypatch)
+    source = tmp_path / "src"
+    baseline = "export const route = 404;"
+    init_repo(source, "route.ts", baseline + "\n")
+    for module in ("src/Video", dependency):
+        remote = tmp_path / Path(module).name
+        init_repo(remote, "route.ts", baseline + "\n")
+        git(source, "-c", "protocol.file.allow=always", "submodule", "add", str(remote), module)
+    git(source, "commit", "-am", "add submodules")
+    target = (Path(owner) / "route.ts").as_posix()
+    data = _batch().model_dump()
+    data["tickets"] = [{**data["tickets"][0], "defectId": ticket} for ticket in ("D1", "D2")]
+    data["funnel"].update(total=2, strict=2)
+    knowledge = _knowledge(source).model_dump()
+    shared = {"repoPath": owner, "path": "route.ts"}
+    knowledge.update(cartographyProfile="micro_frontend", repoRoots=[{"path": "."}], defectCodeMatches=[
+        {"defectId": "D1", "candidates": [shared]},
+        {"defectId": "D2", "candidates": [shared, {"path": dependency + "/route.ts"}]},
+    ])
+    observed = []
+    edits = []
+
+    def analyze(req):
+        root = Path(req.work_dir)
+        current = (root / target).read_text().strip()
+        observed.append((root, current, (root / dependency / "route.ts").is_file()))
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed, "outcome": "plan_only",
+            "rootCause": {"summary": "preview returns the wrong route"},
+            "proposedFix": {"summary": "restore route", "targetFiles": [target]},
+            "localization": {"candidates": [{**shared, "snippet": current, "why": "route state", "source": "grep"}]},
+        })
+
+    def fix(req):
+        tree = Path(req.worktree_path)
+        edits.append((tree, (tree / dependency / "route.ts").is_file()))
+        changed = baseline.replace("404", "200" if req.ticket.defectId == "D1" else "201")
+        (tree / target).write_text(changed + "\n")
+        return FixResult(ok=True, source="sdk", payload={
+            "commitMessage": f"fix: {req.ticket.defectId}", "changedLine": changed,
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "semanticReviewStatus": "passed", "semanticReview": "preview now returns the intended route",
+        })
+
+    report = run_analyst(
+        work_dir=source, defect_batch=DefectBatch.model_validate(data),
+        code_knowledge=CodeKnowledge.model_validate(knowledge), analyze_fn=analyze, fix_fn=fix,
+        apply_fix=True, artifact_dir=tmp_path / "art",
+    )
+    root = Path(report.batchWorktree)
+    assert observed == [(source, baseline, True), (root, baseline.replace("404", "200"), True)]
+    assert edits == [(root, False), (root, True)]
+    first, second = report.tickets
+    assert first.repairShas[owner] == second.baselineShas[owner]
+    assert set(second.baselineShas) == {".", owner, dependency}
+    assert second.repairShas and second.outcome == "patch_ready"
+    assert (source / target).read_text().strip() == baseline
+
+
+def test_missing_inputs_include_verified_quotes_and_ignore_untrusted_paths(tmp_path):
+    from bugfix_contracts.code_knowledge import DefectCodeMatch
+    from bugfix_platform.agents.analyst.attempt import _missing_inputs
+
+    source, root = tmp_path / "src", tmp_path / "tree"
+    (source / "app").mkdir(parents=True)
+    root.mkdir()
+    (tmp_path / "outside.ts").touch()
+    (root / "present.ts").touch()
+    (source / "present.ts").touch()
+    (source / "app/dep.ts").touch()
+    (source / "other.ts").touch()
+    match = DefectCodeMatch.model_validate({
+        "defectId": "D1",
+        "candidates": [{"path": path} for path in ("present.ts", "../outside.ts", "missing.ts")],
+        "facts": [
+            {"claim": "dependency", "validity": "reference_verified",
+             "reference": {"repoId": "app", "path": "dep.ts", "snippet": "export default 1;"}},
+            {"claim": "unconfirmed", "reference": {"repoId": ".", "path": "other.ts"}},
+        ],
+    })
+    assert _missing_inputs(source, root, match) == (Path("app/dep.ts"),)

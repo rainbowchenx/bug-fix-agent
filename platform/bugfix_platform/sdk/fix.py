@@ -22,7 +22,9 @@ from bugfix_platform.sdk.billing import record_cost
 from bugfix_platform.sdk.parse import cost_exhausted, message_text, parse_json_payload, unsupported_schema
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
-from bugfix_platform.sdk.shell import SHELL_TOOLS, shell_enabled, shell_gate_hooks
+from bugfix_platform.sdk.shell import (
+    SHELL_TOOLS, is_shell_tool, shell_command, shell_edit_request, shell_enabled, shell_gate_hooks,
+)
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
@@ -162,7 +164,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         system_prompt = _FIX_SYSTEM_PROMPT + skills_system_addon(
             ("hierarchical-localization", "systematic-debugging")
         )
-    system_prompt += repair_skill_addon(req.repair_skill, shell=True)
+    shell = shell_enabled("repair")
+    system_prompt += repair_skill_addon(req.repair_skill, shell=shell)
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. Keep repairs in the supplied isolated worktree."
     texts: list[str] = []
@@ -219,15 +222,20 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                             seen_calls.add(call_id)
                         if name in {"Edit", "Write", "MultiEdit"}:
                             usage.editCalls += 1
-                            last_edit_ms = int((time.monotonic() - began) * 1000)
-                            if usage.firstEditMs is None:
-                                usage.firstEditMs = last_edit_ms
-                        elif name == "Read":
-                            usage.readCalls += 1
-                        elif name in {"Grep", "Glob"}:
-                            usage.grepGlobCalls += 1
-                        elif name in {"Bash", "PowerShell"}:
+                        elif is_shell_tool(name):
                             usage.shellCalls += 1
+                            if not shell_edit_request(shell_command(getattr(block, "input", None))):
+                                continue
+                            usage.shellEditCalls += 1
+                        else:
+                            if name == "Read":
+                                usage.readCalls += 1
+                            elif name in {"Grep", "Glob"}:
+                                usage.grepGlobCalls += 1
+                            continue
+                        last_edit_ms = int((time.monotonic() - began) * 1000)
+                        if usage.firstEditMs is None:
+                            usage.firstEditMs = last_edit_ms
                 if isinstance(message, ResultMessage):
                     received_result = True
                     record_sdk_usage(usage, message)
@@ -262,8 +270,6 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             raise RuntimeError(terminal_error)
 
     def repair_options(project: ProjectMcp) -> Any:
-        # 修复阶段必须有 shell：repair skill 的脚本（如 add-i18n-key.mjs）和 lint/test 都靠它。
-        shell = shell_enabled("repair")
         integrations, extra_tools = skill_options(
             project, req.worktree_path, req.repair_skill,
             shell=shell, checks=req.shell_checks, project_source=req.source_dir,
@@ -429,7 +435,8 @@ _REVIEW_EXAMPLE = f"targetQuote: {_QUOTE_HELP}\nchangedLine: {_LINE_HELP}\nseman
 _FIX_SYSTEM_PROMPT = f"""You are Agent-3 fix editor. Run unattended. Never ask for approval or present options.
 Implement the selected recommendation directly. Respect the acceptance target and project
 conventions. Use the supplied projectChecks and stack to avoid unrelated tooling. The
-platform runs discovered checks. Do not rerun lint, probe dependencies, download tools,
+platform runs discovered checks. Skip duplicate lint and dependency probes. Follow required
+Skill checks and use a safe focused alternative if coverage is missing. Do not download tools,
 start servers, install packages or run extra builds. A blocked check is not a product bug.
 The acceptance target may quote the failure to correct. Never reproduce it as the desired state.
 Check the trigger, the corrected result and a counterexample, not just the setup steps.
@@ -448,13 +455,19 @@ Use the supplied analysis and any existing conversation evidence to start at the
 proposed files and symbols. Read only the current lines needed to edit safely or
 answer a specific gap. Do not repeat broad repository exploration.
 Group independent native Read calls in one message, starting at currentLines in target files.
+Use proposedFix.steps for the intended behavior and suggestedVerify for the regression case.
+Before editing, check the one assumption most likely to invalidate this fix against current lines.
+Reuse confirmed links. Reopen investigation only for drift, conflicting evidence, an infeasible
+plan or a necessary dependency. If the missing decision is a business fact, do not guess.
 Read before Edit even when a quotation is supplied. If evidence conflicts, follow the live
 business entry and caller before editing. For i18n follow the selected Skill, otherwise
 look locally, then in the module, then shared keys. Stop once semantics and parameters match.
 Review the combined final changes together, repeating only for later changes or unresolved risks.
-Use Edit/Write for file changes. Minimal diff. Do not expand scope.
+Prefer native Edit for ordinary source changes. Use Write for new files. Avoid inline shell
+rewrites when Edit suffices. Follow required business scripts. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
-Do not commit or push. Use Bash only for commands directed by the selected user repair Skill when available. Do not invent extra features.
+Do not commit or push. Use shell for required Skill commands or focused tests.
+Avoid repeated git status/diff calls. The platform collects the final diff. Do not invent extra features.
 IRON LAW: if the analysis has no real root cause, make no edits.
 After editing, Read the files you changed. End with a JSON object:
 commitMessage: a concise Git subject describing the actual fix, with an optional body.

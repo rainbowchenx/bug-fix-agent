@@ -193,6 +193,7 @@ class RepairUsage(SdkUsage):
     readCalls: int = 0
     grepGlobCalls: int = 0
     shellCalls: int = 0
+    shellEditCalls: int = 0
     editCalls: int = 0
     elapsedMs: int = 0
     firstEditMs: int | None = None

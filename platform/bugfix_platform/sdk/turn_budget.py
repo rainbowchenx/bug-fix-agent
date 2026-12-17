@@ -5,8 +5,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-MAX_TICKET_TURNS = 24
-EXTENSION_TURNS = 12
+# 24 initial + 3 salvage + two possible CLI terminal turns. Keep the overall ceiling at 36.
+MAX_TICKET_TURNS = 29
+EXTENSION_TURNS = 36 - MAX_TICKET_TURNS
 
 
 @dataclass

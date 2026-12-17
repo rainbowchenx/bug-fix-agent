@@ -81,7 +81,7 @@ def _summarize(root: Path | zipfile.Path) -> dict:
         repair = ticket.get("repairUsage") or {}
         if "elapsedMs" in repair:
             repairs[ticket.get("defectId")] = {key: repair.get(key) for key in (
-                "elapsedMs", "firstEditMs", "afterLastEditMs", "readCalls", "grepGlobCalls", "shellCalls", "editCalls",
+                "elapsedMs", "firstEditMs", "afterLastEditMs", "readCalls", "grepGlobCalls", "shellCalls", "shellEditCalls", "editCalls",
             )}
         usage = ticket.get("analysisUsage") or {}
         for key in ("readCalls", "batchReadCalls", "batchReadRanges", "readResultLines", "readResultBytes"):

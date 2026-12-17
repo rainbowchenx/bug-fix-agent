@@ -91,6 +91,19 @@ def shell_command_allowed(command: str, *, phase: ShellPhase = "analysis") -> tu
     return True, ""
 
 
+def shell_edit_request(command: str) -> bool:
+    """Recognize explicit inline write requests for telemetry only, never infer success."""
+    if re.search(r"(?im)(?:^|[;&|])\s*(?:Set-Content|Add-Content|Out-File)\b", command):
+        return True
+    if re.search(r"(?i)\[(?:System\.)?IO\.File\]::(?:WriteAll(?:Text|Lines|Bytes)|AppendAllText)\s*\(", command):
+        return True
+    if re.search(r"(?im)(?:^|[;&|])\s*node(?:\.exe)?\s+(?:-e\b|--eval\b|<<)", command):
+        return bool(re.search(r"\b(?:writeFile|appendFile)(?:Sync)?\s*\(", command))
+    if re.search(r"(?im)(?:^|[;&|])\s*(?:python[\d.]*|py)(?:\.exe)?\s+(?:-c\b|(?:-\s*)?<<)", command):
+        return bool(re.search(r"""\.write_(?:text|bytes)\s*\(|\bopen\([^,\n]+,\s*(?:mode\s*=\s*)?['"][wax]""", command))
+    return False
+
+
 def shell_gate_hooks(phase: ShellPhase) -> dict[str, list[Any]]:
     """PreToolUse 拦截被禁的 shell 命令；命令白名单不做，只做黑名单。"""
     try:
@@ -105,7 +118,8 @@ def shell_gate_hooks(phase: ShellPhase) -> dict[str, list[Any]]:
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else payload
         if not is_shell_tool(tool):
             return {}
-        ok, reason = shell_command_allowed(shell_command(tool_input or {}), phase=phase)
+        command = shell_command(tool_input)
+        ok, reason = shell_command_allowed(command, phase=phase)
         if ok:
             return {}
         return {

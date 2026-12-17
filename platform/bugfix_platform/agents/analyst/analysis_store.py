@@ -60,7 +60,7 @@ def snapshot_digest(payload: dict[str, Any]) -> str:
                 "billingSessionCosts", "billingSessionTurns", "billingSessionTokens",
                 "costUsd", "costMissingSegments",
             }
-            billing_noise.update({"readCalls", "grepGlobCalls", "shellCalls", "editCalls", "elapsedMs"})
+            billing_noise.update({"readCalls", "grepGlobCalls", "shellCalls", "shellEditCalls", "editCalls", "elapsedMs"})
             ticket["repairUsage"] = {
                 key: value
                 for key, value in usage.items()

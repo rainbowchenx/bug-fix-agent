@@ -21,7 +21,10 @@ from bugfix_platform.sdk.source_search import (
     reusable_text, scope_digest, search_identity,
 )
 
-_MAX_READ_LINES = 80
+_MAX_BATCH_LINES = 80
+_DEFAULT_READ_LINES = 160
+_MAX_READ_LINES = 300
+_MAX_WINDOW_BYTES = 64 * 1024
 _TRACKED = _SEARCH_TOOLS | {"Read"}
 
 
@@ -229,9 +232,9 @@ class AnalysisTools:
                 ref = {"path": rel, "repoPath": ".", "contentDigest": self._observed_files[rel]}
             elif "path" in item:
                 ref = None
-            start, size = item.get("offset"), item.get("limit", _MAX_READ_LINES)
+            start, size = item.get("offset"), item.get("limit", _MAX_BATCH_LINES)
             if (not ref or type(start) is not int or start < 1
-                    or type(size) is not int or not 1 <= size <= _MAX_READ_LINES):
+                    or type(size) is not int or not 1 <= size <= _MAX_BATCH_LINES):
                 result.append({"index": index, "error": "Unknown evidence ID or invalid line range."})
                 continue
             repo = self.resolve(ref["repoPath"])
@@ -259,7 +262,7 @@ class AnalysisTools:
                     result.append({"source": key, "error": "Changed file or offset past EOF. Use Read."})
                     continue
                 end = min(end, len(lines) + 1)
-                if merged and start <= merged[-1][1] and end - merged[-1][0] <= _MAX_READ_LINES:
+                if merged and start <= merged[-1][1] and end - merged[-1][0] <= _MAX_BATCH_LINES:
                     start, previous = merged.pop()
                     end = max(previous, end)
                 merged.append((start, end))
@@ -305,6 +308,10 @@ class AnalysisTools:
                     or self.native_skill and not resolved.is_relative_to(self.work_dir)):
                 return {}
             start, limit = _read_window(params)
+            if resolved.is_relative_to(self.work_dir):
+                limit = _bounded_source_lines(resolved, start, limit)
+            if not limit:
+                return _deny("Source line exceeds 64 KiB. Use focused Grep or the original unbundled source.")
             reason, upstream = self._covered_read(resolved, start, limit)
             if reason:
                 if tool_id not in self._blocked:
@@ -490,10 +497,35 @@ class AnalysisTools:
         record_sdk_usage(self.usage, message)
 
 
+def _bounded_source_lines(path: Path, start: int, limit: int) -> int:
+    """Keep native Read on whole lines even for generated or minified source."""
+    try:
+        if not path.is_file() or path.stat().st_size <= _MAX_WINDOW_BYTES:
+            return limit
+        with path.open("rb") as stream:
+            for _ in range(start - 1):
+                chunk = stream.readline(_MAX_WINDOW_BYTES)
+                if not chunk:
+                    return limit
+                while chunk and not chunk.endswith(b"\n"):
+                    chunk = stream.readline(_MAX_WINDOW_BYTES)
+            remaining = _MAX_WINDOW_BYTES
+            for count in range(limit):
+                line = stream.readline(remaining + 1)
+                if len(line) > remaining:
+                    return count
+                if not line:
+                    break
+                remaining -= len(line)
+    except OSError:
+        pass  # Let Read report the original file error.
+    return limit
+
+
 def _read_window(params: dict[str, Any]) -> tuple[int, int]:
     offset, limit = params.get("offset"), params.get("limit")
     offset = offset if type(offset) is int and offset > 0 else 1
-    limit = limit if type(limit) is int and limit > 0 else _MAX_READ_LINES
+    limit = limit if type(limit) is int and limit > 0 else _DEFAULT_READ_LINES
     return offset, min(limit, _MAX_READ_LINES)
 
 

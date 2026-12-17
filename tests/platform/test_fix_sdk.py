@@ -58,7 +58,8 @@ def test_fix_drains_sdk_error_before_returning_failure(tmp_path, monkeypatch):
     assert "model service rejected the request" in result.detail
 
 
-def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monkeypatch, capsys):
+@pytest.mark.parametrize("script_only", [False, True])
+def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monkeypatch, capsys, script_only):
     from claude_agent_sdk.types import AssistantMessage, TextBlock, ToolUseBlock
 
     from bugfix_platform.sdk.trace import trace_output
@@ -93,10 +94,14 @@ def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monke
         Path(options.cwd, "src", "a.ts").write_text(
             "function handleFail() { throw e; }\n", encoding="utf-8"
         )
-        yield AssistantMessage(content=[
-            ToolUseBlock(id=str(i), name=name, input={})
-            for i, name in enumerate(("Read", "Glob", "Grep", "Edit", "Bash", "Write"))
-        ], model="m")
+        if script_only:
+            edit = ToolUseBlock(id="s", name="Shell", input={"cmd": "node -e 'fs.writeFileSync(p,s)'"})
+            yield AssistantMessage(content=[edit, edit], model="m")
+        else:
+            yield AssistantMessage(content=[
+                ToolUseBlock(id=str(i), name=name, input={})
+                for i, name in enumerate(("Read", "Glob", "Grep", "Edit", "Bash", "Write"))
+            ], model="m")
         yield AssistantMessage(content=[TextBlock(text="Updating the failure handler")], model="m")
         yield Result()
 
@@ -113,7 +118,9 @@ def test_run_claude_fix_keeps_edits_and_review_without_git(tmp_path: Path, monke
         )
     live = capsys.readouterr()
     usage = result.usage
-    assert (usage.readCalls, usage.grepGlobCalls, usage.editCalls, usage.shellCalls) == (1, 2, 2, 1)
+    assert (usage.readCalls, usage.grepGlobCalls, usage.editCalls, usage.shellCalls, usage.shellEditCalls) == (
+        (0, 0, 0, 1, 1) if script_only else (1, 2, 2, 1, 0)
+    )
     assert 0 <= usage.firstEditMs <= usage.elapsedMs - usage.afterLastEditMs
     assert "repair [D1]" in live.err
     assert "Updating the failure handler" in live.err
@@ -486,9 +493,9 @@ def test_repair_usage_combines_retries_without_edit():
     from bugfix_contracts.analysis_report import RepairUsage
 
     wait = RepairUsage(elapsedMs=100, readCalls=2)
-    edit = RepairUsage(elapsedMs=200, firstEditMs=30, afterLastEditMs=10, editCalls=1)
+    edit = RepairUsage(elapsedMs=200, firstEditMs=30, afterLastEditMs=10, shellCalls=1, shellEditCalls=1)
     combined = wait.plus(edit).plus(wait)
     assert combined.firstEditMs == 130 and combined.afterLastEditMs == 110
-    assert combined.readCalls == 4 and combined.editCalls == 1
+    assert combined.readCalls == 4 and combined.shellEditCalls == 1
     assert combined.plus(edit).afterLastEditMs == 10
     assert wait.plus(wait).firstEditMs is None

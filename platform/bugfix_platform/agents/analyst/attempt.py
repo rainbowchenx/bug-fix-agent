@@ -95,6 +95,40 @@ class TicketAttemptInputs:
     persistence_seconds: float = 0.0
 
 
+def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: InputRevision | None) -> list[str]:
+    """Only bypass investigation for empty input or an explicit, saved Agent-2 gap."""
+    if revision and (revision.questionAnswers or revision.feedbackText.strip() or revision.observed
+                     or revision.expected or revision.steps or revision.attachments):
+        return []
+    fields = (ticket.title, ticket.observed, ticket.expected, ticket.steps,
+              ticket.sourceDocument.description if ticket.sourceDocument else None)
+    placeholders = {"", "-", "--", "无", "暂无", "待补充", "问题待补充", "n/a", "null"}
+    if not ticket.attachmentRefs and all((value or "").strip().casefold() in placeholders for value in fields):
+        return ["缺少可识别的故障现象和预期行为，无法确定修复目标。"]
+    if (match and match.investigationDisposition == "waiting_feedback"
+            and match.investigationStatus == "complete" and match.storageStatus == "saved"):
+        return [question for question in match.openQuestions if question.strip()]
+    return []
+
+
+def _missing_inputs(source: Path, root: Path, match: DefectCodeMatch | None) -> tuple[Path, ...]:
+    """Request only missing files from this ticket's Agent-2 handoff."""
+    if not match:
+        return ()
+    paths = [Path(item.repoPath) / item.path for item in match.candidates]
+    paths.extend(
+        Path(fact.reference.repoId) / fact.reference.path for fact in match.facts
+        if fact.validity == "reference_verified" and fact.reference
+    )
+    source = source.resolve()
+    return tuple(
+        path for path in dict.fromkeys(paths)
+        if not path.anchor and ".." not in path.parts
+        and not (root / path).is_file()
+        and (source / path).resolve().is_relative_to(source) and (source / path).is_file()
+    )
+
+
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
     revision = inputs.revisions.get(raw.defectId)
     ticket = _promote_after_revision(_ticket_with_revision(raw, revision), revision)
@@ -122,22 +156,35 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     source = Path(inputs.source_dir or inputs.work_dir)
     match = inputs.matches.get(ticket.defectId)
     batch = inputs.batch
-    # Existing checkouts contain accepted repairs. Investigate source for tickets
-    # whose Agent2 handoff still depends on a repo that has not been mounted.
-    missing = batch and match and any(
-        (source / cand.repoPath / cand.path).is_file()
-        and not (batch.root / cand.repoPath / cand.path).is_file()
-        for cand in match.candidates
-    )
-    if batch and not (missing or (inputs.repair_skill and not inputs.want_fix)):
-        work_dir = batch.root
-    else:
-        work_dir = source
     checkout = TicketCheckout()
+    work_dir = batch.root if batch else source
+    gaps = _ticket_gaps(ticket, match, revision)
+    if batch and not gaps:
+        # Extend the existing branch before snapshotting, indexing or verifying evidence.
+        # The first checkout is still created only after the edit gate.
+        missing = _missing_inputs(source, batch.root, match)
+        if not inputs.want_fix and (inputs.repair_skill or missing):
+            work_dir = source
+        elif missing:
+            try:
+                joined = BatchWorktree.open(
+                    source, Path(inputs.out_dir) if inputs.out_dir else None, inputs.knowledge.repoRoots,
+                    create=True, resume=False, targets=missing, existing=batch,
+                )
+                if joined is None:
+                    raise BatchStateError("Cannot locate the existing batch repositories")
+                inputs.batch = joined
+                work_dir = joined.root
+            except BatchStateError:
+                raise
+            except (OSError, ValueError, RuntimeError) as err:
+                # Preserve source-only analysis but never apply it to another baseline.
+                checkout.join_error = f"Cannot prepare batch for analysis: {err}"
+                work_dir = source
     result: dict[str, Any] | None = None
     try:
         with workspace_snapshot(work_dir, freeze=False) as snapshot:
-            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout, started)
+            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout, started, gaps)
         return result
     finally:
         delivered = result and result.get("repairShas") and result.get("outcome") == "patch_ready"
@@ -150,6 +197,7 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
 
 @dataclass
 class TicketCheckout:
+    join_error: str | None = None
     batch: BatchWorktree | None = None
     bases: dict[str, str] | None = None
 
@@ -214,6 +262,7 @@ def _run_matched_ticket(
     snapshot: WorkspaceSnapshot,
     checkout: TicketCheckout,
     started: float,
+    gaps: list[str],
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
@@ -288,21 +337,6 @@ def _run_matched_ticket(
             tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
-    # Keep real title-only reports and attachments available for investigation.
-    # A template with no signal cannot be repaired from a guessed symptom.
-    empty_signal = not (
-        ticket.attachmentRefs or revision
-        or any((value or "").strip().casefold() not in {"", "-", "--", "无", "暂无", "待补充", "问题待补充", "n/a", "null"}
-               for value in (ticket.title, ticket.observed, ticket.expected, ticket.steps,
-                             ticket.sourceDocument.description if ticket.sourceDocument else None))
-    )
-    waiting_for_feedback = empty_signal or bool(
-        match and match.investigationDisposition == "waiting_feedback"
-        and match.investigationStatus == "complete" and match.storageStatus == "saved" and match.openQuestions
-        and not (revision and (revision.questionAnswers or revision.feedbackText.strip()
-                               or revision.observed or revision.expected or revision.steps or revision.attachments))
-    )
-
     def _bind_current(entry_obj: dict[str, Any], *, drifted_flag: bool):
         from bugfix_platform.agents.analyst.claims import bind_claims, evidence_aliases
         bind_upstream_locations(entry_obj, upstream)
@@ -347,10 +381,8 @@ def _run_matched_ticket(
 
     turn_budget.phase_seconds["preparation"] = round(time.monotonic() - started, 3)
     budget_stopped = False
-    if waiting_for_feedback:
-        questions = [question for question in packet.get("openQuestions", []) if question.strip()]
-        if empty_signal or not questions:
-            questions = ["缺少可识别的故障现象和预期行为，无法确定修复目标。"]
+    if gaps:
+        questions = gaps
         entry.update({
             "outcome": "needs_ticket_info", "proposedFix": None, "patch": None,
             "rootCause": {
@@ -509,7 +541,7 @@ def _run_matched_ticket(
         root = dict(entry.get("rootCause") or {})
         root["questions"] = [q.model_dump() for q in conv.openQuestions]
         entry["rootCause"] = root
-        if (conv.needsClosingPass and previous_payload and not waiting_for_feedback
+        if (conv.needsClosingPass and previous_payload and not gaps
                 and entry.get("outcome") not in {"needs_ticket_info", "needs_design_input"}
                 and not drifted and turn_budget.can_start and entry.get("analysisStatus") != "incomplete"):
             close = runner(
@@ -618,10 +650,11 @@ def _run_matched_ticket(
         )
     if entry.get("outcome") in NO_EDIT:
         entry.update(patch=None, proposedFix=None)
-        if drifted or budget_stopped or turn_budget.cost_exhausted or entry.get("analysisStatus") != "completed":
+        if (checkout.join_error or drifted or budget_stopped or turn_budget.cost_exhausted
+                or entry.get("analysisStatus") != "completed"):
             blocker = entry.get("blockers") or {}
             detail = blocker.get("detail") if blocker.get("kind") == "other_blocked" else None
-            gap = detail or "分析未完整结束或源码已变化，无法确认无需改码"
+            gap = checkout.join_error or detail or "分析未完整结束或源码已变化，无法确认无需改码"
             entry["analysisStatus"] = "incomplete"
             fallback = "other_blocked"
         else:
@@ -680,16 +713,26 @@ def _run_matched_ticket(
                     inputs.batch.check_ready()
                 except RuntimeError as err:
                     raise BatchStateError(str(err)) from err
+            # A failed optional lead must not block an independent repair. Retry only
+            # the actual targets and verified evidence, then compare every input.
+            required = (*targets, *evidence_paths) if checkout.join_error else targets
+            if checkout.join_error and (not targets or any(
+                path.anchor or ".." in path.parts or not (source / path).resolve().is_relative_to(source)
+                for path in evidence_paths
+            )):
+                raise ValueError(checkout.join_error)
             checkout.batch = BatchWorktree.open(
                 source, Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
                 create=True, resume=False, branch_name=inputs.branch_name,
-                targets=targets or None, existing=inputs.batch,
+                targets=required or None, existing=inputs.batch,
             )
+            if checkout.join_error and not checkout.batch:
+                raise ValueError(checkout.join_error)
             if checkout.batch:
                 inputs.batch = checkout.batch
                 checkout.bases = checkout.batch.check_ready()
                 comparable = tuple(path for path in evidence_paths if (checkout.batch.root / path).is_file())
-                comparison_paths = (*targets, *comparable)
+                comparison_paths = required if checkout.join_error else (*targets, *comparable)
                 changed = _changed_checkout_input(analyzed, checkout.batch.root, comparison_paths)
                 if changed is not None:
                     edit_ready = False

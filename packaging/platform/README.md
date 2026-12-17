@@ -131,7 +131,7 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 业务仓 `.claude/skills/` 下的技能**默认不会整包注入**：须在 `SKILL.md` front matter 声明 `profiles`（含 `cartography` / `analyze` / `bugfix` 之一），或用环境变量 `BUGFIX_SKILL_ALLOWLIST=skill-a,skill-b` 按名称点名；`skills_dir` / `BUGFIX_SKILLS_DIR` 也可只挂载需要的目录。未选中的技能在 `skillDiscovery.reason` 中会标明原因；`selected=true` 只表示本次会话会尝试加载，不表示已独立验证「已应用」。
 
-Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Skill 中说明 `npm run test:preview`、`pnpm lint` 等常用步骤。未提供用户 Skill 时继续禁用通用 Bash。提供 Skill 后，`apply_fix: false` 在指定的 `work_dir` 直接运行诊断命令，命令产生的修改留在用户目录。`apply_fix: true` 只在通过证据门槛后的批次 worktree 中执行修复命令。平台使用 Claude Code 原生命令执行和超时设置。
+Claude Code 自行决定何时执行 Skill 指引中的命令。项目可在 Skill 中说明 `npm run test:preview`、`pnpm lint` 等常用步骤。改码阶段默认允许使用受限 Shell。平台提示模型避免重复 lint 和依赖探测，允许业务自定义校验。指定用户修复 Skill 后保留其校验流程，下载、安装和 Git 写操作等原有限制仍生效。提供 Skill 后，`apply_fix: false` 在指定的 `work_dir` 直接运行诊断命令，命令产生的修改留在用户目录。`apply_fix: true` 只在通过证据门槛后的批次 worktree 中执行修复命令。平台使用 Claude Code 原生命令执行和超时设置。
 
 报告的 `suggestedVerify.commands` 记录实际命令、结果、退出码（可取得时）、会话工作根和日志引用。技能检查日志位于 `defects/<票号>/attempts/<attemptId>/checks/`，平台验证日志位于隔离工作树上一级的 `platform-checks/`，具体路径见 `logRef`。最终补丁验证区分 `passed`、`failed`、`blocked` 和 `skipped`。改动前已经无法执行的项目检查标记为 `blocking=false`，单项保留 `blocked`。改动后新增错误、原本可用的检查失效或基础语法未完成都会阻止提交，保留诊断补丁与日志供续跑。模型报告遗漏对应工具 ID 时，交付门槛仍生效。
 
@@ -143,7 +143,7 @@ Agent-2 按仓库和已声明的 workspace 子包发现现有命令。Agent-3 �
 
 复核失败或发现新增问题会带着原因重修，每票最多 3 次编辑。缺少复核时可在原会话只补交一次报告。复核仍未通过、没有有效检查或任一检查受阻时，平台保留诊断补丁与原因，恢复本票基线，禁止自动提交。
 
-`apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票按需加入相关仓。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动（只有换行符不同不算，`core.autocrlf` 检出的 CRLF 与工作副本的 LF 视为同一内容）。源仓未跟踪的本地文件不会复制进批次 worktree。
+`apply_fix: true` 在第一张具备编辑条件的票进入修复时，创建批次 Git worktree 和本地分支。后续票在分析前，根据 Agent2 候选文件和已核验的引用按需挂载缺失的仓，在包含前序修复的同一工作树中分析和改码。辅助仓挂载失败且批次状态安全时，按最终改动目标和有效证据重新检查。只有所需文件基线一致才允许改码。支持 `device_web`、`micro_frontend` 和 `electron_node`。并列 Git 仓在批次中保留相对路径。相关子模块须已在源目录初始化，从父仓记载的 SHA 开始。参与本票的源仓须提交已跟踪改动（只有换行符不同不算，`core.autocrlf` 检出的 CRLF 与工作副本的 LF 视为同一内容）。源仓未跟踪的本地文件不会复制进批次 worktree。
 
 Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，下一票从最新 `HEAD` 开始。失败的补丁和日志保留在产物中，分支回到该票开始的 SHA。报告的 `batchWorktree` 和 `batchBranch` 用于定位批次结果，逐票 `baselineShas` 和 `repairShas` 以仓的相对路径为键（单根仓是 `.`）。如果产物目录在源仓内，worktree 会创建在系统临时目录，续跑前请保留该目录。`resume` 使用同一批次分支的当前提交。Git 提交可从相应源仓查看，需要合并时按票序集成。平台自动执行流程不会提交到原分支或推送远端。批次结束后 `batchWorktreeCleanup` 只列出**非强制** `git worktree remove`（建议子仓→父仓顺序）；不会自动 `prune` 或删除修复分支。移除 worktree **不会**恢复源仓原先的工作区，review 完成后请自行执行报告中列出的命令。
 
@@ -164,11 +164,11 @@ Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，�
 
 Agent2 先对照现有入口、模块和校验命令补齐仓图。重名模块或缺失入口需要结合实际装配代码判断。升级后首次运行可能重建仓图，逐票调查仍按原条件复用。无需新增入参。
 
-Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已验证的源码证据、已查范围和剩余问题。Agent3 按稳定证据 ID 引用源码，程序填入原始片段并在当前工作树核对文件摘要。较长证据集按 ID 提供完整片段。现有证据足够时可直接完成分析。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。普通源码每次 `Read` 最多返回 80 行。分析阶段可通过内置 `ranges` 工具按证据 ID 或本会话已读取、经核实的文件路径一次读取最多 4 段相互独立的源码。每段最多 80 行，文件变动后重新读取核实。无需增加运行参数。
+Agent2 的 SDK 模式会对每张入选票追踪相关执行路径，交接已验证的源码证据、已查范围和剩余问题。Agent3 按稳定证据 ID 引用源码，程序填入原始片段并在当前工作树核对文件摘要。较长证据集按 ID 提供完整片段。现有证据足够时可直接完成分析。缺少定位或调用关系时先用 CodeGraph，再按需在相关目录补查。普通源码每次 `Read` 默认 160 行，按需最多 300 行、64 KiB，截图和 Skill 原文不受该行数限制。分析阶段可通过内置 `ranges` 工具按证据 ID 或本会话已读取、经核实的文件路径一次读取最多 4 段相互独立的源码。每段最多 80 行，文件变动后重新读取核实。无需增加运行参数。
 
 首跑和续跑都会复用已提供的 Agent2 源码范围以及成功执行且可回放的同参检索结果。证据按 ID 绑定，同一文件中的新片段独立保留。源码已覆盖到文件末尾时，省略 `Read.limit` 也可去重。续跑记录文本结果的来源会话，需要时可回放更早的结果。搜索缓存按实际目录内容核对摘要，包括名称为 `build` 或 `dist` 的源码目录。范围太大或无法可靠校验时，会执行查询。CodeGraph 返回的带行号片段经当前源码核对后可直接引用。
 
-在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。未指定参数及 `BUGFIX_ANALYZE_MAX_TURNS` 时，普通票首轮最多 18 轮。触顶后仍有新增源码证据和具体待查点，才允许在基础 24 轮上追加一次，最多 12 轮。信息不足票首轮最多 5 轮，不追加。
+在首跑或续跑 JSON 添加 `"agent3_max_turns": 48`，即可为每张票的本次执行设置 48 轮分析预算。参数接收大于等于 2 的整数。分析、会话恢复重试、未完成分析的收尾和反馈收尾共用该预算。已有候选的纯格式纠错单独计量，改码与改码重试独立计时。首跑和续跑各自读取本次 JSON 的设置。未指定参数及 `BUGFIX_ANALYZE_MAX_TURNS` 时，普通票首轮最多 24 轮。触顶后仍有新增源码证据和具体待查点，才允许在基础 29 轮上追加一次，最多 7 轮。信息不足票首轮最多 5 轮，不追加。
 
 Agent3 优先复用仍有效的引文。确认故障位置、原因、修法和回归要点后即可提交分析。改变成功判定或失败处理前，要查证关键反例。关键事实无法确认时只停本票。报告与反馈表沿用分析时选定的验收原文，导入的预期与故障冲突时展示故障现象。
 
@@ -184,7 +184,7 @@ Agent3 首轮提示显示本次实际可用轮次，优先处理仍影响修复�
 
 `analysis-report.json` 每票的 `analysisUsage` 记录分析、补救和收尾的 SDK 轮次、输入/输出及缓存 token。 `reusedReferences` 是可引用的 Agent2 证据数，`upstreamReferencesUsed` 是当轮结论、问题或定位实际引用的有效证据数，按证据 ID 去重。 `duplicateReadsBlocked` 和 `duplicateSearchesBlocked` 记录重复拦截，`upstreamReadsBlocked` 和 `upstreamSearchesReused` 记录来自 Agent2 的子集。
 
-`Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次、token 和工具请求数。用 evals/analysis_timing.py 的 ticketRepair 查看各票首次编辑前和末次编辑后的耗时。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
+`Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次、token 和工具请求数。用 evals/analysis_timing.py 的 ticketRepair 查看各票首次可识别编辑请求前和末次请求后的耗时。shellEditCalls 是 shellCalls 中可识别的脚本写入请求数，不代表实际落盘成功。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
 
 #### 进 `output_files` 的三份产物
 

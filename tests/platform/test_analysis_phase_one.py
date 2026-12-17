@@ -212,7 +212,7 @@ def test_progress_based_followup(tmp_path, monkeypatch, mode):
     if mode in {"extend", "again", "failed"}:
         assert len(attempts) == 3
         assert attempts[1]["tools"] == [] and "Read" in attempts[2]["allowed_tools"]
-        assert attempts[2]["resume"] == "same" and attempts[2]["max_turns"] == 12
+        assert attempts[2]["resume"] == "same" and attempts[2]["max_turns"] == 7
         assert budget.used <= 36 and budget.extended
         assert {"analysis", "analysis salvage", "analysis extension"} <= budget.phase_seconds.keys()
         if mode == "extend":
@@ -221,7 +221,7 @@ def test_progress_based_followup(tmp_path, monkeypatch, mode):
         else:
             assert result.source == "sdk_fallback" and result.payload["localization"]["candidates"]
     else:
-        assert len(attempts) <= 2 and budget.used <= 24
+        assert len(attempts) <= 2 and budget.used <= (24 if mode == "explicit" else 29)
 
 
 def test_extension_cannot_also_launch_disposition_probe(tmp_path):

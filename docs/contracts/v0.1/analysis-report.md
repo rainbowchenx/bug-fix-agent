@@ -65,7 +65,7 @@
 | `sdkTurnBudgetUsed` | 探索、补证和收尾共用的逐票分析预算消耗。实际首轮上限见 `runtimeProfile.budgets.initialAnalyzeMaxTurns` 和 `needsInfoMaxTurns` |
 | `analysisUsage` | `batchReadCalls` 统计批量读取请求，`batchReadRanges` 统计实际返回的合并后源码段数。原生 `readCalls` 单独统计，`readResultLines` 和 `readResultBytes` 包含两种读取。平台发起的格式纠错不占分析调用数和轮次。费用包含格式纠错，同一会话累计账单只计一次 |
 | `formatRepairUsage?` | `attempts` 为定向纠错次数，`turns` 为 SDK 报出的纠错轮数之和，`recovered` 表示纠错后通过契约校验 |
-| `repairUsage?` | 改码阶段 readCalls、grepGlobCalls、shellCalls、editCalls 按模型发出的工具请求计数，包含失败请求。elapsedMs 累加改码会话耗时，firstEditMs、afterLastEditMs 分别记录首次编辑请求前、末次编辑请求后的毫秒数，无编辑时为 null。跨次重试不计中间平台校验。逐票 attempt 的 `cost` 汇总已知费用，账单不全时标记 `costComplete=false` |
+| `repairUsage?` | 改码阶段 readCalls、grepGlobCalls、shellCalls、editCalls 按模型发出的工具请求计数，包含失败请求。editCalls 仅统计原生编辑工具。shellEditCalls 是 shellCalls 中能识别出显式写入的请求数，覆盖常用 PowerShell 命令、Node 和 Python 内联脚本。elapsedMs 累加改码会话耗时，firstEditMs、afterLastEditMs 分别记录首次可识别编辑请求前、末次请求后的毫秒数，涵盖原生和脚本编辑。无法识别编辑时为 null，不根据最终补丁推算。跨次重试不计中间平台校验。逐票 attempt 的 `cost` 汇总已知费用，账单不全时标记 `costComplete=false` |
 
 ## 0.3.0 主张、问题及反馈
 

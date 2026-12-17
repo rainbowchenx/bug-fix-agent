@@ -318,9 +318,9 @@ def test_explicit_turn_budget_reaches_the_analysis_pass_even_when_applying_fix()
     req = _req(apply_fix=True, turn_budget=budget)
     assert _analysis_turns(req) == 48
 
-    # 未显式设置时仍按默认 18 轮给首轮分析。
+    # 未显式设置时仍按默认 24 轮给首轮分析。
     default = _req(apply_fix=True, turn_budget=TicketTurnBudget())
-    assert _analysis_turns(default) == 18
+    assert _analysis_turns(default) == 24
 
 
 def test_focus_precedes_background_and_preserves_alternative_candidates():

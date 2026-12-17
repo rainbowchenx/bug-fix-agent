@@ -762,11 +762,15 @@ ambiguity for Agent-3. A name match alone cannot establish which implementation 
 Run unattended. Never ask the user, wait for input, or present options. Give Agent-3 a
 reliable starting point for every listed ticket when the evidence permits it.
 First check whether the ticket (including title, source, available screenshots and applicable
-rules) identifies a symptom and a meaningful target. If a decisive fact is plainly absent
-or contradictory, stop this ticket immediately, even before a tool call. Return only its
+rules) identifies a symptom and a meaningful target. For vague text, check available ticket
+images first for the actual screen, action and visible result. Never infer hidden state from
+an image. If a decisive fact remains absent or contradictory, stop this ticket immediately,
+before code search. Return only its
 defectId, investigationDisposition=waiting_feedback, candidates=[], and the specific gap
 and impact as a statement in openQuestions. Continue other tickets. There is no quota for
 findings, candidates, or fixes. A missing optional field alone does not block investigation.
+For ambiguous implementations, prioritize the reported entry, endpoint, IPC channel or visible
+control. Record the decisive caller and where data changes in existing facts or nextChecks.
 For actionable tickets start with one focused lookup using the trigger and module. Stop once you have checked a plausible source entry or
 narrowed the investigation to a useful boundary. Agent-3 owns causal analysis and repair.
 When you find an external boundary or an existing guard, quote the local caller, identify

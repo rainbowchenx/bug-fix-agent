@@ -322,3 +322,25 @@ def test_vue_workspace_loads_matching_template_compiler(tmp_path, version):
     (checkout / rel).write_text("<template>BAD</template>", encoding="utf-8")
     runs = verify.syntax_check(checkout, source, [(".", rel)], tmp_path / "logs")
     assert runs[0].result == "failed"
+
+
+def test_ticket_quality_distinguishes_empty_input_from_visual_or_feedback_evidence(tmp_path):
+    from bugfix_contracts.repair import InputRevision
+    from bugfix_platform.agents.analyst.attempt import _ticket_gaps
+
+    ticket = _batch().tickets[0].model_copy(update={
+        "title": "待补充", "observed": "无", "expected": None, "steps": None,
+        "attachmentRefs": [], "sourceDocument": None,
+    })
+    empty = InputRevision(revisionId="r1", defectId=ticket.defectId)
+    assert _ticket_gaps(ticket, None, empty)
+    assert not _ticket_gaps(ticket.model_copy(update={"attachmentRefs": ["error.png"]}), None, None)
+    assert not _ticket_gaps(ticket.model_copy(update={"title": "导出按钮点击无响应"}), None, None)
+    match = _knowledge(tmp_path).defectCodeMatches[0]
+    match.investigationDisposition = "waiting_feedback"
+    match.investigationStatus = "complete"
+    match.storageStatus = "saved"
+    match.openQuestions = ["缺少发生异常的操作入口，无法区分导出和回放。"]
+    vague = ticket.model_copy(update={"title": "时间错误"})
+    assert _ticket_gaps(vague, match, empty) == match.openQuestions
+    assert not _ticket_gaps(vague, match, empty.model_copy(update={"feedbackText": "导出录像早一小时"}))

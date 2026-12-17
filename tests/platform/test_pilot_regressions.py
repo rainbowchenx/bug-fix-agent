@@ -243,7 +243,7 @@ def test_business_skill_and_turn_limit_reach_workflow(monkeypatch, command):
 
 
 @pytest.mark.parametrize("explicit,env,total,first,needs", [
-    (None, "", 24, 18, 5), (None, "32", 32, 27, 5), (12, "32", 12, 7, 5), (4, "32", 4, 1, 1),
+    (None, "", 29, 24, 5), (None, "32", 32, 27, 5), (12, "32", 12, 7, 5), (4, "32", 4, 1, 1),
 ])
 def test_effective_budget_matches_first_call(tmp_path, monkeypatch, explicit, env, total, first, needs):
     from tests.platform.test_repair_entry import _batch, _knowledge, run_analyst
@@ -269,7 +269,7 @@ def test_effective_budget_matches_first_call(tmp_path, monkeypatch, explicit, en
     profile = report.runtimeProfile["budgets"]
     assert observed == [first]
     assert int(profile["mapMaxTurns"]) == 21
-    assert int(profile["conditionalAnalyzeExtraTurns"]) == (0 if explicit or env else 12)
+    assert int(profile["conditionalAnalyzeExtraTurns"]) == (0 if explicit or env else 7)
     assert int(profile["effectiveAnalyzeMaxTurns"]) == total
     assert int(profile["initialAnalyzeMaxTurns"]) == first
     assert int(profile["needsInfoMaxTurns"]) == needs

@@ -143,3 +143,25 @@ def test_followup_rejects_skill_files_and_binary(tmp_path):
         tools._remember_file(path.resolve(), sha256(content).hexdigest())
         assert "error" in tools.read_batch({}, [{"path": rel, "offset": 1}])[0]
     assert not tools.fresh_reads
+
+
+def test_native_read_window_respects_explicit_limits_large_lines_and_images(tmp_path):
+    image = tmp_path / "ticket.png"
+    image.write_bytes(b"x" * 70000)
+    tools = AnalysisTools(str(tmp_path), full_read_paths=[str(image)])
+    source = tmp_path / "page.ts"
+    source.write_bytes(b"hello\n" * 510)
+
+    def request(path, **opts):
+        return tools.before_tool({"tool_name": "Read", "tool_input": {"file_path": str(path), **opts}}).get(
+            "hookSpecificOutput", {}
+        )
+
+    assert request(source)["updatedInput"]["limit"] == 160
+    assert request(source, limit=999)["updatedInput"]["limit"] == 300
+    assert request(source, offset=10, limit=20) == {}
+    assert request(image) == {}
+    source.write_bytes(b"normal\n" + b"x" * 70000 + b"\nlast")
+    assert request(source)["updatedInput"]["limit"] == 1
+    assert request(source, offset=2)["permissionDecision"] == "deny"
+    assert request(source, offset=3, limit=1) == {}
