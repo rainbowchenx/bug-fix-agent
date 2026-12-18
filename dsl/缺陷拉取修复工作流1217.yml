@@ -1,0 +1,767 @@
+app:
+  description: 拉取缺陷 → 初筛 → 缺陷修复；resume 时跳过拉取与初筛
+  icon: None
+  icon_background: ''
+  icon_type: emoji
+  mode: workflow
+  name: 缺陷拉取修复工作流
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.6.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload:
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      enabled: false
+      fileUploadConfig:
+        attachment_image_file_size_limit: 2
+        audio_file_size_limit: 50
+        batch_count_limit: 5
+        file_size_limit: 15
+        file_upload_limit: 20
+        image_file_batch_limit: 10
+        image_file_size_limit: 10
+        single_chunk_attachment_limit: 10
+        video_file_size_limit: 100
+        workflow_file_upload_limit: 10
+      image:
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - local_file
+        - remote_url
+      number_limits: 3
+    opening_statement: ''
+    retriever_resource:
+      enabled: false
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: if-else
+      id: 1001-source-1005-target
+      selected: false
+      source: '1001'
+      sourceHandle: source
+      target: '1005'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: code
+      id: 1005-true-1020-target
+      selected: false
+      source: '1005'
+      sourceHandle: 'true'
+      target: '1020'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: code
+      id: 1005-false-1002-target
+      selected: false
+      source: '1005'
+      sourceHandle: 'false'
+      target: '1002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: local-agent
+        targetType: code
+      id: 1793693493749-source-1002-target
+      selected: false
+      source: '1793693493749'
+      sourceHandle: source
+      target: '1002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: if-else
+      id: 1002-source-1010-target
+      selected: false
+      source: '1002'
+      sourceHandle: source
+      target: '1010'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: local-agent
+      id: 1010-true-1011-target
+      selected: false
+      source: '1010'
+      sourceHandle: 'true'
+      target: '1011'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: local-agent
+        targetType: local-agent
+      id: 1011-source-1012-target
+      selected: false
+      source: '1011'
+      sourceHandle: source
+      target: '1012'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: local-agent
+        targetType: end
+      id: 1012-source-1014-target
+      selected: false
+      source: '1012'
+      sourceHandle: source
+      target: '1014'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: local-agent
+      id: 1010-false-1013-target
+      selected: false
+      source: '1010'
+      sourceHandle: 'false'
+      target: '1013'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: local-agent
+        targetType: end
+      id: 1013-source-1015-target
+      selected: false
+      source: '1013'
+      sourceHandle: source
+      target: '1015'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: local-agent
+      id: 1020-source-1793693493749-target
+      selected: false
+      source: '1020'
+      sourceHandle: source
+      target: '1793693493749'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        height: 520
+        selected: false
+        title: 缺陷拉取 + 修复输入
+        type: start
+        variables:
+        - default: run
+          hint: run=首轮分析；resume=读首轮产物续跑（需填票号）
+          label: 模式
+          options:
+          - run
+          - resume
+          placeholder: ''
+          required: true
+          type: select
+          variable: mode
+        - default: ''
+          hint: run 模式必填；resume 模式跳过拉取，可留空
+          label: 缺陷单项目编号项目编号
+          options: []
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: projectId
+        - default: ''
+          hint: run 模式必填；resume 模式跳过拉取，可留空
+          label: 用户名字(lvchenyang6)
+          options: []
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: userId
+        - default: 系统测试
+          hint: ''
+          label: 缺陷单类型(系统测试/集成测试 etc)
+          options:
+          - 系统测试
+          - 集成测试
+          - UCD测试
+          - 整机集成测试
+          placeholder: ''
+          required: false
+          type: select
+          variable: defectType
+        - default: Open
+          hint: ''
+          label: 缺陷单状态
+          options:
+          - Open
+          - New
+          - Solved
+          - delay
+          - 全部
+          - defer
+          placeholder: ''
+          required: false
+          type: select
+          variable: defectStatus
+        - default: ''
+          hint: 留空 = 拉取全部符合条件的缺陷；填写正整数 = 只拉取指定数量（同测试模块）
+          label: 拉取缺陷数量（可选）
+          options: []
+          placeholder: 留空 = 全量；例如 5
+          required: false
+          type: number
+          variable: defect_limit
+        - default: ''
+          hint: 留空则 run 落在公共工作区的 .bugfix-runs/<时间戳>；resume 自动读上一次的目录
+          label: 产物目录（可选）
+          options: []
+          placeholder: 留空自动
+          required: false
+          type: text-input
+          variable: artifact_dir
+        - default: ''
+          hint: 留空则用 <公共工作区>/defect-batch.json（单仓即 <work_dir>/defect-batch.json），初筛产物就写在这个路径
+          label: 缺陷批次 JSON 路径
+          options: []
+          placeholder: 留空自动推导
+          required: false
+          type: text-input
+          variable: defect_batch
+        - default: ''
+          hint: 仅 run 模式需要；electron_node 可填写多个指定 Git 仓路径（每行一个或 JSON 数组），平台会读取所选仓全部 CLAUDE.md
+          label: 业务代码根目录 / 指定代码仓
+          options: []
+          placeholder: 'E:/proj 或 每行一个仓路径：
+
+            E:/proj/web
+
+            E:/proj/electron'
+          required: false
+          type: paragraph
+          variable: work_dir
+        - default: ''
+          hint: resume 模式：留空 = 续跑所有已填 feedback-form.md 的票；填一个 = 只跑该票
+          label: 缺陷票号
+          options: []
+          placeholder: 留空 = 全部已填表单的票
+          required: false
+          type: text-input
+          variable: defect_id
+        - default: ''
+          hint: 仅 resume 模式，可留空
+          label: 补充信息（现象/期望/复现步骤）
+          options: []
+          placeholder: ''
+          required: false
+          type: paragraph
+          variable: feedback_text
+        - default: device_web
+          hint: 仅 run 模式；electron_node 支持在 work_dir 填写多个指定代码仓
+          label: 仓型
+          options:
+          - device_web
+          - micro_frontend
+          - electron_node
+          placeholder: ''
+          required: false
+          type: select
+          variable: cartography_profile
+        - default: ''
+          hint: resume 模式可选：填多个票号（逗号分隔）时按票批量续跑
+          label: 只跑指定票（数组形式）
+          options: []
+          placeholder: '["BGCM2026102708222"]'
+          required: false
+          type: text-input
+          variable: ticket_ids
+        - default: ''
+          hint: ''
+          label: 是否真的改代码并生成补丁
+          options: []
+          placeholder: ''
+          required: false
+          type: checkbox
+          variable: apply_fix
+        - default: detailed
+          hint: ''
+          label: 日志详细程度
+          options:
+          - detailed
+          - summary
+          - 'off'
+          placeholder: ''
+          required: true
+          type: select
+          variable: trace_mode
+        - default: ''
+          hint: 须与 defect-batch 一致，不确定留空
+          label: 产品线（仅 run）
+          options:
+          - ''
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: product_line
+        - default: ''
+          hint: ''
+          label: 额外注入的 skill（最高优先级）
+          options: []
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: repair_skill
+        - default: false
+          hint: ''
+          label: 放开全部项目 MCP + 插件
+          options: []
+          placeholder: ''
+          required: false
+          type: checkbox
+          variable: project_integrations
+        - default: ''
+          hint: 留空用平台默认（24）。仅约束分析链（首轮分析 / 补救 / 收尾），改码不受其约束，需 >= 2
+          label: 每票分析轮次预算（可选）
+          options: []
+          placeholder: 留空自动（24）
+          required: false
+          type: number
+          variable: agent3_max_turns
+      height: 551
+      id: '1001'
+      position:
+        x: 0
+        y: 0
+      positionAbsolute:
+        x: 0
+        y: 0
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        cases:
+        - case_id: 'true'
+          conditions:
+          - comparison_operator: is
+            id: c4ee9cee8ec44a1385aff61f02df22c4
+            value: run
+            varType: string
+            variable_selector:
+            - '1001'
+            - mode
+          id: 'true'
+          logical_operator: and
+        selected: false
+        title: 是否需要拉取缺陷
+        type: if-else
+      height: 124
+      id: '1005'
+      position:
+        x: 342
+        y: 305.3333333333333
+      positionAbsolute:
+        x: 342
+        y: 305.3333333333333
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        agent_id: 570b8001-85e7-4cb5-b5c8-a38b2e9402f7
+        agent_name: irdms缺陷处理agent
+        context: ''
+        goal: '查询 项目{{#1001.projectId#}} 中，解决人为 {{#1001.userId#}}、检出活动为{{#1001.defectType#}}、状态为 {{#1001.defectStatus#}}
+
+          的缺陷。{{#1020.count_instruction#}}。导出 CSV（UTF-8 BOM，创建时间倒序）'
+        input_files: []
+        selected: false
+        structured_output:
+          schema:
+            additionalProperties: false
+            properties:
+              defectFileName:
+                description: 缺陷单列表 CSV 的文件名，必须与 $OUT 下实际文件名逐字符一致。    例：PJ14PD20260509167-weiya5-Open-67条.csv
+                type: string
+            required:
+            - defectFileName
+            type: object
+        structured_output_enabled: true
+        title: 原始缺陷拉取
+        type: local-agent
+      height: 92
+      id: '1793693493749'
+      position:
+        x: 688.2857142857142
+        y: 155.27619047619046
+      positionAbsolute:
+        x: 688.2857142857142
+        y: 155.27619047619046
+      selected: true
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        code: "import json\n\n\ndef main(\n    mode: str = \"run\",\n    artifact_dir: str = \"\",\n    defect_batch: str = \"\",\n    work_dir: str = \"\",\n    defect_id: str = \"\",\n    feedback_text: str = \"\",\n    cartography_profile: str = \"\",\n    apply_fix: str = \"\",\n    product_line: str = \"\",\n    ticket_ids: str = \"\",\n    trace_mode: str = \"\",\n    project_integrations: str = \"\",\n    repair_skill: str = \"\",\n    agent3_max_turns: str = \"\",\n) -> dict:\n    \"\"\"按 mode 组装 graph.py 认的参数 JSON。\n\n    run    -> 先由初筛 agent 把 csv 转成 defect-batch.json，再进修复首轮\n    resume -> 跳过初筛，只按票号续跑\n\n    defect_batch 可以不填：留空时取 <work_dir>/defect-batch.json；\n    electron_node 的 work_dir 可以填多个 Git 仓（每行一个或 JSON 数组），\n    默认批次路径落在这些仓的公共工作目录下。\n    \"\"\"\n\n    def text(v):\n        return \"\" if v is None else str(v).strip()\n\n    def flag(v):\n        if isinstance(v, bool):\n            return v\n        return text(v).lower() in (\"1\", \"true\", \"yes\", \"y\", \"on\")\n\n    def norm_path(v):\n        # JSON 里裸反斜杠是非法转义，统一成正斜杠\n        return text(v).replace(chr(92), \"/\")\n\n    def work_dirs(v):\n        raw = text(v)\n        if not raw:\n            return []\n        candidates = []\n        if raw.startswith(\"[\"):\n            for candidate_raw in (raw, raw.replace(chr(92), \"/\")):\n                try:\n                    data = json.loads(candidate_raw)\n                except ValueError:\n                    continue\n                if isinstance(data, list):\n                    candidates = [str(x) for x in data]\n                    break\n        if not candidates:\n            lines = [line.strip() for line in raw.replace(\"\\r\", \"\\n\").split(\"\\n\") if line.strip()]\n            if len(lines) == 1:\n                for sep in (\"，\", \"；\", \"、\", \";\"):\n                    if sep in lines[0]:\n                        lines = [part for part in lines[0].split(sep)]\n                        break\n                if len(lines) == 1 and \",\" in lines[0]:\n                    lines = lines[0].split(\",\")\n            candidates = lines\n        out = []\n        for item in candidates:\n            resolved = norm_path(item).strip().strip(chr(34)).strip(chr(39)).rstrip(\"/\")\n            if resolved and resolved not in out:\n                out.append(resolved)\n        return out\n\n    def common_dir(dirs):\n        if not dirs:\n            return \"\"\n        if len(dirs) == 1:\n            return dirs[0].rstrip(\"/\")\n        parts = [item.rstrip(\"/\").split(\"/\") for item in dirs]\n        common = []\n        for group in zip(*parts):\n            if len(set(group)) != 1:\n                break\n            common.append(group[0])\n        return \"/\".join(common).rstrip(\"/\")\n\n    def work_dir_value(dirs):\n        if not dirs:\n            return \"\"\n        return dirs[0] if len(dirs) == 1 else dirs\n\n    def turns(v):\n        # 留空返回 None；填了就必须是 >= 2 的整数，由 graph.py 再做一次同名校验。该预算只约束分析链，改码会话不设轮次上限。\n        raw = text(v)\n        if not raw:\n            return None\n        try:\n            n = int(raw)\n        except ValueError:\n            raise ValueError(\"每票分析轮次预算必须是整数\")\n        if n < 2:\n            raise ValueError(\"每票分析轮次预算必须 >= 2\")\n        return n\n\n    def split(v):\n        s = text(v)\n        if not s:\n            return []\n        if s.startswith(\"[\"):\n            try:\n                data = json.loads(s)\n                if isinstance(data, list):\n                    return [str(x).strip() for x in data if str(x).strip()]\n            except ValueError:\n                s = s.strip(\"[]\")\n        for sep in (\"，\", \"；\", \"、\", chr(10), \";\"):\n            s = s.replace(sep, \",\")\n        return [x.strip().strip(chr(34)).strip(chr(39)) for x in s.split(\",\") if x.strip()]\n\n    choose = text(mode).lower() or \"run\"\n    root = norm_path(artifact_dir)\n\n    if choose == \"resume\":\n        # 票号留空 = 续跑所有已填 feedback-form.md 的票；填一个走单票，\n        # 填多个走批量。三者都落到 graph.py 认的字段上。\n        ids = split(ticket_ids)\n        solo\
+          \ = text(defect_id)\n        if solo and solo not in ids:\n            ids.insert(0, solo)\n        params = {\"action\": \"resume\"}\n        if len(ids) == 1:\n            params[\"defect_id\"] = ids[0]\n        elif len(ids) > 1:\n            params[\"defect_ids\"] = ids\n        if root:\n            params[\"artifact_dir\"] = root\n        dirs = work_dirs(work_dir)\n        if dirs:\n            params[\"work_dir\"] = work_dir_value(dirs)\n        if text(apply_fix):\n            params[\"apply_fix\"] = flag(apply_fix)\n        if text(trace_mode):\n            params[\"trace_mode\"] = text(trace_mode)\n        if text(repair_skill):\n            params[\"repair_skill\"] = norm_path(repair_skill)\n        if text(project_integrations):\n            params[\"project_integrations\"] = flag(project_integrations)\n        if (n := turns(agent3_max_turns)) is not None:\n            params[\"agent3_max_turns\"] = n\n        body = text(feedback_text)\n        if body:\n            if len(ids) != 1:\n                raise ValueError(\"补充说明只能针对一张票：请同时只填一个票号\")\n            params[\"defect_id\"] = ids[0]\n            params[\"feedback\"] = {\n                \"defectId\": ids[0],\n                \"kind\": \"supplement_fact\",\n                \"text\": body,\n            }\n        return {\n            \"result\": json.dumps(params, ensure_ascii=False),\n            \"defect_batch_path\": \"\",\n            \"workspace_root\": common_dir(dirs),\n        }\n\n    # 其余一律按 run；拼错不会静默变成续跑\n    dirs = work_dirs(work_dir)\n    if len(dirs) > 1 and text(cartography_profile) != \"electron_node\":\n        raise ValueError(\"多个 work_dir 仅在 cartography_profile=electron_node 时可用\")\n    root_dir = common_dir(dirs).rstrip(\"/\")\n    batch_path = norm_path(defect_batch) or (root_dir + \"/defect-batch.json\" if root_dir else \"\")\n    if not batch_path:\n        raise ValueError(\"work_dir 与 defect_batch 至少填一个：需要知道 defect-batch.json 落哪里\")\n\n    params = {}\n    params[\"defect_batch\"] = batch_path\n    params[\"work_dir\"] = work_dir_value(dirs)\n    if root:\n        params[\"artifact_dir\"] = root\n    params[\"cartography_profile\"] = text(cartography_profile)\n    params[\"trace_mode\"] = text(trace_mode)\n    params[\"repair_skill\"] = norm_path(repair_skill)\n    params[\"product_line\"] = text(product_line)\n\n    if text(apply_fix):\n        params[\"apply_fix\"] = flag(apply_fix)\n    if text(project_integrations):\n        params[\"project_integrations\"] = flag(project_integrations)\n    if (n := turns(agent3_max_turns)) is not None:\n        params[\"agent3_max_turns\"] = n\n\n    ids = split(ticket_ids)\n    if ids:\n        params[\"ticket_ids\"] = ids\n\n    params = {k: v for k, v in params.items() if v not in (\"\", None, [])}\n\n    if not params.get(\"work_dir\"):\n        raise ValueError(\"work_dir 为空：run 模式需要业务代码根目录或多个指定代码仓路径\")\n\n    return {\n        \"result\": json.dumps(params, ensure_ascii=False),\n        \"defect_batch_path\": batch_path,\n        \"workspace_root\": root_dir,\n    }\n"
+        code_language: python3
+        outputs:
+          defect_batch_path:
+            children: null
+            type: string
+          result:
+            children: null
+            type: string
+          workspace_root:
+            children: null
+            type: string
+        selected: false
+        title: 组装参数（run / resume）
+        type: code
+        variables:
+        - value_selector:
+          - '1001'
+          - mode
+          value_type: string
+          variable: mode
+        - value_selector:
+          - '1001'
+          - artifact_dir
+          value_type: string
+          variable: artifact_dir
+        - value_selector:
+          - '1001'
+          - defect_batch
+          value_type: string
+          variable: defect_batch
+        - value_selector:
+          - '1001'
+          - work_dir
+          value_type: string
+          variable: work_dir
+        - value_selector:
+          - '1001'
+          - defect_id
+          value_type: string
+          variable: defect_id
+        - value_selector:
+          - '1001'
+          - feedback_text
+          value_type: string
+          variable: feedback_text
+        - value_selector:
+          - '1001'
+          - cartography_profile
+          value_type: string
+          variable: cartography_profile
+        - value_selector:
+          - '1001'
+          - ticket_ids
+          value_type: string
+          variable: ticket_ids
+        - value_selector:
+          - '1001'
+          - apply_fix
+          value_type: boolean
+          variable: apply_fix
+        - value_selector:
+          - '1001'
+          - trace_mode
+          value_type: string
+          variable: trace_mode
+        - value_selector:
+          - '1001'
+          - product_line
+          value_type: string
+          variable: product_line
+        - value_selector:
+          - '1001'
+          - repair_skill
+          value_type: string
+          variable: repair_skill
+        - value_selector:
+          - '1001'
+          - project_integrations
+          value_type: boolean
+          variable: project_integrations
+        - value_selector:
+          - '1001'
+          - agent3_max_turns
+          value_type: number
+          variable: agent3_max_turns
+      height: 52
+      id: '1002'
+      position:
+        x: 991.7142857142858
+        y: 373.79999999999995
+      positionAbsolute:
+        x: 991.7142857142858
+        y: 373.79999999999995
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        cases:
+        - case_id: 'true'
+          conditions:
+          - comparison_operator: is
+            id: 1a7036b0-4ee6-424d-9f41-2bff55a6f8f4
+            value: run
+            varType: string
+            variable_selector:
+            - '1001'
+            - mode
+          id: 'true'
+          logical_operator: and
+        selected: false
+        title: 是否首轮
+        type: if-else
+      height: 124
+      id: '1010'
+      position:
+        x: 1408
+        y: 346.4666666666667
+      positionAbsolute:
+        x: 1408
+        y: 346.4666666666667
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        agent_id: 4a791564-0550-4eb2-bd68-622d7960bcf7
+        agent_name: 【框架】缺陷初步处理agent-1124
+        context: '把这份缺陷导出转成 defect-batch.json，供下游缺陷修复流程使用。
+
+          导出文件：$OUT 目录下的 CSV，文件名取上一步结构化输出 {{#1793693493749.structured_data#}} 的 defectFileName 字段（逐字符一致）
+
+          输出到：{{#1002.defect_batch_path#}}
+
+          业务代码根/多仓公共工作区（仅用于命名空间派生，不要读代码）：{{#1002.workspace_root#}}
+
+          完成后只回一句话：总票数、漏斗、终态文件路径。'
+        goal: 缺陷初筛：CSV → defect-batch.json
+        input_files: []
+        selected: false
+        structured_output_enabled: false
+        title: 缺陷初筛
+        type: local-agent
+      height: 108
+      id: '1011'
+      position:
+        x: 1770
+        y: 283.76666666666665
+      positionAbsolute:
+        x: 1770
+        y: 283.76666666666665
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        agent_id: 4f2f6f89-fdbe-4615-b434-ecfee5877f1a
+        agent_name: 【框架】缺陷分析修复agent-1124
+        context: '{{#1002.result#}}'
+        goal: 缺陷分析修复
+        input_files: []
+        selected: false
+        structured_output_enabled: false
+        title: 缺陷修复（首轮）
+        type: local-agent
+      height: 108
+      id: '1012'
+      position:
+        x: 2112
+        y: 301.76666666666665
+      positionAbsolute:
+        x: 2112
+        y: 301.76666666666665
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        agent_id: 4f2f6f89-fdbe-4615-b434-ecfee5877f1a
+        agent_name: 【框架】缺陷分析修复agent-1124
+        context: '{{#1002.result#}}'
+        goal: 缺陷分析修复
+        input_files: []
+        selected: false
+        structured_output_enabled: false
+        title: 缺陷修复（续跑）
+        type: local-agent
+      height: 108
+      id: '1013'
+      position:
+        x: 1770
+        y: 474.76666666666665
+      positionAbsolute:
+        x: 1770
+        y: 474.76666666666665
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        outputs:
+        - value_selector:
+          - '1793693493749'
+          - structured_data
+          value_type: object
+          variable: file
+        - value_selector:
+          - '1012'
+          - output_files
+          value_type: array[object]
+          variable: output_files
+        - value_selector:
+          - '1001'
+          - artifact_dir
+          value_type: string
+          variable: artifact_dir
+        selected: false
+        title: 结束（首轮）
+        type: end
+      height: 140
+      id: '1014'
+      position:
+        x: 2454
+        y: 303.76666666666665
+      positionAbsolute:
+        x: 2454
+        y: 303.76666666666665
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        outputs:
+        - value_selector:
+          - '1013'
+          - output_files
+          value_type: array[object]
+          variable: output_files
+        - value_selector:
+          - '1001'
+          - artifact_dir
+          value_type: string
+          variable: artifact_dir
+        selected: false
+        title: 结束（续跑）
+        type: end
+      height: 114
+      id: '1015'
+      position:
+        x: 2112
+        y: 489.76666666666665
+      positionAbsolute:
+        x: 2112
+        y: 489.76666666666665
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        code: "def main(defect_limit: str = \"\") -> dict:\n    raw = \"\" if defect_limit is None else str(defect_limit).strip()\n    if not raw:\n        return {\"count_instruction\": \"不限制数量，导出全部符合条件的缺陷\"}\n    try:\n        value = float(raw)\n    except ValueError:\n        raise ValueError(\"拉取缺陷数量必须是正整数，或留空表示全量\")\n    if not value.is_integer() or value < 1:\n        raise ValueError(\"拉取缺陷数量必须是 >= 1 的整数，或留空表示全量\")\n    return {\"count_instruction\": f\"只选取 {int(value)} 条同测试模块的缺陷导出\"}\n"
+        code_language: python3
+        outputs:
+          count_instruction:
+            children: null
+            type: string
+        selected: false
+        title: 拉取数量指令
+        type: code
+        variables:
+        - value_selector:
+          - '1001'
+          - defect_limit
+          value_type: number
+          variable: defect_limit
+      height: 52
+      id: '1020'
+      position:
+        x: 515
+        y: 230
+      positionAbsolute:
+        x: 515
+        y: 230
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    viewport:
+      x: 365.0472053728521
+      y: 81.82255011240855
+      zoom: 0.5305007982786402
+  rag_pipeline_variables: []
