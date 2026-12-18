@@ -499,3 +499,61 @@ def test_repair_usage_combines_retries_without_edit():
     assert combined.readCalls == 4 and combined.shellEditCalls == 1
     assert combined.plus(edit).afterLastEditMs == 10
     assert wait.plus(wait).firstEditMs is None
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_recover_changed_line_from_current_diff_only(tmp_path, monkeypatch, native):
+    """01009: the report copied the JS expression but omitted the Vue attribute quote."""
+    from bugfix_platform.sdk.fix import target_review_gap
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "stub")
+    monkeypatch.setenv("BUGFIX_FIX_SCHEMA", "1" if native else "0")
+    changed = 'border: leftBarBorder, transition: transitionWidth}"'
+    diff = '@@ -43 +43 @@\n-  border: leftBarBorder, transaction: transitionWidth}"\n+  ' + changed
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        report = {"semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+                  "targetQuote": "show error toast", "semanticReview": "Restores the transition on reset."}
+        if len(calls) == 1:
+            report["changedLine"] = changed[:-1]
+        else:
+            assert options["tools"] == [] and options["resume"] == "original"
+            assert "[A1] +  " + changed in prompt and "[D1] -" in prompt
+            assert "omitted the final character" in prompt
+            if native:
+                assert "changedLineRef" in options["output_format"]["schema"]["properties"]
+                assert "changedLineRef" not in calls[0]["output_format"]["schema"]["properties"]
+            report["changedLineRef"] = "A1"
+        yield SimpleNamespace(session_id="original", is_error=False, result="" if native else json.dumps(report),
+                              structured_output=report if native else None)
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(work_dir=str(tmp_path), worktree_path=str(tmp_path),
+                                       ticket=_ticket(), analysis={}, review_diff=lambda: diff))
+    assert result.ok and len(calls) == 2
+    assert result.payload["changedLine"] == changed
+    assert not target_review_gap(_ticket(), result.payload, diff)
+    assert target_review_gap(_ticket(), result.payload, diff.replace("transition:", "opacity:"))
+
+
+def test_recovery_refs_exclude_metadata_context_and_truncated_changes():
+    from bugfix_platform.sdk.fix import _numbered_diff, _parse_semantic_review, target_review_gap
+
+    diff = ("--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-old();\n+fixed();\n context\n+}\n"
+            "diff --git a/b.js b/b.js\n--- a/b.js\n+++ b/b.js\n@@ -1 +1 @@\n-other();\n+second();\n"
+            "+" + "x" * 16000 + "\n+hidden();")
+    excerpt, refs = _numbered_diff(diff)
+    assert refs == {"D1": "old();", "A1": "fixed();", "D2": "other();", "A2": "second();"}
+    assert len(excerpt) <= 16000 and "hidden" not in excerpt
+    report = {"semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+              "targetQuote": "show error toast", "semanticReview": "reason", "changedLineRef": "D2"}
+    assert _parse_semantic_review([json.dumps(report)], refs)["changedLine"] == "other();"
+    assert "changedLine" not in _parse_semantic_review([json.dumps(report)])
+    for ref in ("A3", "unknown", ["A1"], "D1"):
+        invalid = dict(report, changedLineRef=ref, changedLine="fixed();")
+        review = _parse_semantic_review([json.dumps(invalid)], refs)
+        assert "changedLine" in target_review_gap(_ticket(), review, diff)
+    wrong = _parse_semantic_review([json.dumps(dict(report, targetQuote="unrelated"))], refs)
+    assert "targetQuote" in target_review_gap(_ticket(), wrong, diff)
