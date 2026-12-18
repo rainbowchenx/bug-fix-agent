@@ -97,7 +97,10 @@ def main(argv: list[str] | None = None) -> int:
         help="使用 SDK 调查并分析已准备的缺陷批次",
         description="产品线和筛选模式从批次读取。Agent-2 和 Agent-3 固定使用 SDK。",
     )
-    run_p.add_argument("--work-dir", required=True, metavar="DIR", help="业务仓库或多仓工作目录")
+    run_p.add_argument(
+        "--work-dir", required=True, action="append", metavar="DIR",
+        help="业务仓库或多仓工作目录；electron_node 可重复指定多个代码仓",
+    )
     # Old batch guards are still checked. Explicit offline jobs must never turn into paid runs.
     run_p.add_argument("--product-line", help=argparse.SUPPRESS)
     run_p.add_argument("--posture", choices=["alpha", "beta"], help=argparse.SUPPRESS)
@@ -260,9 +263,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from bugfix_platform.workflow import run_three_agent_workflow
 
+    work_dir_values = args.work_dir or []
+    work_dir = work_dir_values[0] if len(work_dir_values) == 1 else work_dir_values
     with trace_output(args.trace_mode) as display:
         result = run_three_agent_workflow(
-            work_dir=args.work_dir,
+            work_dir=work_dir,
             product_line=args.product_line,
             defect_batch=args.defect_batch,
             posture=args.posture,

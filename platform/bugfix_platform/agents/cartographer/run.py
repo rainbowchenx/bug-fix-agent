@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from bugfix_platform.module_hints import load_module_bindings
+from bugfix_platform.project_guidance import find_claude_documents, render_claude_guidance
 from bugfix_platform.agents.cartographer.architecture import (
     attach_spec_pointers,
     map_architecture,
@@ -56,6 +57,7 @@ def run_cartographer(
     resume_dir: Optional[str | Path] = None,
     project_integrations: bool = False,
     ticket_ids: Optional[Sequence[str]] = None,
+    repo_paths: Optional[Sequence[str]] = None,
 ) -> CodeKnowledge:
     """Agent-2 公开入口：产出供 Agent-3 消费的 ``code-knowledge``。
 
@@ -88,8 +90,10 @@ def run_cartographer(
     started = time.monotonic()
     work_dir = str(work_dir)
     profile: CartographyProfile = normalize_cartography_profile(cartography_profile)
-    # 1) 扫描目标 workDir 结构（支持多根 monorepo）。
-    repo_roots = discover_repo_roots(work_dir)
+    # 1) 扫描目标 workDir 结构（支持多根 monorepo / electron_node 显式多仓）。
+    repo_roots = discover_repo_roots(work_dir, selected=repo_paths)
+    claude_documents = find_claude_documents(work_dir, repo_roots)
+    claude_guidance = render_claude_guidance(claude_documents, repo_roots)
     # 文件表只建一次：detect（判 TS）与 match（打分）共用，慢盘上少走一趟盘。
     files_by_root = {
         rr.path: _walk_files(Path(work_dir) / rr.path) for rr in repo_roots
@@ -101,7 +105,7 @@ def run_cartographer(
         hints = [f"caller:{profile}", *hints]
         tech = dict(tech)
         tech["notes"] = f"profile={profile} (caller-supplied)"
-    conventions = read_conventions(work_dir, repo_roots)
+    conventions = read_conventions(work_dir, repo_roots, documents=claude_documents)
     injected = discover_cartography_skills(work_dir, repo_roots, extra_skill_dirs)
     bound_skills, atlas_entries = _bind_injected_skills(
         work_dir, conventions, injected
@@ -152,11 +156,11 @@ def run_cartographer(
         else f"{mapped.summary} across {len(repo_roots)} repo root(s)"
     )
     # 改码后必须通过的检查命令：程序先发现并在源仓上试跑一次，结果随地图交给模型校准。
-    repo_paths = [Path(work_dir) / rr.path for rr in repo_roots]
+    repo_dirs = [Path(work_dir) / rr.path for rr in repo_roots]
     trial_started = time.monotonic()
     micro = profile == "micro_frontend"
     commands = trial_run(
-        work_dir, detect_verify_commands(work_dir, repo_paths, micro_frontend=micro),
+        work_dir, detect_verify_commands(work_dir, repo_dirs, micro_frontend=micro),
         micro_frontend=micro,
     )
     trial_seconds = time.monotonic() - trial_started
@@ -209,7 +213,8 @@ def run_cartographer(
             injected_skills=tuple(injected),
             codegraph=cg_status,
             artifact_dir=persist_root,
-        project_mcp=load_project_mcp(work_dir, repo_roots, full_access=project_integrations),
+            project_mcp=load_project_mcp(work_dir, repo_roots, full_access=project_integrations),
+            project_guidance=claude_guidance,
         )
     import os
     if use_sdk:

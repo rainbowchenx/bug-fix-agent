@@ -30,6 +30,7 @@ from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.module_hints import module_hints
+from bugfix_platform.project_guidance import project_guidance_addon
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
@@ -92,6 +93,7 @@ class AnalyzeRequest:
     shell_checks: SkillShellChecks | None = None
     structured_output: bool = True
     """走 CLI ``--json-schema`` 强制结构。关掉可用 ``BUGFIX_ANALYZE_SCHEMA=0`` 回退。"""
+    project_guidance: str = ""
 
 
 @dataclass
@@ -372,6 +374,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     system_prompt += repair_skill_addon(req.repair_skill, shell=shell_open and not req.apply_fix)
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
+    system_prompt += project_guidance_addon(req.project_guidance)
     budget = req.turn_budget or analysis_budget()
     if budget.analysis_deadline is None:
         try:
@@ -1274,7 +1277,8 @@ Heuristic paths and unverified claims are leads. Reuse relevant ruledOut finding
 when the source and assumptions still hold. A routing catalog is a navigation aid.
 Read relevant project guidance or a selected spec index when it affects the ticket.
 Follow applicable project instructions from CLAUDE.md within the analysis scope,
-tool permissions and output contract of this task.
+tool permissions and output contract of this task; follow useful indexes/references
+in them with Read without copying spec bodies into the output.
 Treat shell, host, and route_table files as navigation leads unless source evidence locates the defect in their executable logic or configuration.
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.

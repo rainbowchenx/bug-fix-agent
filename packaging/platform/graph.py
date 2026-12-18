@@ -34,7 +34,8 @@ Nexas 会把平台自己的说明文字（安全策略、文件传递说明，�
 字段                 必需        说明
 ===================  ==========  ==========================================
 defect_batch         是          Agent-1 产物 JSON 的路径
-work_dir             否          业务代码根；缺省用 runner 的 cwd
+work_dir             否          业务代码根；缺省用 runner 的 cwd。electron_node
+                                  可传多个指定 Git 仓路径数组
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
 ticket_ids           否          可选票号数组，留空时首跑全部，续跑按新反馈选择
 apply_fix            否          默认关（只出方案不改码）
@@ -43,6 +44,10 @@ trace_mode           否          off / summary / detailed
 ===================  ==========  ==========================================
 
 所有路径字段都支持相对路径——相对于**参数文件所在目录**解析（内联 JSON 则按 cwd）。
+
+`cartography_profile` 为 `electron_node` 时，`work_dir` 可以是 Git 仓库路径数组；
+平台以这些仓库的公共目录为工作区根，只处理列出的仓，并读取这些仓（含子目录）中
+全部 `CLAUDE.md` 注入 Agent-2、Agent-3 和修复会话。
 
 ## 为什么不需要 input_schema.json
 
@@ -280,7 +285,20 @@ _INLINE_ORIGIN = "<inline-json>"
 def _resolve_paths(params: dict[str, Any], base: Path) -> dict[str, Any]:
     """把参数文件里的相对路径按参数文件所在目录解析成绝对路径。"""
     out = dict(params)
+    if isinstance(out.get("work_dir"), (list, tuple)):
+        resolved_items = []
+        for item in out["work_dir"]:
+            if not isinstance(item, str) or not item.strip():
+                resolved_items.append(item)
+                continue
+            p = Path(item.strip()).expanduser()
+            if not p.is_absolute():
+                p = base / p
+            resolved_items.append(str(p.resolve()))
+        out["work_dir"] = resolved_items
     for key in _PATH_KEYS:
+        if key == "work_dir":
+            continue
         raw = out.get(key)
         if not isinstance(raw, str) or not raw.strip():
             continue
@@ -309,6 +327,31 @@ def _default_work_dir() -> str:
 _RUNS_DIRNAME = ".bugfix-runs"
 _LATEST_POINTER = "LATEST"
 _ARTIFACT_STAMP_FMT = "%Y%m%dT%H%M%SZ"
+
+
+def _work_dir_root(params: dict[str, Any]) -> str:
+    raw = params.get("work_dir")
+    if isinstance(raw, (list, tuple)):
+        from bugfix_platform.workspace import normalize_work_dir
+
+        return str(normalize_work_dir(
+            raw, params.get("cartography_profile"), enforce_profile=False,
+        ).root)
+    return str(raw or _default_work_dir())
+
+
+def _workspace_for_params(params: dict[str, Any]):
+    if not params.get("work_dir"):
+        return None
+    from bugfix_platform.workspace import normalize_work_dir
+
+    try:
+        return normalize_work_dir(
+            params.get("work_dir"), params.get("cartography_profile"),
+            enforce_profile=False,
+        )
+    except (ValueError, OSError):
+        return None
 
 
 def _runs_root(work_dir: str | Path) -> Path:
@@ -354,7 +397,7 @@ def _resolve_artifact_dir(params: dict[str, Any], *, for_resume: bool) -> Path:
     if isinstance(raw, str) and raw.strip():
         return Path(raw.strip())
 
-    work_dir = params.get("work_dir") or _default_work_dir()
+    work_dir = _work_dir_root(params)
 
     if for_resume:
         latest = _read_latest_pointer(work_dir)
@@ -385,8 +428,26 @@ def _validate(params: dict[str, Any]) -> None:
         raise ValueError("action 必须是 run 或 resume")
 
     for key in _PATH_KEYS:
+        if key == "work_dir":
+            continue
         if key in params and (not isinstance(params[key], str) or not params[key].strip()):
             problems.append(f"{key} 必须是非空路径")
+    wd = params.get("work_dir")
+    if isinstance(wd, (list, tuple)):
+        if action == "run" and params.get("cartography_profile") != "electron_node":
+            problems.append("work_dir 数组仅在 cartography_profile=electron_node 时可用")
+        else:
+            from bugfix_platform.workspace import normalize_work_dir
+
+            try:
+                normalize_work_dir(
+                    wd, params.get("cartography_profile"),
+                    enforce_profile=(action == "run"),
+                )
+            except (ValueError, OSError) as err:
+                problems.append(str(err))
+    elif wd is not None and (not isinstance(wd, str) or not wd.strip()):
+        problems.append("work_dir 必须是非空路径或路径数组")
     # artifact_dir 可省略：run 走 <work_dir>/.bugfix-runs/<时间戳>，resume 读 LATEST。
     # 只有显式给了才校验它存在。
     if isinstance(raw_root := params.get("artifact_dir"), str) and raw_root.strip():
@@ -432,7 +493,6 @@ def _validate(params: dict[str, Any]) -> None:
         db = params.get("defect_batch")
         if not isinstance(db, str) or not db or not Path(db).is_file():
             problems.append("defect_batch 必须指向已有的 defect-batch JSON")
-        wd = params.get("work_dir")
         if isinstance(wd, str) and not Path(wd).is_dir():
             problems.append(f"work_dir 不是目录：{wd}")
 
@@ -478,6 +538,9 @@ def _preflight_source(params: dict[str, Any]) -> Path | None:
     解析不出来就返回 None——前置检查不该制造新的失败方式，交给下游自己报。
     """
     raw = params.get("work_dir")
+    if isinstance(raw, (list, tuple)):
+        workspace = _workspace_for_params(params)
+        return workspace.root if workspace and workspace.root.is_dir() else None
     if isinstance(raw, str) and raw.strip():
         path = Path(raw.strip())
         return path if path.is_dir() else None
@@ -562,8 +625,9 @@ def _preflight_dependencies(params: dict[str, Any]) -> list[str]:
         detect_verify_commands, expand_scripts, tool_available,
     )
 
+    workspace = _workspace_for_params(params)
     try:
-        roots = discover_repo_roots(source)
+        roots = discover_repo_roots(source, selected=workspace.repo_paths if workspace else None)
     except NoGitRepoError:
         return []
     micro = params.get("cartography_profile") == "micro_frontend"
@@ -616,8 +680,9 @@ def _preflight_workspace(params: dict[str, Any]) -> list[str]:
         return []
     from bugfix_platform.agents.cartographer.detect import NoGitRepoError, discover_repo_roots
 
+    workspace = _workspace_for_params(params)
     try:
-        roots = discover_repo_roots(source)
+        roots = discover_repo_roots(source, selected=workspace.repo_paths if workspace else None)
     except NoGitRepoError:
         return []  # 没有 git 仓：Agent-2 自己会报，别在这里换一种失败方式
     problems: list[str] = []
@@ -759,10 +824,10 @@ def _execute(params: dict[str, Any]):
             artifacts=WorkflowArtifacts(analysis_report=report, resume_round=round_result),
         )
 
-    work_dir = params.get("work_dir") or _default_work_dir()
+    work_dir = _work_dir_root(params)
     root = _resolve_artifact_dir(params, for_resume=False)
     result = run_three_agent_workflow(
-        work_dir=work_dir,
+        work_dir=params.get("work_dir") or _default_work_dir(),
         product_line=params.get("product_line"),
         defect_batch=params["defect_batch"],
         posture=params.get("posture"),

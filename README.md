@@ -340,6 +340,8 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
   --out-dir ./out --apply-fix
 ```
 
+`electron_node` 项目有多个代码仓时，参数文件的 `work_dir` 可填写仓库路径数组，或命令行重复 `--work-dir` 指定多个 Git 仓。平台以公共工作区根解析这些仓，并读取所选仓（含子目录）的全部 `CLAUDE.md` 注入 Agent-2、Agent-3 和修复会话；模型可按其中的索引继续读取相关规范/文档。配置位于公共工作目录下的 `.bugfix/modules.json` 时按原有方式生效。
+
 一次启动即可无人值守运行。示例中的 `--apply-fix` 授权 Agent-3 在隔离分支改码。省略它会保留只分析模式。运行期间无需回答问题或选择技术方案。
 
 - **信息不足时只停当前票。** Agent-2 结合票面、附件和项目规则判断能否确定修复目标。缺少关键事实就记录缺口及影响，Agent-3 保留为 `needs_ticket_info`，其余票继续。仅缺少某个可选字段时仍可使用现有证据。后续补充事实可单独续跑。

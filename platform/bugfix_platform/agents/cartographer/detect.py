@@ -4,8 +4,10 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Sequence
 
 from bugfix_contracts.code_knowledge import CartographyProfile, RepoRoot, SpecEntry
+from bugfix_platform.project_guidance import find_claude_documents
 
 _ALLOWED_PROFILES = {"electron_node", "micro_frontend", "device_web", "unknown"}
 
@@ -44,17 +46,42 @@ def is_git_repo(path: str | Path) -> bool:
     return False
 
 
-def discover_repo_roots(work_dir: str | Path) -> list[RepoRoot]:
+def discover_repo_roots(
+    work_dir: str | Path, selected: Sequence[str] | None = None,
+) -> list[RepoRoot]:
     """只认 git 仓根：``workDir`` 自身，或其**直接子目录**里带 ``.git`` 的项。
 
     - 命中 ``workDir`` 自身为仓 → 只返回 ``.``（不再把子目录升成根；微前端
       submodule 的 ``.git`` 因此不会炸成几十个 repoRoots）。
     - ``workDir`` 是壳、下面并列多个仓（led）→ 每个子仓一条。
+    - 入参给了 ``selected`` 时只接受这些显式代码仓路径（electron_node 多仓）。
     - ``package.json`` / ``pyproject.toml`` 不再当仓的代理判据（只服务
       techStack / fingerprint）。
     - 一个 git 都没有 → :class:`NoGitRepoError`，禁止回落 ``['.']``。
     """
     root = Path(work_dir)
+    if selected is not None:
+        found: list[RepoRoot] = []
+        seen: set[str] = set()
+        for raw in selected:
+            relative = str(raw).replace("\\", "/").strip()
+            rel_path = Path(relative)
+            if not relative or rel_path.is_absolute() or ".." in rel_path.parts:
+                raise NoGitRepoError(f"invalid selected repo path: {raw!r}")
+            if relative in seen:
+                continue
+            repo = root / rel_path
+            if not repo.is_dir() or not is_git_repo(repo):
+                raise NoGitRepoError(
+                    f"selected repo is not a Git repository under workDir {root}: {relative}"
+                )
+            seen.add(relative)
+            found.append(
+                RepoRoot(path=rel_path.as_posix(), gitHead=_git_head(repo), fingerprint=_fingerprint(repo))
+            )
+        if found:
+            return found
+        raise NoGitRepoError(f"no selected Git repositories found under workDir {root}")
     if is_git_repo(root):
         return [
             RepoRoot(path=".", gitHead=_git_head(root), fingerprint=_fingerprint(root))
@@ -298,7 +325,12 @@ def detect_cartography_profile(
     )
 
 
-def read_conventions(work_dir: str | Path, repo_roots: list[RepoRoot]) -> dict:
+def read_conventions(
+    work_dir: str | Path,
+    repo_roots: list[RepoRoot],
+    *,
+    documents: Sequence[tuple[str, str]] | None = None,
+) -> dict:
     root = Path(work_dir)
     from_claude: list[str] = []  # 契约保留字段；不再填 CLAUDE.md 截取
     from_rules: list[str] = []
@@ -306,6 +338,8 @@ def read_conventions(work_dir: str | Path, repo_roots: list[RepoRoot]) -> dict:
     entries: list[SpecEntry] = []
     code_graph = False
     framework_id = "unknown"
+    docs = list(documents) if documents is not None else find_claude_documents(root, repo_roots)
+    covered_docs: set[str] = set()
 
     for rr in repo_roots:
         abs_path = root / rr.path
@@ -321,23 +355,23 @@ def read_conventions(work_dir: str | Path, repo_roots: list[RepoRoot]) -> dict:
             except OSError:
                 pass
 
-        claude = abs_path / "CLAUDE.md"
-        if claude.exists():
-            entries.append(SpecEntry(path=f"{rr.path}/CLAUDE.md".replace("./", ""), kind="guide", source="repo_root"))
-            try:
-                text = claude.read_text(encoding="utf-8")
-                # 只取判据，不抄正文：产物里带 CLAUDE.md 截取就是 30 行标题+首句的噪声，
-                # 对定位零贡献。文件本身记在 specAtlas.entries 里，要读的人按路径读原文。
-                if re.search(r"codegraph|code.?graph", text, re.I):
-                    code_graph = True
-                if re.search(r"superpowers", text, re.I):
-                    framework_id = "superpowers"
-                elif re.search(r"openspec", text, re.I):
-                    framework_id = "openspec"
-                elif re.search(r"trellis", text, re.I):
-                    framework_id = "trellis"
-            except OSError:
-                pass
+        prefix = "" if rr.path in (".", "") else rr.path.replace("\\", "/").strip("/") + "/"
+        repo_docs = [(rel, text) for rel, text in docs if not prefix or rel == prefix.rstrip("/") or rel.startswith(prefix)]
+        for rel, _text in repo_docs:
+            entries.append(SpecEntry(path=rel, kind="guide", source="repo_root"))
+            covered_docs.add(rel)
+        if repo_docs:
+            text = "\n".join(text for _rel, text in repo_docs)
+            # 只取判据，不抄正文：产物里带 CLAUDE.md 截取就是 30 行标题+首句的噪声，
+            # 对定位零贡献。文件本身记在 specAtlas.entries 里，要读的人按路径读原文。
+            if re.search(r"codegraph|code.?graph", text, re.I):
+                code_graph = True
+            if re.search(r"superpowers", text, re.I):
+                framework_id = "superpowers"
+            elif re.search(r"openspec", text, re.I):
+                framework_id = "openspec"
+            elif re.search(r"trellis", text, re.I):
+                framework_id = "trellis"
 
         skills_dir = abs_path / ".claude" / "skills"
         if skills_dir.is_dir():
@@ -369,6 +403,28 @@ def read_conventions(work_dir: str | Path, repo_roots: list[RepoRoot]) -> dict:
             if framework_id == "unknown":
                 framework_id = "trellis"
             _append_trellis_entries(abs_path, rr, entries)
+
+    root_trellis = root / ".trellis" / "spec"
+    if root_trellis.is_dir() and not any(
+        (root / rr.path).resolve() == root.resolve() for rr in repo_roots
+    ):
+        if framework_id == "unknown":
+            framework_id = "trellis"
+        _append_trellis_entries(root, RepoRoot(path="."), entries)
+
+    orphan_docs = [(rel, text) for rel, text in docs if rel not in covered_docs]
+    for rel, _text in orphan_docs:
+        entries.append(SpecEntry(path=rel, kind="guide", source="repo_root"))
+    if orphan_docs:
+        text = "\n".join(text for _rel, text in orphan_docs)
+        if re.search(r"codegraph|code.?graph", text, re.I):
+            code_graph = True
+        if re.search(r"superpowers", text, re.I):
+            framework_id = "superpowers"
+        elif re.search(r"openspec", text, re.I):
+            framework_id = "openspec"
+        elif re.search(r"trellis", text, re.I):
+            framework_id = "trellis"
 
     return {
         "fromClaudeMd": from_claude,

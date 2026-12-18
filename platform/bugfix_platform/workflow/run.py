@@ -72,7 +72,7 @@ class ThreeAgentWorkflowResult:
 
 def run_three_agent_workflow(
     *,
-    work_dir: str | Path,
+    work_dir: str | Path | Sequence[str | Path],
     defect_batch: DefectBatchInput,
     product_line: str | None = None,
     posture: Literal["alpha", "beta"] | None = None,
@@ -111,6 +111,17 @@ def run_three_agent_workflow(
     - ``on_update``：每帧流式 state（供 HTTP 刷新 stage）。
     """
     # --- 预检（不过图，直接失败关闭） ---
+    try:
+        from bugfix_platform.workspace import normalize_work_dir
+
+        workspace = normalize_work_dir(work_dir, cartography_profile, enforce_profile=True)
+    except (ValueError, OSError) as err:
+        return ThreeAgentWorkflowResult(
+            ok=False,
+            stage="agent2",
+            error=f"invalid work_dir: {err}",
+        )
+    work_dir = workspace.root
     try:
         batch = load_defect_batch(defect_batch)
         selected = ticket_selection(ticket_ids, batch=batch)
@@ -171,6 +182,8 @@ def run_three_agent_workflow(
         initial["agent3_mcp_tools"] = list(agent3_mcp_tools)
     if artifact_dir is None:
         artifact_dir = default_artifact_dir(work_dir)
+    if workspace.repo_paths:
+        initial["repo_paths"] = list(workspace.repo_paths)
     initial["artifact_dir"] = str(artifact_dir)
     if resume_dir is not None:
         initial["resume_dir"] = str(resume_dir)

@@ -19,6 +19,7 @@ from bugfix_platform.sdk.acceptance import acceptance_guidance, acceptance_targe
 from bugfix_platform.sdk.credentials import guard_auth, has_credentials
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.billing import record_cost
+from bugfix_platform.project_guidance import project_guidance_addon
 from bugfix_platform.sdk.parse import cost_exhausted, message_text, parse_json_payload, unsupported_schema
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
@@ -55,6 +56,7 @@ class FixRequest:
     source_dir: str | None = None
     analysis_session_id: str | None = None
     review_diff: Callable[[], str] | None = None
+    project_guidance: str = ""
 
 
 @dataclass
@@ -168,6 +170,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     system_prompt += repair_skill_addon(req.repair_skill, shell=shell)
     if req.project_mcp.full_access:
         system_prompt += "\nUse the available project MCP tools and Claude Code plugins when relevant. Keep repairs in the supplied isolated worktree."
+    system_prompt += project_guidance_addon(req.project_guidance)
     texts: list[str] = []
     usage = RepairUsage()
 

@@ -75,6 +75,8 @@ def _identity(req: CartographyRequest, *, exclude_dirs: frozenset[Path] = frozen
         "profile": req.baseline.cartographyProfile,
         "protocol": INVESTIGATION_PROTOCOL,
         **({"projectIntegrations": True} if req.project_mcp.full_access else {}),
+        **({"claudeGuidanceDigest": hashlib.sha256(req.project_guidance.encode()).hexdigest()}
+         if req.project_guidance else {}),
         "navigation": {
             "architecture": req.baseline.architecture.model_dump(),
             "conventions": req.baseline.conventions.model_dump(),

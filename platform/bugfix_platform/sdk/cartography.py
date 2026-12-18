@@ -19,6 +19,7 @@ from bugfix_platform.sdk.parse import budget_exhausted, message_text
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.sdk.runtime_profile import modality_error
 from bugfix_platform.module_hints import module_hints
+from bugfix_platform.project_guidance import project_guidance_addon
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, screenshot_ref, ticket_screenshots
 from bugfix_platform.sdk.shell import (
     SHELL_TOOL_PATTERN, SHELL_TOOLS, is_shell_tool, shell_command, shell_command_allowed,
@@ -154,6 +155,7 @@ class CartographyRequest:
     input_digest: str = ""
     project_mcp: ProjectMcp = field(default_factory=ProjectMcp)
     module_focus: tuple[tuple[str, int], ...] = ()
+    project_guidance: str = ""
 
 
 @dataclass
@@ -358,6 +360,7 @@ def query_cartography(
             "\nUse the available project MCP tools and Claude Code plugins when relevant. "
             "Configured MCP services may be remote. Keep repository analysis read-only."
         )
+    system_prompt += project_guidance_addon(req.project_guidance)
     max_turns = resolve_cartography_max_turns(
         req.max_turns, ticket_count=len(prompt_pairs)
     )
@@ -797,7 +800,9 @@ How to work:
    Overlay skills have HIGHEST PRIORITY over package SOP on read order, layout, aliases.
 2) Thicken architecture (entryPoints, route/business modules, runtime shape).
    Prefer CodeGraph explore for module/symbol maps; catalog files next.
-   Do not walk the whole repo file-by-file. Do not read trellis/spec bodies.
+   Do not walk the whole repo file-by-file. Follow CLAUDE.md indexes to read only the
+   relevant spec/guide files when they affect localization; never copy spec bodies into
+   entries, notes, or conventions.
 3) Triage the bounded matchPoolTickets group. Cap 3 real paths
    per ticket; 0 is valid — do not pad. Empty is better than a wrong path or
    sibling stubs (mixin.js / isapi.js with no logic).

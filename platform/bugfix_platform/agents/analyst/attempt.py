@@ -92,6 +92,7 @@ class TicketAttemptInputs:
     branch_name: str | None = None
     probe_cache: dict = field(default_factory=dict)
     persistence_seconds: float = 0.0
+    project_guidance: str = ""
 
 
 def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: InputRevision | None) -> list[str]:
@@ -419,6 +420,7 @@ def _run_matched_ticket(
             previous_attempt=previous_payload,
             artifact_dir=out_dir,
             shell_checks=shell_checks,
+            project_guidance=inputs.project_guidance,
         )
         read_refs = set()
         for probe in range(2):
@@ -566,6 +568,7 @@ def _run_matched_ticket(
                     resume_session_id=analyze_session or resume_session,
                     source_digest=None if drifted else snapshot.contentDigest,
                     tool_history=None if drifted else tool_history,
+                    project_guidance=inputs.project_guidance,
                     previous_attempt={
                         **previous_payload,
                         "closingPass": True,
@@ -783,6 +786,7 @@ def _run_matched_ticket(
                     turn_budget=turn_budget, parent_attempt_id=parent_attempt,
                     previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
                     targets=targets, source_dir=str(source), knowledge=code_knowledge, probe_cache=inputs.probe_cache,
+                    project_guidance=inputs.project_guidance,
                 )
                 snapshot = edit_snapshot
     if not edit_ready:
@@ -1135,6 +1139,7 @@ def _run_fix_loop(
     source_dir: str | None = None,
     knowledge: CodeKnowledge | None = None,
     probe_cache: dict | None = None,
+    project_guidance: str = "",
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
     repair_usage: SdkUsage | None = None
@@ -1247,6 +1252,7 @@ def _run_fix_loop(
             shell_checks=shell_checks,
             source_dir=source_dir,
             analysis_session_id=analysis_session_id if state["n"] == 1 else None,
+            project_guidance=project_guidance,
         )
         try:
             with turn_budget.measure("repair"):

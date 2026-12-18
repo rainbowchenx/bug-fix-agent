@@ -184,6 +184,8 @@ def create_three_agent_graph(
             call_kwargs["extra_skill_dirs"] = state["extra_skill_dirs"]
         if state.get("cartography_profile"):
             call_kwargs["cartography_profile"] = state["cartography_profile"]
+        if state.get("repo_paths"):
+            call_kwargs["repo_paths"] = state["repo_paths"]
         if state.get("project_integrations"):
             call_kwargs["project_integrations"] = True
         if state.get("artifact_dir"):

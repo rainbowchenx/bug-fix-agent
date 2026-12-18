@@ -74,7 +74,7 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 | 字段 | 用法 |
 |---|---|
 | `defect_batch` | 必填，指向 Agent-1 产出的 JSON 文件 |
-| `work_dir` | 默认使用 Nexas 配置的业务项目根 |
+| `work_dir` | 默认使用 Nexas 配置的业务项目根；`electron_node` 支持填写多个 Git 仓库路径数组（以公共目录为工作区根，只处理列出的仓，并读取这些仓含子目录的全部 `CLAUDE.md`） |
 | `cartography_profile` | 建议指定 `device_web`、`micro_frontend` 或 `electron_node`，帮助定位仓库。未指定时仍探测技术栈和验证命令 |
 | `apply_fix` | 设为 `true` 授权在隔离工作区改码。模板默认仅分析 |
 

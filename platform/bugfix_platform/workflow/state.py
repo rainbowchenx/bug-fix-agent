@@ -24,6 +24,8 @@ class ThreeAgentState(TypedDict):
 
     # --- 运行入参（invoke 时一次性写入） ---
     work_dir: str
+    repo_paths: NotRequired[list[str]]
+    """electron_node 多仓输入归一化后的显式代码仓相对路径。"""
     product_line: NotRequired[str | None]
     posture: NotRequired[Literal["alpha", "beta"] | None]
     open_mr: bool
