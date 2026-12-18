@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 
@@ -106,3 +106,20 @@ def normalize_work_dir(
         relative.append(rel.as_posix())
     return Workspace(common, tuple(relative))
 
+
+def checked_relative(value: str) -> Path:
+    path = Path(value.replace("\\", "/"))
+    if not path.parts or PureWindowsPath(value).anchor or ".." in path.parts:
+        raise ValueError(f"Repair target is outside the workspace: {value}")
+    return path
+
+
+def repo_file_matches(root: Path, repos: tuple[Path, ...], path: Path) -> set[Path]:
+    """Check exact paths only. Never infer ownership from a basename or a symlink escape."""
+    matches = set()
+    for repo in repos:
+        base = (root / repo).resolve()
+        file = base / path
+        if base.is_relative_to(root) and file.is_file() and file.resolve().is_relative_to(base):
+            matches.add(repo / path)
+    return matches

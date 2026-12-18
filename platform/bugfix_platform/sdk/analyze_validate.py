@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Collection, Optional
 
 from pydantic import ValidationError
@@ -147,6 +148,7 @@ def validate_analysis_candidate(
     architecture: Optional[dict[str, Any]] = None,
     apply_fix: bool = False,
     upstream: Optional[dict[str, dict[str, Any]]] = None,
+    repo_paths: tuple[Path, ...] = (),
 ) -> ValidationResult:
     """校验一份候选分析；失败时带字段级错误，成功时带回合并后的 payload。"""
     from bugfix_platform.sdk.analyze import _merge_with_routed
@@ -189,7 +191,7 @@ def validate_analysis_candidate(
     try:
         merged = _merge_with_routed(
             routed, normalized, work_dir=work_dir, architecture=architecture,
-            apply_fix=apply_fix, upstream=upstream,
+            apply_fix=apply_fix, upstream=upstream, repo_paths=repo_paths,
         )
     except (ValueError, TypeError, AttributeError) as err:
         return ValidationResult(

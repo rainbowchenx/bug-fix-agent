@@ -31,6 +31,7 @@ from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.module_hints import module_hints
 from bugfix_platform.project_guidance import project_guidance_addon
+from bugfix_platform.workspace import checked_relative, repo_file_matches
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
@@ -94,6 +95,7 @@ class AnalyzeRequest:
     structured_output: bool = True
     """走 CLI ``--json-schema`` 强制结构。关掉可用 ``BUGFIX_ANALYZE_SCHEMA=0`` 回退。"""
     project_guidance: str = ""
+    repo_paths: tuple[Path, ...] = ()
 
 
 @dataclass
@@ -531,7 +533,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             recovered = recover_analysis_fields(sections)
             if loc := recovered.pop("localization", None):
                 loc["candidates"] = [candidate for _, candidate in _sanitize_candidates(
-                    req.work_dir, loc["candidates"], req.architecture
+                    req.work_dir, loc["candidates"], req.architecture, req.repo_paths
                 )]
                 if loc["candidates"] or loc.get("notes"):
                     result.payload["localization"] = loc
@@ -741,6 +743,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         return validate_analysis_candidate(
             req.ticket, candidate, routed=req.routed, upstream_ids=upstream.keys(),
             work_dir=req.work_dir, architecture=req.architecture, apply_fix=req.apply_fix, upstream=upstream,
+            repo_paths=req.repo_paths,
         )
 
     def _reject(reason: str) -> AnalyzeResult:
@@ -1051,32 +1054,50 @@ def _is_catalog_path(rel: str, architecture: Optional[dict[str, Any]]) -> bool:
     return False
 
 
-def _candidate_exists(work_dir: str, candidate: dict[str, Any]) -> bool:
-    repo = candidate.get("repoPath") or "."
-    rel = Path(str(candidate.get("path") or ""))
-    root = Path(work_dir)
-    abs_path = root / repo / rel if repo not in (".", "") else root / rel
+def _existing_candidate(root: Path, candidate: dict[str, Any], repos: tuple[Path, ...]) -> dict | None:
+    """Recover a missing repo before filtering locations, without changing explicit references."""
     try:
-        return abs_path.resolve().is_file()
-    except OSError:
-        return False
+        path = checked_relative(str(candidate["path"]))
+        name = candidate.get("repoPath") or "."
+        owner = Path(".") if name == "." else checked_relative(str(name))
+        full = owner / path
+        if repos and not any(full.is_relative_to(repo) for repo in repos):
+            # A partial batch checkout cannot establish uniqueness.
+            if owner.parts or not all((root / repo).is_dir() for repo in repos):
+                return None
+            matches = repo_file_matches(root, repos, path)
+            if len(matches) != 1:
+                return None
+            full = matches.pop()
+            owner = next(repo for repo in repos if full.is_relative_to(repo))
+            candidate = {**candidate, "repoPath": owner.as_posix()}
+        base = next((repo for repo in repos if full.is_relative_to(repo)), owner)
+        boundary = (root / base).resolve()
+        if boundary.is_relative_to(root) and (root / full).is_file() and (root / full).resolve().is_relative_to(boundary):
+            return candidate
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
 
 
 def _sanitize_candidates(
     work_dir: Optional[str],
     candidates: list[Any],
     architecture: Optional[dict[str, Any]],
+    repo_paths: tuple[Path, ...] = (),
 ) -> list[tuple[int, dict[str, Any]]]:
     kept: list[tuple[int, dict[str, Any]]] = []
+    root = Path(work_dir).resolve() if work_dir else None
     for index, cand in enumerate(candidates, 1):
         if not isinstance(cand, dict) or not cand.get("path"):
             continue
-        if not work_dir:
+        if root is None:
             kept.append((index, cand))
             continue
-        rel = _work_rel(cand)
-        if not _candidate_exists(work_dir, cand):
+        cand = _existing_candidate(root, cand, repo_paths)
+        if cand is None:
             continue
+        rel = _work_rel(cand)
         candidate = dict(cand)
         if _is_catalog_path(rel, architecture):
             candidate["why"] = " ".join(filter(None, [candidate.get("why"), "Routing or host file. Confirm evidence of executable behavior here."]))
@@ -1154,6 +1175,7 @@ def _merge_with_routed(
     architecture: Optional[dict[str, Any]] = None,
     apply_fix: bool = False,
     upstream: Optional[dict[str, dict[str, Any]]] = None,
+    repo_paths: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     merged = dict(routed)
     merged.update(parsed)
@@ -1163,7 +1185,7 @@ def _merge_with_routed(
     loc = dict(merged.get("localization") or {})
     raw_cands = loc.get("candidates") or []
     if isinstance(raw_cands, list):
-        indexed = _sanitize_candidates(work_dir, raw_cands, architecture)
+        indexed = _sanitize_candidates(work_dir, raw_cands, architecture, repo_paths)
         kept = [candidate for _, candidate in indexed]
         if len(kept) != len(raw_cands) and isinstance(merged.get("rootCause"), dict):
             merged["rootCause"] = _remap_candidate_refs(merged["rootCause"], indexed)
@@ -1331,7 +1353,9 @@ Respect the current expected behavior, especially user-confirmed changes. Do not
 replace a confirmed removal requirement by fixing a different behavior. Separate
 incidental robustness findings from this ticket's causal claims. If requirements
 conflict, explain the conflict rather than changing the target.
-For an upstream location, include path and the verifiedReference evidenceId. The
+Use workspace-relative proposedFix.targetFiles including the repository directory in multi-repo
+workspaces. For localization use repoPath plus the path relative to that repository.
+For an upstream location, copy its path and evidenceId, omitting snippet and excerpt. The
 application supplies the quotation. If you cite the ID in a claim, you may omit
 its location entirely. Other localization candidates must include path and a
 verbatim 1–8 line snippet from a runtime-verified CodeGraph block,

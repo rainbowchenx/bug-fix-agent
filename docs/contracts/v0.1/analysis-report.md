@@ -52,9 +52,9 @@
 | Field | Notes |
 |---|---|
 | `ticket` | 单信息切片（title/module/tag/intent/obs/exp/steps…） |
-| `localization` | candidates + notes；可 `degradedSearch` |
+| `localization` | candidates + notes；可 `degradedSearch`。候选的 `repoPath` 相对工作目录，`path` 相对该仓。引用上游证据时优先给出 `evidenceId` 和原路径，避免重复抄写源码 |
 | `rootCause` | summary / ruledOut / openQuestions |
-| `proposedFix?` | summary / steps / targetFiles |
+| `proposedFix?` | summary / steps / targetFiles。目标文件相对于工作目录，多仓时包含仓库目录前缀，例如 `web/src/main.ts`。进入改码前平台会核对并补齐可唯一确定的路径 |
 | `patch?` | path / summary |
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
 | `analysisStatus` | 已筛除票为 `not_executed`。统计旧报告时按 blockers.kind 区分 excluded、duplicate、security 和 hard_reject，避免计为分析失败 |

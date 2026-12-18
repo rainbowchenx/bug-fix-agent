@@ -15,6 +15,7 @@ from textwrap import dedent
 from typing import Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
+from bugfix_platform.workspace import checked_relative, repo_file_matches
 from bugfix_platform.agents.analyst.attempt_store import AttemptStoreBusy
 from bugfix_platform.agents.analyst.batch_worktree import BatchJoinError, BatchStateError, BatchWorktree
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
@@ -211,21 +212,42 @@ def _with_local_attachments(ticket: BatchTicket, source: Path, work_dir: Path) -
     return ticket.model_copy(update={"attachmentRefs": refs})
 
 
-def _repair_targets(entry: dict[str, Any], analyzed_root: Path, source: Path) -> tuple[Path, ...]:
-    candidates: dict[str, Path] = {}
+def _repair_targets(
+    entry: dict[str, Any], analyzed_root: Path, source: Path, repos: tuple[Path, ...],
+    evidence_paths: tuple[Path, ...] = (),
+) -> tuple[Path, ...]:
+    """Resolve workspace targets before mounting repos. Never break ties by candidate order."""
+    candidates: dict[Path, set[Path]] = {}
     for candidate in (entry.get("localization") or {}).get("candidates") or []:
         if candidate.get("path"):
-            path = candidate["path"].replace(chr(92), "/")
-            candidates.setdefault(path, Path(candidate.get("repoPath") or ".") / path)
+            path = checked_relative(candidate["path"])
+            name = candidate.get("repoPath") or "."
+            repo = Path(".") if name == "." else checked_relative(str(name))
+            candidates.setdefault(path, set()).add(repo / path)
+
+    roots = (analyzed_root.resolve(), source.resolve())
     proposed = (entry.get("proposedFix") or {}).get("targetFiles") or ()
-    paths = [str(item).replace(chr(92), "/") for item in proposed]
+    paths = [checked_relative(item) for item in proposed] or list(candidates)
     targets = {}
-    for path in ([candidates.get(item, Path(item)) for item in paths] if paths else candidates.values()):
-        # allow relative repo paths in JSON, including new files, but no escapes
-        if path.is_absolute() or ".." in path.parts or any(
-            not (root / path).resolve().is_relative_to(root) for root in (analyzed_root, source)
-        ):
-            raise ValueError(f"Repair target is outside the workspace: {path}")
+    for path in paths:
+        if not any(repo.parts and path.is_relative_to(repo) for repo in repos):
+            matches = {repo / path for repo in repos if repo / path in evidence_paths}
+            if not matches:
+                matches = {p for p in candidates.get(path, ()) if any(p.is_relative_to(repo) for repo in repos)}
+            if not matches and Path(".") not in repos:
+                for root in set(roots):
+                    matches.update(repo_file_matches(root, repos, path))
+            if len(matches) > 1:
+                raise ValueError(f"Ambiguous repair target {path}: {', '.join(sorted(p.as_posix() for p in matches))}")
+            if matches:
+                path = next(iter(matches))
+        owner = next((repo for repo in repos if path.is_relative_to(repo)), None)
+        if owner is None:
+            raise ValueError(f"No selected repository owns {path}; specify a workspace-relative target")
+        for root in roots:
+            base = (root / owner).resolve()
+            if not base.is_relative_to(root) or not (root / path).resolve().is_relative_to(base):
+                raise ValueError(f"Repair target is outside the selected repository: {path}")
         targets[path] = None
     return tuple(targets)
 
@@ -267,6 +289,7 @@ def _run_matched_ticket(
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
     source_root = Path(inputs.source_dir or inputs.work_dir)
     match_by_id, code_knowledge = inputs.matches, inputs.knowledge
+    repo_paths = tuple(Path(repo.path) for repo in code_knowledge.repoRoots) or (Path("."),)
     runner, injected = inputs.runner, inputs.injected
     want_fix, fixer, fix_skills = inputs.want_fix, inputs.fixer, inputs.fix_skills
     mounted = inputs.batch.repos if inputs.batch and inputs.batch.root == Path(work_dir) else ()
@@ -402,7 +425,7 @@ def _run_matched_ticket(
             routed=routed,
             injected_skills=tuple(injected),
             cartography_profile=code_knowledge.cartographyProfile,
-            architecture=code_knowledge.architecture.model_dump(),
+            architecture=code_knowledge.architecture.model_dump(), repo_paths=repo_paths,
             reading_playbook=profile_reading_playbook(
                 code_knowledge.cartographyProfile
             ),
@@ -553,7 +576,7 @@ def _run_matched_ticket(
                     routed=routed,
                     injected_skills=tuple(injected),
                     cartography_profile=code_knowledge.cartographyProfile,
-                    architecture=code_knowledge.architecture.model_dump(),
+                    architecture=code_knowledge.architecture.model_dump(), repo_paths=repo_paths,
                     reading_playbook=profile_reading_playbook(
                         code_knowledge.cartographyProfile
                     ),
@@ -708,7 +731,9 @@ def _run_matched_ticket(
             if ev.validity == "valid" and ev.path and ev.category == "code_observation"
         )
         try:
-            targets = _repair_targets(entry, analyzed, source)
+            targets = _repair_targets(entry, analyzed, source, repo_paths, evidence_paths)
+            if targets and (entry.get("proposedFix") or {}).get("targetFiles"):
+                entry["proposedFix"] = {**entry["proposedFix"], "targetFiles": [p.as_posix() for p in targets]}
             if inputs.batch:
                 try:
                     inputs.batch.check_ready()

@@ -220,11 +220,16 @@ def bind_upstream_locations(
         if reference and (
             candidate.get("path") in (None, "", reference["path"])
             and candidate.get("repoPath") in (None, "", reference["repoPath"])
-            and (not snippet or str(snippet).replace("\r\n", "\n").strip("\n")
-                 == reference["snippet"].replace("\r\n", "\n").strip("\n"))
         ):
-            candidate.update(_upstream_location(reference))
-            present.add(reference["evidenceId"])
+            # File identity survives a rewritten quote. Only an exact quote (or
+            # no copy) inherits verified status; otherwise verify it live.
+            if not snippet or str(snippet).replace("\r\n", "\n").strip("\n") == (
+                reference["snippet"].replace("\r\n", "\n").strip("\n")
+            ):
+                candidate.update(_upstream_location(reference))
+                present.add(reference["evidenceId"])
+            elif reference["repoPath"] != "." and candidate.get("path"):
+                candidate["repoPath"] = reference["repoPath"]
         candidates.append(candidate)
     if payload.get("outcome") in {"plan_only", "patch_ready"}:
         for evidence_id, reference in references.items():
