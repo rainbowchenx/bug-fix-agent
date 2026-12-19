@@ -100,11 +100,18 @@ def _details(item: dict, index: int, root: Path | None) -> str:
     patch = item.get("patch") or {}
     lines = [f'<a id="ticket-{index}"></a>', "", f"### {_plain(did)} · {_plain(ticket.get('title') or status)}",
              "", f"**{status}**　验证{_verification_label(item)}"]
+    if ticket.get("observed"):
+        lines.extend(["", f"**问题**　{_plain(ticket.get('observed'))}"])
 
     def field(label: str, value: Any) -> None:
         if value:
             lines.extend(["", f"**{label}**　{_plain(value)}"])
 
+    images = [entry for entry in item.get("attachments", [])
+              if "/feedback-images/" in str(entry.get("ref", "")).replace("\\", "/")]
+    if images:
+        read = sum(bool(entry.get("read")) for entry in images)
+        field("反馈图片", f"累计 {len(images)} 张，本轮记录到读取 {read} 张")
     error = item.get("deliveryError")
     field("未交付原因", _ERRORS.get(error, error))
     if blockers.get("detail") and blockers["detail"] != error:
@@ -166,6 +173,11 @@ def _details(item: dict, index: int, root: Path | None) -> str:
             field("验收建议", step)
     missing = [m for m in blockers.get("missingInfo") or [] if m != blockers.get("detail")]
     field("缺少的信息", "、".join(missing))
+    field("已改码", "是" if patch or item.get("repairShas") else "否")
+    field("自动校验", _verification_label(item))
+    field("已提交", "是" if item.get("repairShas") and not item.get("deliveryError") else "否")
+    field("业务验收", "待验收" if item.get("repairShas") else "未进入验收")
+    field("下一步", _next_step(item))
     if item.get("attemptId"):
         path = f"defects/{did}/feedback-form.md"
         if root is None and needs_feedback_form(item):
@@ -186,11 +198,29 @@ def render_analysis_markdown(report: AnalysisReport, *, root: Path | None = None
     return render_report(report.model_dump(), root=root, limit=limit)
 
 
+def _next_step(item: dict) -> str:
+    outcome = item.get("outcome")
+    if item.get("repairShas") and not item.get("deliveryError"):
+        return "请按验收建议做业务确认，确认前不要合并到业务主分支"
+    if outcome in {"needs_ticket_info", "needs_design_input"}:
+        missing = (item.get("blockers") or {}).get("missingInfo") or []
+        detail = (item.get("blockers") or {}).get("detail")
+        gap = "、".join(str(x) for x in missing if x) or detail or "补充发生页面、复现步骤或设计稿"
+        return f"请在反馈表补充：{gap}"
+    if outcome == "needs_test_env" or item.get("verifyStatus") == "blocked":
+        return "请查看受阻原因，排除环境问题后在反馈表说明是否重试"
+    if outcome == "other_blocked" or item.get("deliveryError"):
+        return "请查看失败原因，在反馈表补充线索或说明是否重试"
+    if outcome == "plan_only":
+        return "可授权改码后续跑，或在反馈表确认方案"
+    return "如需纠正判断或补充事实，请在反馈表填写本次用户反馈"
+
+
 def render_report(report: dict[str, Any], *, root: Path | None = None, limit: int | None = None) -> str:
     tickets = report.get("tickets") or []
     counts = Counter(_status(t)[1] for t in tickets)
     product = _plain(report.get("productLine") or report.get("batchId"))
-    head = [f"# 缺陷修复报告 · {product}", "",
+    head = [f"# 缺陷修复报告 · {product}", "", "## 执行摘要", "",
             f"共处理 **{len(tickets)}** 张票，其中 **{counts[_COMMITTED]}** 张已提交修复候选。"]
     if branch := report.get("batchBranch"):
         head.extend(["", f"隔离分支 `{_plain(branch)}`。提交结果仍需业务验收。"])
@@ -199,6 +229,20 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
     head.extend(["", "| 处理结果 | 票数 |", "|---|---:|"])
     head.extend(f"| {_plain(label)} | {count} |" for label, count in counts.items())
     sections = ["\n".join(head)]
+    attention = [
+        item for item in tickets
+        if _status(item)[0] == 1 or item.get("outcome") in {
+            "needs_ticket_info", "needs_design_input", "other_blocked", "needs_test_env",
+        }
+    ]
+    if attention:
+        rows = ["## 需关注的票", "", "| 票号 | 标题 | 结论 | 下一步 |", "|---|---|---|---|"]
+        for item in attention:
+            title = _plain((item.get("ticket") or {}).get("title"), 64) or "未提供标题"
+            rows.append(
+                f"| {_plain(item['defectId'])} | {title} | {_plain(_status(item)[1])} | {_plain(_next_step(item), 80)} |"
+            )
+        sections.append("\n".join(rows))
     if tickets:
         rows = ["## 缺陷处理清单", "", "| 票号 | 缺陷描述 | 处理结果 | 验证 |", "|---|---|---|---|"]
         for index, item in enumerate(tickets, 1):

@@ -16,8 +16,12 @@ def merge_revision(parent: InputRevision, feedback: Feedback) -> InputRevision:
     data.update(revisionId=f"{feedback.defectId}:{feedback.feedbackId}",
                 parentRevisionId=parent.revisionId, parentId=parent.revisionId,
                 feedbackText="\n\n".join(x for x in [parent.feedbackText, feedback.text] if x), source="feedback")
+    # Preserve legacy attachment order. Offer the current workbook images first
+    # so earlier screenshots cannot exhaust Agent3's per-ticket allowance.
+    attachments = (feedback.attachments + parent.attachments if feedback.feedbackId.startswith("wb-")
+                   else parent.attachments + feedback.attachments)
     data["attachments"] = list(dict.fromkeys(
-        x for x in parent.attachments + feedback.attachments
+        x for x in attachments
         if x not in feedback.removeAttachmentIds))
     answers = list(parent.questionAnswers or [])
     latest = {a.questionId: i for i, a in enumerate(answers)}

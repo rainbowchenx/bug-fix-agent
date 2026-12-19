@@ -241,8 +241,9 @@ def _complete_commit(
         current = dest.parent / "feedback-form.md"
         if not current.exists():
             write_form_text(current, template())
-    # Keep an existing feedback channel usable for older batches and repeat feedback.
-    if not keep_form and (latest_form.exists() or form_text or needs_feedback_form(payload["ticketReport"])) \
+    # New workflow uses the batch workbook. Keep rewriting a form only when one already exists
+    # or a caller still supplies form_text, so older batches remain readable.
+    if not keep_form and (latest_form.exists() or form_text) \
             and _should_reset_form(latest_form, attempt.attemptId):
         staged = latest_form.with_suffix(".md.tmp")
         write_form_text(staged, template())

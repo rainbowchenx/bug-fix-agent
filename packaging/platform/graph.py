@@ -473,11 +473,21 @@ def _validate(params: dict[str, Any]) -> None:
         if "revision_id" in params:
             if not isinstance(params["revision_id"], str) or not params["revision_id"].strip():
                 problems.append("resume 的 revision_id 必须是非空字符串")
-        if {"feedback", "feedback_file", "revision_id"} & params.keys() and (
+        feedback = params.get("feedback_file")
+        workbook = isinstance(feedback, str) and Path(feedback).suffix.lower() in {".xlsx", ".xlsm"}
+        if workbook:
+            mixed = [
+                key for key in ("defect_id", "defect_ids", "feedback", "revision_id")
+                if key in params
+            ]
+            if mixed:
+                problems.append("批量反馈工作簿不能与显式选票或单票反馈同时使用")
+            if not params.get("work_dir"):
+                problems.append("反馈续跑需要提供首次运行时的工作目录")
+        elif {"feedback", "feedback_file", "revision_id"} & params.keys() and (
             "defect_id" not in params or "defect_ids" in params
         ):
             problems.append("feedback / feedback_file / revision_id 只允许与单个 defect_id 一起使用")
-        feedback = params.get("feedback_file")
         if isinstance(feedback, str) and not Path(feedback).is_file():
             problems.append(f"feedback_file 指向的文件不存在：{feedback}")
         inline = params.get("feedback")
@@ -796,10 +806,15 @@ def _execute(params: dict[str, Any]):
     if "agent3_max_turns" in params:
         shared["agent3_max_turns"] = params["agent3_max_turns"]
     if params.get("action") == "resume":
-        from bugfix_platform.workflow.resume import ResumeRound, resume_defect, resume_defects
+        from bugfix_platform.agents.analyst.feedback_workbook import (
+            is_feedback_workbook, read_feedback_workbook,
+        )
+        from bugfix_platform.workflow.batch_runs import BatchLocateError, locate_batch_run
+        from bugfix_platform.workflow.resume import (
+            ResumeRound, resume_defect, resume_defects, resume_feedback_workbook,
+        )
         from bugfix_platform.workflow.run import ThreeAgentWorkflowResult, WorkflowArtifacts
 
-        root = _resolve_artifact_dir(params, for_resume=True)
         rounds: list[ResumeRound] = []
         options = {
             **shared,
@@ -807,6 +822,32 @@ def _execute(params: dict[str, Any]):
             "apply_fix": params.get("apply_fix", False),
             "on_round": rounds.append,
         }
+        feedback_path = params.get("feedback_file")
+        if isinstance(feedback_path, str) and is_feedback_workbook(feedback_path):
+            parsed = read_feedback_workbook(feedback_path)
+            try:
+                root = locate_batch_run(_work_dir_root(params), parsed.batch_id)
+            except BatchLocateError as err:
+                raise ValueError(str(err)) from err
+            explicit = params.get("artifact_dir")
+            if isinstance(explicit, str) and explicit.strip() and Path(explicit.strip()).resolve() != root.resolve():
+                raise ValueError("显式产物目录与反馈表批次不一致，已停止导入以免串票")
+            workbook_result = resume_feedback_workbook(root, Path(feedback_path), **options)
+            round_result = workbook_result.round or (rounds[0] if rounds else None)
+            if round_result is None:
+                round_result = ResumeRound(skipped=list(workbook_result.skipped))
+            ok = bool(round_result.succeeded) or not (round_result.failed or workbook_result.row_errors)
+            return ThreeAgentWorkflowResult(
+                ok=ok, stage="done", artifact_dir=str(root),
+                artifacts=WorkflowArtifacts(
+                    analysis_report=workbook_result.report,
+                    resume_round=round_result,
+                    resume_note=workbook_result.message,
+                ),
+                error=None if ok else "没有反馈处理成功，请查看明细",
+            )
+
+        root = _resolve_artifact_dir(params, for_resume=True)
         single = params.get("defect_id")
         if single is not None:
             report = resume_defect(
@@ -843,14 +884,6 @@ def _execute(params: dict[str, Any]):
     return result
 
 
-# 能进 output_files 的产物，按重要性排序；同样是这些文件会被 persist 成可下载成果物。
-_PUBLISH_FILES = (
-    ("analysis-report.md", "报告（可读）"),
-    ("analysis-report.json", "报告（机器读）"),
-    ("code-knowledge.json", "仓型知识"),
-)
-
-
 def _nexas_shim() -> tuple[Path, Optional[str]] | None:
     """定位 Nexas 的 ``nexas-file.sh`` 及其数据目录。
 
@@ -864,6 +897,29 @@ def _nexas_shim() -> tuple[Path, Optional[str]] | None:
     data_dir = outputs.parent
     shim = data_dir / "nexas-file.sh"
     return (shim, str(data_dir)) if shim.is_file() else None
+
+
+def _publish_sources(root: Path) -> list[tuple[Path, str]]:
+    """优先发布带批次和轮次的用户文件，旧产物名仍可作为回退。"""
+    from bugfix_platform.agents.analyst.feedback_workbook import (
+        load_run_identity, user_report_name, user_workbook_name,
+    )
+
+    identity = load_run_identity(root)
+    batch_id = str(identity.get("batchId") or "")
+    round_no = int(identity.get("round") or 0)
+    chosen: list[tuple[Path, str]] = []
+    report = root / user_report_name(batch_id, round_no) if batch_id and round_no else None
+    workbook = root / user_workbook_name(batch_id, round_no) if batch_id and round_no else None
+    if report is not None and report.is_file():
+        chosen.append((report, report.name))
+    elif (root / "analysis-report.md").is_file():
+        chosen.append((root / "analysis-report.md", "analysis-report.md"))
+    if workbook is not None and workbook.is_file():
+        chosen.append((workbook, workbook.name))
+    elif (root / "defect-feedback.xlsx").is_file():
+        chosen.append((root / "defect-feedback.xlsx", "defect-feedback.xlsx"))
+    return chosen
 
 
 def _publish_outputs(result: Any) -> None:
@@ -889,10 +945,7 @@ def _publish_outputs(result: Any) -> None:
 
     outputs = Path(data_dir) / "outputs"
     published: list[str] = []
-    for name, _label in _PUBLISH_FILES:
-        source = root / name
-        if not source.is_file():
-            continue
+    for source, name in _publish_sources(root):
         try:
             outputs.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, outputs / name)
@@ -968,6 +1021,7 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
     knowledge = getattr(artifacts, "code_knowledge", None) if artifacts else None
     batch = getattr(artifacts, "defect_batch", None) if artifacts else None
     resume_round = getattr(artifacts, "resume_round", None) if artifacts else None
+    resume_note = getattr(artifacts, "resume_note", None) if artifacts else None
 
     lines: list[str] = []
     status = "成功" if ok else "失败"
@@ -978,7 +1032,14 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
         lines.append(f"原因：{error}")
     if resumed_ticket:
         lines.append(f"Agent3 续跑票号：{resumed_ticket}")
+    if resume_note:
+        lines.append(resume_note)
     if resume_round is not None:
+        lines.append(
+            f"本轮处理 {len(resume_round.succeeded)} 票，"
+            f"跳过 {len(resume_round.skipped)} 票，"
+            f"失败 {len(resume_round.failed)} 票。"
+        )
         lines.append(f"本轮成功：{', '.join(resume_round.succeeded) or '无'}")
         lines.append(f"本轮未选中：{', '.join(resume_round.skipped) or '无'}")
         if resume_round.failed:
@@ -987,6 +1048,11 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
         if resume_round.review:
             lines.append("表单待人工复核：")
             lines.extend(f"  - {defect_id}: {reason}" for defect_id, reason in resume_round.review.items())
+        lines.append("请下载本轮缺陷修复报告和缺陷反馈表。在黄色列填写反馈或补充图片，保存后可选择反馈续跑。")
+        if report is not None:
+            lines.append(f"全批次共 {len(report.tickets)} 张票。")
+    elif report is not None:
+        lines.append("请下载缺陷修复报告和缺陷反馈表。只需在反馈表黄色列填写需要补充的内容。")
     if batch is not None:
         lines.append(f"缺陷批次：{len(getattr(batch, 'tickets', []) or [])} 张票")
     if knowledge is not None:
@@ -1004,6 +1070,21 @@ def _project(result: Any, *, detailed: bool = False, resumed_ticket: str | None 
             report, root=Path(artifact_dir) if artifact_dir else None, limit=available,
         )
     head = lines[0]
+    if resume_round is not None:
+        head += (f" 本轮处理 {len(resume_round.succeeded)} 票，跳过 {len(resume_round.skipped)} 票，"
+                 f"失败 {len(resume_round.failed)} 票。")
+        if resume_note:
+            head += " ".join(resume_note.split())
+    elif report is not None:
+        from bugfix_platform.agents.analyst.report import resume_failure_reason
+        failed = sum(
+            resume_failure_reason(t.outcome, t.deliveryError, t.blockers.detail if t.blockers else None) is not None
+            for t in report.tickets
+        )
+        skipped = max(0, len(batch.tickets) - len(report.tickets)) if batch else 0
+        head += f" 本轮处理 {len(report.tickets) - failed} 票，跳过 {skipped} 票，失败 {failed} 票。"
+    if report is not None:
+        head += f" 全批次报告共 {len(report.tickets)} 票。请在反馈表黄色列填写文字或补充图片后续跑。"
     if error:
         head = f"{head} — {error}"
 

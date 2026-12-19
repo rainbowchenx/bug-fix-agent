@@ -69,8 +69,8 @@ def test_langgraph_e2e_invoke(tmp_path: Path):
         attempt = defect / "attempts" / latest["attemptId"]
         assert (attempt / "analysis.json").is_file()
         assert not (attempt / "feedback-form.md").exists()
-        if ticket["outcome"] in {"needs_ticket_info", "needs_design_input"}:
-            assert (defect / "feedback-form.md").is_file()
+        assert not (defect / "feedback-form.md").exists()
+    assert (artifact_dir / "defect-feedback.xlsx").is_file()
 
 
 def test_langgraph_skip_agent2_and_3(tmp_path: Path):

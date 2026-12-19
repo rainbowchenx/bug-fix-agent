@@ -23,10 +23,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from bugfix_contracts.defect_batch import DefectBatch, validate_defect_batch
+from bugfix_contracts.images import MAX_ATTACHMENT_BYTES, sniff_image
 
 RUNS_DIR_NAME = ".bugfix-runs"
 ATTACHMENTS_DIR_NAME = "attachments"
-MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024
 DEFAULT_TIMEOUT = 60.0
 
 # 与 platform/bugfix_platform/run_artifacts.py 保持一致：git 与 ripgrep 都别看见这里。
@@ -55,26 +55,6 @@ class AttachmentOutcome:
     status: str  # downloaded | existing | failed
     path: Optional[str] = None  # work_dir 相对 POSIX 路径
     error: Optional[str] = None
-
-
-def sniff_image(data: bytes) -> Optional[str]:
-    """按文件头判断图片类型；不是图片返回 ``None``。
-
-    不能信响应头：irdmspro 的附件地址回的是 ``application/force-download``。
-    """
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "jpg"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "gif"
-    if data.startswith(b"BM"):
-        return "bmp"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "webp"
-    if data.startswith((b"II*\x00", b"MM\x00*")):
-        return "tiff"
-    return None
 
 
 def safe_defect_dir(defect_id: str) -> str:

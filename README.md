@@ -360,9 +360,11 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 
 运行和发布范围见[当前验收状态](docs/architecture.md#验收状态)。需要继续处理历史版本的工单时，请从原始输入重新生成当前版本产物（defect-batch `0.5.0`）。
 
-先看 `out/analysis-report.md`。从清单点击票号，可查看处理依据、修改文件、验证结果和补丁。已在隔离分支提交的候选仍需业务验收。非当前仓库职责、当前版本无需改码、未定位和信息不足分别统计。
+先看产物目录中的缺陷修复报告。从清单点击票号，可查看处理依据、修改文件、验证结果和补丁。已在隔离分支提交的候选仍需业务验收。非当前仓库职责、当前版本无需改码、未定位和信息不足分别统计。
 
-批次无人值守运行。需要补充关键信息的票会自动生成 `out/defects/<票号>/feedback-form.md`。其他票也可主动反馈，例如指定业务规则或纠正仓库归属。用以下命令为指定票号生成表单，已有答案会保留。
+工作流每轮还会生成一份缺陷反馈表。按原始缺陷编号和描述找到问题，在黄色 H 列填写文字，I 列可粘贴截图或填写图片路径、公开直链。两列任填其一即可。每票每轮最多 3 张，浮动图片左上角放在该票 I 列单元格内，多条路径或链接用 Alt+Enter 分行。详见[图片反馈说明](packaging/platform/README.md#图片反馈)。保存后选择反馈续跑，指定同一工作目录和该反馈表路径。未填写的票保持原结果。重复提交同一份已处理反馈不会再次调用模型。找不到原批次时，确认工作目录与首次运行相同，不要改续到其他目录的最新一次运行。
+
+底层 CLI 仍支持逐票 Markdown 表单。批次无人值守运行时不再默认生成票级表单；需要时用以下命令为指定票号生成，已有答案会保留。其他票也可主动反馈，例如指定业务规则或纠正仓库归属。
 
 ```bash
 bugfix-platform feedback --root ./out --create-form BGCM001
@@ -376,7 +378,7 @@ bugfix-platform resume --root ./out --execute --apply-fix
 
 也可单独导入反馈。填写该轮产物中的 `feedback-form.md`，用 `bugfix-platform feedback --root <产物目录> --file <反馈表>` 导入。随后执行上面的续跑命令即可。只处理指定票时可添加 `--defect-id <票号>`，多票可重复传入。CLI 默认只预览，`--execute` 单独使用只更新分析，续跑改码需同时提供 `--execute --apply-fix`。
 
-使用 Nexas 时，常规续跑改码只需 `{"action":"resume","apply_fix":true}`。可省略 `ticket_ids`，也可传 `[]`、`null` 或空字符串。首跑默认处理批次，续跑默认按反馈选票。仅需限定范围时才传票号数组，详见 [Nexas 参数说明](packaging/platform/README.md)。
+使用 Nexas 读取 Excel 时传入 `{"action":"resume","work_dir":"E:/proj","feedback_file":"E:/work/缺陷反馈表.xlsx","apply_fix":true}`。仅扫描旧表单及已导入的反馈时可用 `{"action":"resume","apply_fix":true}`。可省略 `ticket_ids`，也可传 `[]`、`null` 或空字符串。首跑默认处理批次，续跑默认按反馈选票。仅需限定范围时才传票号数组，详见 [Nexas 参数说明](packaging/platform/README.md)。
 
 候选补丁的 `patch.commitMessage` 由修复模型根据实际差异生成，平台再统一成 `<type>(<scope>): <subject> (<票号>)`：票号一律用批次里的真值，模型写进标题、scope 或正文的票号都会去掉。验收逐票补丁后，在业务仓库暂存这张票的变更，再运行：
 

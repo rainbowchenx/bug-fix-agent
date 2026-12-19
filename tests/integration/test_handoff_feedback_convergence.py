@@ -100,7 +100,8 @@ def test_report_only_keeps_legal_match_and_writes_form(tmp_path, monkeypatch):
         agent3=agent3,
     )
     assert result.ok
-    form = out / "defects" / "D1" / "feedback-form.md"
+    from bugfix_platform.agents.analyst.analysis_store import create_feedback_form
+    form = create_feedback_form(out, "D1")
     assert form.is_file()
     filled = form.read_text(encoding="utf-8").replace(
         "<!-- ANSWER:q1 -->\n\n<!-- /ANSWER:q1 -->",

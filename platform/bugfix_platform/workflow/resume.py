@@ -1,6 +1,7 @@
 """Feedback import and defect continuation for formal entry points."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -26,6 +27,17 @@ class ResumeRound:
     failed: dict[str, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     review: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class WorkbookResumeResult:
+    report: AnalysisReport | None = None
+    processed: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
+    row_errors: list[dict[str, str]] = field(default_factory=list)
+    message: str = ""
+    round: ResumeRound | None = None
 
 
 @dataclass
@@ -211,6 +223,7 @@ def _resume_locked(
     defect_ids: Optional[Sequence[str]],
     options: _BatchInputs,
     *,
+    workbook_revisions: dict[str, str] | None = None,
     revision_id: str | None = None,
     feedback_file: Path | None = None,
 ) -> AnalysisReport | None:
@@ -270,7 +283,7 @@ def _resume_locked(
                 raise ResumeRequestError(f"unknown defect: {defect_id}")
             plan = _plan_ticket(
                 base, defect_id, sink=options,
-                revision_id=revision_id, feedback_file=feedback_file,
+                revision_id=workbook_revisions[defect_id] if workbook_revisions else revision_id, feedback_file=feedback_file,
                 require_form=defect_ids is None,
             )
         except (OSError, ValueError, KeyError) as err:
@@ -298,7 +311,7 @@ def _resume_locked(
             project_integrations=options.project_integrations,
             analyze_mode=options.analyze_mode,
             agent3_max_turns=options.agent3_max_turns,
-            preserve_filled_form=revision_id is not None,
+            preserve_filled_form=revision_id is not None or bool(workbook_revisions),
         )
         _write_round(base, report)
         prior_ids = {ticket.defectId for ticket in previous.tickets} if previous else set()
@@ -324,7 +337,13 @@ def _resume_locked(
                             print(f"[resume] {item.defectId}: {reason}", file=sys.stderr)
             committed.append(item)
         merged = merge_analysis_report(report.model_copy(update={"tickets": committed}), previous)
-        publish_analysis_report(base, merged, already_locked=True)
+        for plan in plans:
+            if plan.defectId not in round_result.succeeded and plan.defectId not in round_result.failed:
+                round_result.failed[plan.defectId] = "本轮未返回该票结果"
+        if workbook_revisions is None:
+            from bugfix_platform.agents.analyst.feedback_workbook import bump_run_round
+            bump_run_round(base)
+            publish_analysis_report(base, merged, already_locked=True)
     if round_result.failed:
         _write_failures(base, round_result, previous)
     if options.on_round is not None:
@@ -415,3 +434,221 @@ def _write_round(base: Path, report: AnalysisReport) -> None:
         json.dumps(dumped, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+
+def resume_feedback_workbook(
+    root: Path,
+    source: Path,
+    *,
+    execute: bool = False,
+    apply_fix: bool = False,
+    on_decision: Callable[[SessionDecision], None] | None = None,
+    agent3_mcp_tools: Sequence[str] = (),
+    extra_skill_dirs: Sequence[str | Path] | None = None,
+    repair_skill_path: str | Path | None = None,
+    project_integrations: bool = False,
+    analyze_mode: str | None = None,
+    agent3_max_turns: int | None = None,
+    on_round: Callable[[ResumeRound], None] | None = None,
+) -> WorkbookResumeResult:
+    """导入批量反馈表并只续跑有效票。空反馈直接结束，不扫描旧表单。"""
+    from bugfix_contracts.defect_batch import load_defect_batch
+    from bugfix_platform.agents.analyst.feedback import import_feedback
+    from bugfix_platform.agents.analyst.feedback_images import feedback_images
+    from bugfix_platform.agents.analyst.feedback_workbook import (
+        WorkbookError,
+        bump_run_round,
+        ensure_run_identity,
+        load_workbook_state,
+        read_feedback_workbook,
+        save_workbook_state,
+    )
+    from bugfix_platform.agents.analyst.report_store import load_or_rebuild_analysis_report
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+
+    from bugfix_contracts.repair import Feedback
+    from bugfix_platform.agents.analyst.report_store import publish_analysis_report
+
+    try:
+        parsed = read_feedback_workbook(source)
+    except WorkbookError as err:
+        raise ResumeRequestError(str(err)) from err
+
+    root = Path(root)
+    with store_lock(root):
+        identity = ensure_run_identity(root)
+        if parsed.batch_id != str(identity.get("batchId") or ""):
+            raise ResumeRequestError(
+                f"反馈表批次 {parsed.batch_id} 与当前产物批次 {identity.get('batchId')} 不一致。"
+                "请使用该工作目录对应批次下载的缺陷反馈表。"
+            )
+        batch_path = root / "defect-batch.json"
+        if not batch_path.is_file():
+            raise ResumeRequestError("原批次缺少 defect-batch.json，无法导入反馈")
+        known = {ticket.defectId for ticket in load_defect_batch(batch_path).tickets}
+        state = load_workbook_state(root)
+        consumed = [item for item in state.get("consumed") or [] if isinstance(item, dict)]
+        pending = {
+            str(item.get("defectId")): item
+            for item in state.get("pendingRetry") or []
+            if isinstance(item, dict) and item.get("defectId")
+        }
+        result = WorkbookResumeResult(
+            row_errors=[{"defectId": item.defect_id, "reason": item.reason} for item in parsed.errors],
+        )
+        work = Path(identity.get("workDir") or root.parent.parent).resolve()
+        selected: list[str] = []
+        revisions: dict[str, str] = {}
+        for row in parsed.rows:
+            text = row.feedback.strip()
+            if not (text or row.embedded or row.image_refs):
+                continue
+            if row.defect_id not in known:
+                result.row_errors.append({"defectId": row.defect_id, "reason": "反馈表中的缺陷编号不在原批次中"})
+                continue
+            try:
+                _require_file_id(row.defect_id)
+                images = feedback_images(root, Path(source).resolve(), work, row.defect_id, row.embedded, row.image_refs)
+            except (OSError, ValueError) as err:
+                result.row_errors.append({"defectId": row.defect_id, "reason": str(err)})
+                continue
+            if _feedback_consumed(
+                consumed, parsed.batch_id, row.defect_id, text, row.attempt_id, row.digest, images,
+            ):
+                result.skipped.append(row.defect_id)
+                continue
+            latest = load_latest_attempt(root, row.defect_id)
+            current_attempt, current_digest = _current_binding(root, row.defect_id, latest)
+            if not current_attempt or not current_digest:
+                result.row_errors.append({
+                    "defectId": row.defect_id,
+                    "reason": "本票缺少可关联的分析快照，无法导入反馈，请查看报告中的失败原因后重试",
+                })
+                continue
+            if (row.attempt_id, row.digest) != (current_attempt, current_digest):
+                result.row_errors.append({
+                    "defectId": row.defect_id,
+                    "reason": "反馈版本缺失或已过期，请改填最新缺陷反馈表，不要覆盖新结论",
+                })
+                continue
+            if not execute and not apply_fix:
+                raise ResumeRequestError("导入工作簿需显式指定 execute=True 或 apply_fix=True")
+            try:
+                revision = import_feedback(
+                    root,
+                    Feedback(
+                        feedbackId=_workbook_feedback_id(
+                            parsed.batch_id, row.defect_id, current_attempt, current_digest, text, images,
+                        ),
+                        attachments=images,
+                        defectId=row.defect_id,
+                        attemptId=current_attempt,
+                        kind="supplement_fact",
+                        text=text,
+                    ),
+                    already_locked=True,
+                )
+            except (ValueError, OSError, KeyError) as err:
+                result.row_errors.append({"defectId": row.defect_id, "reason": str(err)})
+                continue
+            revisions[row.defect_id] = revision.revisionId
+            selected.append(row.defect_id)
+            pending[row.defect_id] = {
+                "batchId": parsed.batch_id,
+                "defectId": row.defect_id,
+                "attemptId": current_attempt,
+                "digest": current_digest,
+                "text": text,
+                "images": images,
+            }
+
+        if not selected:
+            result.skipped = sorted(known)
+            result.round = ResumeRound(skipped=list(result.skipped))
+            result.message = _workbook_result_message(result, processed=False)
+            result.report = load_or_rebuild_analysis_report(root)
+            return result
+
+        save_workbook_state(root, {"consumed": consumed, "pendingRetry": list(pending.values())})
+        rounds: list[ResumeRound] = []
+        report = _resume_locked(
+            root, selected,
+            _BatchInputs(
+                apply_fix=apply_fix, execute=execute,
+                on_decision=on_decision, agent3_mcp_tools=agent3_mcp_tools,
+                extra_skill_dirs=extra_skill_dirs, repair_skill_path=repair_skill_path,
+                project_integrations=project_integrations, analyze_mode=analyze_mode,
+                agent3_max_turns=agent3_max_turns,
+                on_round=rounds.append, batch=True,
+            ),
+            workbook_revisions=revisions,
+        )
+        round_result = rounds[0] if rounds else ResumeRound()
+        result.report = report
+        result.round = round_result
+        result.processed = list(round_result.succeeded)
+        result.failed = dict(round_result.failed)
+        for defect_id in result.processed:
+            consumed.append(pending.pop(defect_id))
+        for defect_id, reason in result.failed.items():
+            pending[defect_id]["reason"] = reason
+        save_workbook_state(root, {"consumed": consumed, "pendingRetry": list(pending.values())})
+        bump_run_round(root)
+        if report is not None:
+            publish_analysis_report(
+                root, report, already_locked=True, feedback_source=source, failures=round_result.failed,
+            )
+        if on_round is not None:
+            on_round(round_result)
+        result.skipped = list(dict.fromkeys([*result.skipped, *round_result.skipped]))
+        result.message = _workbook_result_message(result, processed=True)
+        return result
+
+
+def _workbook_result_message(result: WorkbookResumeResult, *, processed: bool) -> str:
+    lines = [] if processed else ["没有新增有效反馈，未调用模型。"]
+    if result.row_errors:
+        lines.append("部分行无法导入，请保留原表并修正后重试：")
+        lines.extend(f"  - {item['defectId']}: {item['reason']}" for item in result.row_errors)
+    return "\n".join(lines)
+
+
+def _feedback_consumed(
+    consumed: list[dict],
+    batch_id: str,
+    defect_id: str,
+    text: str,
+    attempt_id: str = "",
+    digest: str = "",
+    images: list[str] | None = None,
+) -> bool:
+    return any(
+        str(item.get("batchId") or "") == batch_id
+        and str(item.get("defectId") or "") == defect_id
+        and str(item.get("text") or "") == text
+        and item.get("attemptId") == attempt_id
+        and item.get("digest") == digest
+        and item.get("images", []) == (images or [])
+        for item in consumed
+    )
+
+
+def _current_binding(root: Path, defect_id: str, latest) -> tuple[str, str]:
+    from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
+
+    if latest is None:
+        return "", ""
+    try:
+        snapshot = load_analysis_snapshot(root, defect_id, latest.attemptId)
+    except (OSError, ValueError, TypeError):
+        return latest.attemptId, ""
+    return latest.attemptId, snapshot.digest
+
+
+def _workbook_feedback_id(
+    batch_id: str, defect_id: str, attempt_id: str, digest: str, text: str, images: list[str],
+) -> str:
+    payload = "\n".join((batch_id, defect_id, attempt_id, digest, text))
+    if images:
+        payload = json.dumps([payload, images], ensure_ascii=False)
+    return "wb-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]

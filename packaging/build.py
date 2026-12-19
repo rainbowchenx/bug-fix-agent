@@ -501,9 +501,27 @@ def _verify_platform(staging: Path) -> None:
         "assert not bundled.exists(), 'bundled claude.exe must not ship (356 MB)';"
         "from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport;"
         "print('  ok: wrapper + parent graph build, wrapper =', sorted(wrapper), '| parent =', sorted(nodes));"
-        "print('  ok: claude_agent_sdk vendored without bundled CLI')"
+        "print('  ok: claude_agent_sdk vendored without bundled CLI');"
     ) % staging
     subprocess.run([sys.executable, "-B", "-c", code], check=True, cwd=ROOT, env=env)
+    # 不加载构建机 site-packages，确保 Excel 读写仅依赖交付包。
+    workbook_check = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from pathlib import Path;"
+        "vendor_xlsx = Path(sys.path[0]) / 'openpyxl';"
+        "assert vendor_xlsx.is_dir(), f'openpyxl not vendored: {vendor_xlsx}';"
+        "import openpyxl, et_xmlfile;"
+        "assert Path(openpyxl.__file__).parent == vendor_xlsx, openpyxl.__file__;"
+        "assert Path(et_xmlfile.__file__).parent.parent == vendor_xlsx.parent, et_xmlfile.__file__;"
+        "from io import BytesIO;"
+        "buf = BytesIO(); book = openpyxl.Workbook(); book.active['A1'] = '01009'; book.save(buf);"
+        "assert openpyxl.load_workbook(buf).active['A1'].value == '01009';"
+        "print('  ok: vendored Excel round trip')"
+    )
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", workbook_check, str(staging / "_vendor")],
+        check=True, cwd=ROOT, env=env,
+    )
 
 
 def sync_delivery(target_root: Path) -> None:

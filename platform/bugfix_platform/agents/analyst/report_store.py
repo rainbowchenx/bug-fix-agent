@@ -133,7 +133,10 @@ def atomic_write_report(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
-def publish_analysis_report(root: Path, report: AnalysisReport, *, already_locked: bool = False) -> None:
+def publish_analysis_report(
+    root: Path, report: AnalysisReport, *, already_locked: bool = False,
+    feedback_source: Path | None = None, failures: dict[str, str] | None = None,
+) -> None:
     from contextlib import nullcontext
 
     from bugfix_platform.agents.analyst.attempt_store import store_lock
@@ -141,4 +144,20 @@ def publish_analysis_report(root: Path, report: AnalysisReport, *, already_locke
 
     with nullcontext() if already_locked else store_lock(root):
         atomic_write_report(root / "analysis-report.json", report.model_dump_json(indent=2))
-        atomic_write_report(root / "analysis-report.md", render_analysis_markdown(report, root=root))
+        markdown = render_analysis_markdown(report, root=root)
+        if failures:
+            from bugfix_platform.agents.analyst.report import _plain
+            notes = ["## 本轮续跑失败", "", "下方汇总保留上次结果，未完成的反馈已保留在反馈表中。", ""]
+            notes.extend(f"- {_plain(key)} · {_plain(reason)}" for key, reason in failures.items())
+            title, _, body = markdown.partition("\n")
+            markdown = "\n".join([title, "", *notes, body])
+        atomic_write_report(root / "analysis-report.md", markdown)
+        from bugfix_platform.agents.analyst.feedback_workbook import (
+            ensure_run_identity,
+            export_feedback_workbook,
+            user_report_name,
+        )
+        identity = ensure_run_identity(root, work_dir=report.workDir)
+        named = root / user_report_name(str(identity["batchId"]), int(identity.get("round") or 1))
+        atomic_write_report(named, markdown)
+        export_feedback_workbook(root, preserve=feedback_source)

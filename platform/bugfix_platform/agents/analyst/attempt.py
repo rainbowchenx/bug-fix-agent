@@ -934,6 +934,7 @@ def _promote_after_revision(
         or (ticket.expected or "").strip()
         or (ticket.steps or "").strip()
         or (revision.observed or "").strip()
+        or revision.attachments
     )
     if not filled:
         return ticket

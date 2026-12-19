@@ -99,21 +99,22 @@ def task_env(tmp_path, monkeypatch):
     artifacts.mkdir()
     (artifacts / "analysis-report.md").write_text("# 报告", encoding="utf-8")
     (artifacts / "analysis-report.json").write_text('{"a":1}', encoding="utf-8")
+    (artifacts / "defect-feedback.xlsx").write_bytes(b"PK\x03\x04")
     return data_dir, outputs, calls, artifacts
 
 
 def test_publish_copies_to_outputs_and_persists(nx, task_env):
-    """报告既要进 outputs/（下游可读），也要 persist（人可下载）。"""
+    """工作流默认只发布报告和反馈表，JSON 留在产物目录。"""
     if nx["_persist_bash"]() is None:
         pytest.skip("Native Bash is required to exercise the Nexas shell shim")
     _, outputs, calls, artifacts = task_env
     nx["_publish_outputs"](_Result(artifacts))
 
     assert sorted(p.name for p in outputs.iterdir()) == [
-        "analysis-report.json", "analysis-report.md",
+        "analysis-report.md", "defect-feedback.xlsx",
     ]
     assert calls.read_text(encoding="utf-8").splitlines() == [
-        "persist analysis-report.md", "persist analysis-report.json",
+        "persist analysis-report.md", "persist defect-feedback.xlsx",
     ]
 
 
@@ -146,8 +147,11 @@ def test_windows_persist_bash_avoids_wsl_launcher(nx, tmp_path, monkeypatch, ins
 def test_publish_skips_missing_files(nx, task_env):
     _, outputs, _, artifacts = task_env
     (artifacts / "code-knowledge.json").write_text("{}", encoding="utf-8")
+    (artifacts / "defect-feedback.xlsx").unlink()
     nx["_publish_outputs"](_Result(artifacts))
-    assert (outputs / "code-knowledge.json").is_file()
+    assert (outputs / "analysis-report.md").is_file()
+    assert not (outputs / "code-knowledge.json").exists()
+    assert not (outputs / "analysis-report.json").exists()
 
 
 def test_publish_is_noop_without_nexas_data_dir(nx, monkeypatch, tmp_path):

@@ -51,6 +51,7 @@ class WorkflowArtifacts:
     code_knowledge: Optional[CodeKnowledge] = None
     analysis_report: Optional[AnalysisReport] = None
     resume_round: Optional[ResumeRound] = None
+    resume_note: Optional[str] = None
 
 
 @dataclass

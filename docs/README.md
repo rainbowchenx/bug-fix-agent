@@ -5,6 +5,7 @@
 | 路径 | 用途 |
 |---|---|
 | **[重要 · 自动修复质量与效率路线](repair-quality-roadmap.md)** | 十二项主要阻碍、业务接入和验收决策 |
+| [单工作流、批量反馈与产物精简计划](superpowers/plans/2026-12-19-workflow-feedback.md) | Excel 反馈、续跑和 DSL 调整；真实工作流往返待现场验收 |
 | [业务接入模板](../packaging/platform/examples/README.md) | 三种仓型的模块映射与可选业务修复 Skill |
 | [architecture.md](architecture.md) | 当前架构、自动推进边界、验收状态 |
 | [superpowers/](superpowers/README.md) | 正式规格与进行中计划 |

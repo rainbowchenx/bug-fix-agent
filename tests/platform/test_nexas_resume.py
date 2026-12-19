@@ -11,7 +11,7 @@ from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
 from tests.platform.test_batch_worktree import git, init_repo
 
 
-@pytest.mark.parametrize("feedback_format", ["json", "md", "named"])
+@pytest.mark.parametrize("feedback_format", ["json", "md", "named", "xlsx"])
 def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format, offline_cartography):
     import claude_agent_sdk
     from bugfix_contracts.repair import VerificationRun
@@ -41,6 +41,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     batch = tmp_path / "batch.json"
     batch.write_text(_batch(work).model_dump_json(), encoding="utf-8")
     output = tmp_path / "round-1"
+    if feedback_format == "xlsx":
+        output = work / ".bugfix-runs" / "round-1"
     phases = []
     resumed = False
 
@@ -65,6 +67,10 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
             phases.append("analyze")
             if resumed:
                 assert "Only fails after switching devices" in prompt
+                if feedback_format == "xlsx":
+                    screenshots = json.loads(prompt.split("\nscreenshots: ", 1)[1].splitlines()[0])
+                    assert len(screenshots) == 2
+                    assert all(Path(ref).is_file() for ref in screenshots)
                 assert "Only investigate evidence affected by the new feedback" in prompt
                 assert "preview loses state on device switch" in prompt
             payload = {
@@ -110,7 +116,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
         return graph.invoke({"input": str(config)})
 
     first = invoke({
-        "work_dir": str(work), "defect_batch": "batch.json", "artifact_dir": "round-1",
+        "work_dir": str(work), "defect_batch": "batch.json", "artifact_dir": str(output),
         "cartography_profile": "electron_node",
         "apply_fix": False,
     })
@@ -118,7 +124,18 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     latest = output / "defects" / "D1" / "latest.json"
     parent = json.loads(latest.read_text(encoding="utf-8"))["attemptId"]
     feedback = tmp_path / ("feedback.md" if feedback_format == "md" else "feedback.json")
-    if feedback_format != "md":
+    if feedback_format == "xlsx":
+        from tests.platform.test_workbook_resume import _fill
+        feedback = tmp_path / "feedback.xlsx"
+        feedback.write_bytes(next(output.glob("*-r1.xlsx")).read_bytes())
+        _fill(feedback, {"D1": "Only fails after switching devices"})
+        from openpyxl import load_workbook
+        from tests.platform.test_feedback_images import PNG, Screenshot
+        book = load_workbook(feedback)
+        for data in (PNG, PNG + b"extra"):
+            book.active.add_image(Screenshot(data), "I2")
+        book.save(feedback)
+    elif feedback_format != "md":
         feedback.write_text(json.dumps({
             "defectId": "D1", "feedbackId": "f1", "kind": "supplement_fact",
             "observed": "Only fails after switching devices", "attemptId": parent,
@@ -135,6 +152,10 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
         "feedback_file": feedback.name, "repair_skill": "work:preview" if feedback_format == "named" else "user-skill",
         "project_integrations": True, "apply_fix": True,
     }
+    if feedback_format == "xlsx":
+        params.pop("artifact_dir")
+        params.pop("defect_id")
+        params["work_dir"] = str(work)
     invalid = invoke({**params, "repair_skill": "missing/SKILL.md"})
     assert not invalid["ok"] and "repair_skill" in invalid["result"]
     assert not latest.with_name("feedback-latest.json").exists()
@@ -143,7 +164,12 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     second = invoke(params)
     assert second["ok"], second["result"]
     assert phases == ["analyze", "analyze", "fix"]
-    assert "续跑票号：D1" in second["result"]
+    if feedback_format == "xlsx":
+        assert "本轮处理 1 票" in second["summary"]
+        assert "没有新增" in invoke(params)["result"]
+        assert phases == ["analyze", "analyze", "fix"]
+    else:
+        assert "续跑票号：D1" in second["result"]
     assert source.read_text(encoding="utf-8") == original
     report = json.loads((output / "analysis-report.json").read_text(encoding="utf-8"))
     assert report["tickets"][0]["outcome"] == "patch_ready"
@@ -162,6 +188,14 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     attempt_id = json.loads(latest.read_text(encoding="utf-8"))["attemptId"]
     attempt = json.loads((latest.parent / "attempts" / attempt_id / "attempt.json").read_text(encoding="utf-8"))
     assert attempt["parentAttemptId"] == parent
+    if feedback_format == "xlsx":
+        feedback.write_bytes(next(output.glob("*-r2.xlsx")).read_bytes())
+        _fill(feedback, {"D1": "Still reproducible after commit"})
+        third = invoke({**params, "apply_fix": False})
+        assert third["ok"], third["result"]
+        assert phases == ["analyze", "analyze", "fix", "analyze"]
+        assert next(output.glob("*-r3.xlsx")).is_file()
+        assert git(Path(report["batchWorktree"]), "rev-parse", "HEAD") == batch_head
 
 
 @pytest.mark.parametrize("change", ["none", "unrelated", "relevant", "new_session", "third_round"])

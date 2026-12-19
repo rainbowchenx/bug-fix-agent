@@ -22,7 +22,7 @@ flowchart TD
         H --> R[校验并发布 analysis-report.json 和 Markdown]
         F --> R
     end
-    R -. 可选反馈 .-> U[导入修订，选择需要继续的票]
+    R -. 可选反馈 .-> U[导入反馈表或旧表单，选择需要继续的票]
     U --> T[复用 Agent-3 逐票流程并合并报告]
 ```
 
@@ -74,8 +74,9 @@ flowchart TD
 |---|---|
 | LangGraph checkpoint 与 SDK session | 配置 checkpoint 时保存编排位置。会话可用时续接模型上下文。实际交付依据仍是逐票产物和 Git 状态 |
 | `agent2/progress.json` 和分组 `parse-result.json` | 保存调查阶段、已接收结果、字段诊断和原始响应引用。解析候选随原始响应保存，纠错响应也可追溯，取消重复的候选与纠错副本。复用前检查输入与调查协议 |
-| `defects/<票号>/` | 保存 attempt、分析快照和最新指针。缺少关键信息时生成票级反馈表，其他票按需生成。保留历史答案，仅在保留已填旧表导致冲突时额外生成当轮模板。使用 `resume --execute` 仅继续已填表的票。需改码时再次授权 |
-| `analysis-report.json` 和 Markdown | 首跑和续跑共用产物锁和[报告发布逻辑](../platform/bugfix_platform/agents/analyst/report_store.py)。汇总损坏时可从已提交快照重建 |
+| `defects/<票号>/` | 保存 attempt、分析快照和最新指针。新批次默认不生成票级 Markdown 表单，旧表单仍可读取；需要时按票生成。保留历史答案，仅在保留已填旧表导致冲突时额外生成当轮模板。使用 `resume --execute` 仅继续已填表或已导入反馈的票。需改码时再次授权 |
+| `analysis-report.json` 和 Markdown | 首跑和续跑共用产物锁和[报告发布逻辑](../platform/bugfix_platform/agents/analyst/report_store.py)。汇总损坏时可从已提交快照重建。同时写出带批次和轮次的缺陷修复报告与缺陷反馈表 |
+| 缺陷反馈表 | 每批一份 Excel，隐藏表保存 `batchId`，隐藏列保存逐票 `attemptId`/`digest`。续跑按工作目录和批次标识定位原产物，读取文字和补充图片，截图经 `Feedback.attachments` 合并至修订版本，交给 Agent3 现有截图读取流程 |
 | Git 批次分支和补丁 | 记录基线与修复 SHA。独立的本地 `commit` 命令另行核对快照、补丁摘要及业务仓暂存内容 |
 
 ## 验收状态

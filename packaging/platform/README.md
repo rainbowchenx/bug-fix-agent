@@ -103,11 +103,21 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 ### 导入反馈并续跑 Agent3
 
-[resume.example.json](resume.example.json) 已显式开启改码。只想更新分析时把 `apply_fix` 改为 `false`。`artifact_dir` 可以省略，`resume` 默认读取 `<work_dir>/.bugfix-runs/LATEST` 指向的最近一次成功首跑。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
+工作流反馈续跑只传 `work_dir` 和 `feedback_file`（缺陷反馈表 `.xlsx`）。平台按表内批次标识在该工作目录的 `.bugfix-runs` 中定位原批次，不回退到 `LATEST`。H 列文字和 I 列图片可以单独提交，也可以一起提交。两列均空的票保持原结果。没有新增有效反馈时不调用模型。当前工作流用本地可读路径传递反馈表。Excel 不能与显式选票或单票反馈混用。
 
-**票级补充信息可以填表。** 缺少关键信息或仍有阻塞性问题时，会在 `<artifact_dir>/defects/<票号>/feedback-form.md` 生成一份表单，用户在 `ANSWER` 标记之间填完保存即可。没有表单时可直接通过 `feedback` 或 `feedback_file` 提交 JSON。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
+本轮执行失败的票保留待重试文本和已保存的图片路径，可用新表重试。若不想重试某张票，提交前清空对应的黄色单元格。已处理的反馈移到「上次用户反馈」列。过期表中新增的内容请转填到最新表。使用 Excel 表头筛选排序时保留隐藏列，不要只对部分列排序。
 
-**常规续跑不用填票号。** 要让 Agent3 尝试修复所有收到新反馈的票，使用以下参数。
+```json
+{"action": "resume", "work_dir": "E:/proj", "feedback_file": "E:/work/缺陷反馈表.xlsx"}
+```
+
+首次运行选择工作目录和仓型，填写拉取信息；结束后下载缺陷修复报告和缺陷反馈表。反馈续跑使用同一工作目录和已保存的反馈表路径。重复提交同一份已处理反馈会跳过，不调用模型。找不到原批次时，确认工作目录与首次运行相同，并使用该轮下载的反馈表，不要改续到其他目录的最新一次运行。
+
+底层仍兼容旧入口。[resume.example.json](resume.example.json) 已显式开启改码。只想更新分析时把 `apply_fix` 改为 `false`。旧调用省略 `artifact_dir` 且未提供工作簿时，`resume` 仍读取 `<work_dir>/.bugfix-runs/LATEST`。要续跑更早的批次可显式指定目录。续跑从首轮产物读取业务仓、缺陷批次和 Agent2 的知识，不需要再传 `defect_batch`。
+
+**旧批次仍可读票级表单。** 新工作流不再默认生成 `feedback-form.md`。需要时用 `bugfix-platform feedback --root <产物目录> --create-form <票号>` 生成，用户在 `ANSWER` 标记之间填完保存即可。没有表单时可直接通过 `feedback` 或单票 `feedback_file` 提交 JSON。表单支持 `observed` / `expected` / `steps` / `reject_hypothesis` / `acceptance` 等字段，以及回答 Agent 在 `rootCause.questions` 里提出的问题。
+
+**旧表单和已导入反馈的自动扫描**。以下参数仅适用于旧入口，不读取 Excel 工作簿。
 
 ```json
 {"action": "resume", "apply_fix": true}
@@ -125,7 +135,7 @@ SDK 首跑先准备一份仓库地图，再按 `clusterId` 分组调查。大簇
 
 票级表单支持 UTF-8（含 BOM）和 GB18030。成功推进该票时，会生成绑定新尝试的表单，已填写的旧表归档到 `defects/<票号>/feedback/forms-archive/`。
 
-`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback`、`feedback_file` 和 `revision_id` 都要求单独指定 `defect_id`。指定 `revision_id` 时使用已导入的当前反馈版本。`ticket_ids`、`defect_ids` 和 `defect_id` 只能有一个非空选择。
+`feedback_file` 支持 [反馈 JSON](feedback.example.json) 或填写后的 `feedback-form.md`，相对路径以续跑参数文件所在目录为准。单票 JSON 中的 `defectId` 须与 `defect_id` 一致。如果提供 `attemptId`，它必须指向该票最新尝试。`feedback`、`feedback_file` 和 `revision_id` 在单票模式下都要求单独指定 `defect_id`。指定 `revision_id` 时使用已导入的当前反馈版本。`ticket_ids`、`defect_ids` 和 `defect_id` 只能有一个非空选择。
 
 显式指定 `revision_id` 时，票级已填表单会保留供后续处理。如果成功续跑后原表绑定的尝试已过期，Nexas 会提示人工复核。把仍适用的答案转填到提示中的新尝试表单，再用填好的新表替换票级 `feedback-form.md`。
 
@@ -157,7 +167,7 @@ Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，�
 
 | 字段 | 内容 |
 |---|---|
-| `summary` | 一行摘要（`状态：成功（stage=done）`） |
+| `summary` | 本轮处理、跳过、失败数量及反馈指引 |
 | `result` | 多行明细：票数、仓型、每票 outcome、产物目录 |
 | `ok` | 布尔 |
 
@@ -188,15 +198,14 @@ Agent3 首轮提示显示本次实际可用轮次，优先处理仍影响修复�
 
 `Read`、CodeGraph、Grep/Glob 分别统计请求（`*Requests`）、拦截（`*Blocked`）和实际执行（`*Calls`）。实际执行以 SDK 返回结果为准，包含执行后报错。报告还记录 `Read` 返回的文本行数和 UTF-8 字节数。`repairUsage` 单独统计改码及重试的轮次、token 和工具请求数。用 evals/analysis_timing.py 的 ticketRepair 查看各票首次可识别编辑请求前和末次请求后的耗时。shellEditCalls 是 shellCalls 中可识别的脚本写入请求数，不代表实际落盘成功。`turnReports`、`usageReports` 和 `sdkCalls` 可用于识别用量上报不完整的情况。
 
-#### 进 `output_files` 的三份产物
+#### 进 `output_files` 的两份用户文件
 
-任务跑完会把下面三份（存在才发）复制到 Nexas 的数据目录并登记：
+任务跑完默认只发布下面两份（存在才发）。`analysis-report.json`、`code-knowledge.json` 和逐票快照仍写在产物目录，供机器调用和续跑：
 
 | 文件 | 去向 | 用途 |
 |---|---|---|
-| `analysis-report.md` | `outputs/` + `persist` | 人读的报告，**可下载** |
-| `analysis-report.json` | `outputs/` + `persist` | 下游 Dify 节点读的结构化结果 |
-| `code-knowledge.json` | `outputs/` + `persist` | 仓型知识，可继续传给后续任务 |
+| `缺陷修复报告-<批次>-r<轮次>.md` | `outputs/` + `persist` | 人读的报告，**可下载** |
+| `缺陷反馈表-<批次>-r<轮次>.xlsx` | `outputs/` + `persist` | 黄色列可填写文字或补充图片 |
 
 `outputs/` 是给下游节点消费的传递清单；`persist` 才把它登记成可下载的成果物。
 报告同时走两条，因为下游要读、人也要下载。
@@ -206,6 +215,18 @@ Agent3 首轮提示显示本次实际可用轮次，优先处理仍影响修复�
 Windows 上 `persist` 优先用 Git for Windows 的 Bash 执行 Nexas 文件脚本。常规安装可自动识别，自定义安装可把 `git.exe` 所在目录加入 Nexas runner 的 `PATH`。
 
 设置 `"trace_mode": "detailed"` 后，任务日志实时显示模型可见正文、工具调用及结果预览、Agent2 补查和 Agent3 补救。宿主日志容量有限，达到上限后可在 `artifact_dir/logs/` 查看逐会话 JSONL。详细轨迹包含请求、未截断的模型可见正文和工具返回，以及结构化结果，可能含业务源码或附件数据。结果面板按票展示中文摘要和处理依据，超长时仅保留完整区段。可从产物目录打开完整的 `analysis-report.md`。任务结束时还会打印本次的 token 用量与成本（`tok in=… out=… cache_read=… cost=$…`）。
+
+## 图片反馈
+
+新版 Excel 在 H 列「本次用户反馈」右侧增加了 I 列「补充图片（可选）」。旧版表仍可提交文字。反馈时按缺陷编号找到对应行，选择以下任一方式，也可以混用。
+
+- **粘贴截图**　先完成排序，再点击该行的 I 列单元格，按 Ctrl+V 粘贴浮动图片。用左上角定位所属票，可拉高行高并调整截图大小。多张图片的左上角都要落在该格内。请勿使用「置于单元格中」、DISPIMG 或 IMAGE 公式。
+- **本地图片**　把图片放在反馈表所在目录或业务工作目录下。相对路径以反馈表所在目录为准，例如 `截图/登录失败.png`。也可以填写这两个目录内的绝对路径。图片需要在运行本地 Agent 的机器上可读。
+- **图片链接**　填写无需登录的公开 HTTP(S) 图片直链。每次跳转均检查目标，不携带登录凭据。内网、需登录或已失效的链接请改为粘贴截图。仅在 I 列解析图片链接，H 列仍按普通文字处理。
+
+多条路径或链接在同一个单元格中用 Alt+Enter 分行。每票每轮合计最多 3 张，每张不超过 32 MiB，接受 PNG、JPEG、GIF、BMP、WebP。任一图片导入失败时整行暂不处理，其他有效行继续。按提示在原表修正后重试。
+
+成功导入的图片按内容存到原批次的 `feedback-images/<缺陷编号>/`。图片内容变化也算新反馈。执行失败时新表会带上本地副本路径，重试无需再下载。上次已处理的反馈显示图片数量。Agent3 优先接收本轮图片，沿用原有截图数量上限和模型能力检测。报告中的读取数来自工具记录，未读取时不能假设模型已确认图中内容。
 
 ## 票面截图
 
@@ -318,7 +339,7 @@ requirements.txt                                     → 空（Nexas 仍会 pip 
 
 `wheels/` 里带二进制的包（`cffi`、`cryptography`、`pywin32`、`rpds_py`）是 `cp314-win_amd64`，宿主须是 64 位 Windows 上的 Python 3.14。换宿主 Python 版本时要同步换这几个 wheel。
 
-**不需要** `openpyxl`（那是 Agent-1 的 ingest 用）。
+平台包通过 `_vendor/` 自带 `openpyxl`，用于读写缺陷反馈表。Agent-1 的 Excel 导入仍走自己的依赖，两侧不互相引用。
 
 业务仓自己的依赖（`node_modules`）也不打包：默认用户指定目录下的代码仓已经装好。
 Agent-3 在隔离 worktree 里跑检查时，会把源仓的 `node_modules` 以目录联接的方式

@@ -106,7 +106,7 @@ def test_first_round_snapshot_keeps_full_record(tmp_path: Path):
     assert loaded.digest == ref.digest
     assert loaded.ticketReport.rootCause.summary == "first round"
     assert loaded.ticketReport.rootCause.questions[0].id == "q1"
-    assert (tmp_path / "defects" / "D1" / "feedback-form.md").is_file()
+    assert not (tmp_path / "defects" / "D1" / "feedback-form.md").exists()
 
 
 def test_second_round_does_not_overwrite_first(tmp_path: Path):
@@ -140,7 +140,7 @@ def test_same_digest_retry_completes_missing_attempt_and_form(tmp_path: Path):
     assert ref.digest == payload["digest"]
     assert (dest / "attempt.json").is_file()
     assert not (dest / "feedback-form.md").exists()
-    assert (tmp_path / "defects" / "D1" / "feedback-form.md").is_file()
+    assert not (tmp_path / "defects" / "D1" / "feedback-form.md").exists()
     assert (tmp_path / "defects" / "D1" / "latest.json").is_file()
 
 

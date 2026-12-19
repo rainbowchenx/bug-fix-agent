@@ -366,7 +366,8 @@ def test_mixed_batch_runs_unattended_and_resumes_only_answered_ticket(tmp_path, 
     assert by_id[pending].outcome == "needs_ticket_info"
     assert by_id[ready].outcome == "patch_ready" and by_id[ready].repairShas
     assert fixes == [ready] and [ticket for ticket, _ in seen] == [ready]
-    form = art / "defects" / pending / "feedback-form.md"
+    from bugfix_platform.agents.analyst.analysis_store import create_feedback_form
+    form = create_feedback_form(art, pending)
     answer = "<!-- ANSWER:observed -->"
     form.write_text(form.read_text(encoding="utf-8").replace(answer, answer + "\nModel X"), encoding="utf-8")
     resumed = resume_defects(art, execute=True, **tuning)
