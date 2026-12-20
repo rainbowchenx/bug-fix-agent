@@ -30,6 +30,7 @@ callable 放进 checkpoint state。
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Literal, Optional, Sequence
 
 from langgraph.graph import END, START, StateGraph
@@ -41,6 +42,10 @@ import time
 from bugfix_platform.agents.analyst.attempt_store import store_lock
 from bugfix_platform.agents.analyst.report_store import publish_analysis_report
 from bugfix_platform.agents.analyst import run_analyst
+from bugfix_platform.agents.analyst.attempt import _with_local_attachments
+from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+from bugfix_platform.agents.analyst.run import _branch_name
+from bugfix_platform.agents.cartographer.detect import discover_repo_roots
 from bugfix_platform.agents.cartographer import run_cartographer
 from bugfix_contracts import CodeKnowledge
 from bugfix_platform.workflow.gates import (
@@ -104,6 +109,11 @@ def create_three_agent_graph(
 
         dumped = batch.model_dump()
         artifact_dir = state.get("artifact_dir") or str(default_artifact_dir(state["work_dir"]))
+        branch = state.get("fix_branch")
+        manifest = Path(artifact_dir) / ".bugfix" / "batch-worktree.json"
+        if manifest.exists() and (branch is not None or json.loads(manifest.read_text(encoding="utf-8")).get("fixBranch")):
+            return Command(update={"ok": False, "stage": "agent2",
+                                   "error": "Existing fix_branch batch: use resume or a new artifact_dir"}, goto=END)
         persist_artifact(artifact_dir, "defect-batch.json", dumped)
 
         mismatches = [
@@ -154,11 +164,28 @@ def create_three_agent_graph(
                 },
                 goto=END,
             )
+        checkout = None
+        if branch is not None:
+            try:
+                source = Path(state["work_dir"])
+                roots = discover_repo_roots(source, selected=state.get("repo_paths"))
+                with store_lock(Path(artifact_dir)):
+                    if manifest.exists():
+                        raise ValueError("Existing batch: use resume or a new artifact_dir")
+                    checkout = BatchWorktree.open(
+                        source, Path(artifact_dir), roots, create=True, resume=False,
+                        fix_branch=branch, branch_name=_branch_name(batch, set(selected) if selected else None),
+                    )
+                if checkout is None:
+                    raise ValueError("No Git repository for fix_branch")
+            except (ValueError, RuntimeError, OSError) as err:
+                return Command(update={"ok": False, "stage": "agent2", "error": _err_message(err)}, goto=END)
         return Command(
             update={
                 "defect_batch": dumped,
                 "artifact_dir": artifact_dir,
                 "ticket_ids": selected,
+                "branch_worktree": str(checkout.root) if checkout else None,
                 "batch_started_at": time.time(),
                 "batch_started_monotonic": time.monotonic(),
                 "ok": True,
@@ -174,8 +201,13 @@ def create_three_agent_graph(
             batch = require_defect_batch(state["defect_batch"])
         except ArtifactValidationError as err:
             return {"ok": False, "stage": "agent2", "error": _err_message(err)}
+        if checkout := state.get("branch_worktree"):
+            source = Path(state["work_dir"]).resolve()
+            batch = batch.model_copy(update={"tickets": [
+                _with_local_attachments(ticket, source, Path(checkout)) for ticket in batch.tickets
+            ]})
         call_kwargs: dict[str, Any] = {
-            "work_dir": state["work_dir"],
+            "work_dir": checkout or state["work_dir"],
             "defect_batch": batch,
         }
         if state.get("cartography_mode"):
@@ -197,6 +229,9 @@ def create_three_agent_graph(
         knowledge = cartographer(**call_kwargs)
         # 未预期异常向上抛，交给 RetryPolicy；出口 schema 由 validate_knowledge 把关。
         raw = knowledge.model_dump() if hasattr(knowledge, "model_dump") else knowledge
+        if checkout:
+            # Resume needs the source repository to verify worktree ownership.
+            raw = {**raw, "workDir": str(source), "fixBranch": state["fix_branch"]}
         return {
             "code_knowledge": raw,
             "ok": True,

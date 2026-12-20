@@ -91,6 +91,17 @@ def run_analyst(
     if agent3_max_turns is not None and (type(agent3_max_turns) is not int or agent3_max_turns < 2):
         raise ValueError("agent3_max_turns must be an integer >= 2")
     work_dir = str(work_dir)
+    source_dir = work_dir
+    prepared = None
+    if code_knowledge.fixBranch is not None:
+        source_dir = str(Path(source_dir).resolve())
+        prepared = BatchWorktree.open(
+            Path(source_dir), Path(artifact_dir) if artifact_dir else None, code_knowledge.repoRoots,
+            create=False, resume=True, fix_branch=code_knowledge.fixBranch,
+        )
+        if prepared is None:
+            raise BatchStateError("Missing worktree manifest for fix_branch")
+        work_dir = str(prepared.root)
     want_fix = apply_fix_from_env(apply_fix)
     project_mcp = load_project_mcp(work_dir, code_knowledge.repoRoots, agent3_mcp_tools, full_access=project_integrations)
     documents = find_claude_documents(work_dir, code_knowledge.repoRoots)
@@ -128,7 +139,7 @@ def run_analyst(
     lock_cm = store_lock(Path(out_dir)) if out_dir and not already_locked else nullcontext()
 
     with lock_cm:
-        batch = BatchWorktree.open(
+        batch = prepared or BatchWorktree.open(
             Path(work_dir), Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
             create=False, resume=parent_attempt_ids is not None,
         )
@@ -153,7 +164,7 @@ def run_analyst(
             fixer=fixer, fix_skills=fix_skills, remaining=remaining,
             analyze_sources=analyze_sources, skill_reads=skill_reads,
             batch=batch,
-            source_dir=work_dir,
+            source_dir=source_dir,
             preserve_filled_form=preserve_filled_form,
             agent3_max_turns=agent3_max_turns,
             branch_name=_branch_name(defect_batch, wanted),
@@ -225,7 +236,7 @@ def run_analyst(
             "skillDiscovery": skill_details,
             "schemaVersion": ANALYSIS_REPORT_SCHEMA_VERSION,
             "productLine": defect_batch.productLine,
-            "workDir": work_dir,
+            "workDir": source_dir,
             "batchWorktree": str(batch.root) if batch else None,
             "batchBranch": batch.branch if batch else None,
             "batchWorktrees": batch.inventory() if batch else [],

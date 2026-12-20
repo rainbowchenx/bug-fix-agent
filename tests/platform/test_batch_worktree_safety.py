@@ -54,6 +54,37 @@ def branches(repo: Path) -> list[str]:
     return sorted(git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines())
 
 
+def test_heads_combines_metadata_but_rechecks_identity_and_index(tmp_path, monkeypatch):
+    source = init_repo(tmp_path / "source repo")
+    batch = bw.BatchWorktree.open(source, tmp_path / "art", roots("."), create=True, resume=False)
+    assert batch is not None
+    original = bw._git
+    calls = []
+
+    def counted(repo, *args, **kwargs):
+        calls.append((repo, args))
+        return original(repo, *args, **kwargs)
+
+    monkeypatch.setattr(bw, "_git", counted)
+    assert batch.heads() == {".": git(source, "rev-parse", "HEAD")}
+    assert len(calls) == 3
+    foreign = init_repo(tmp_path / "foreign")
+    with pytest.raises(RuntimeError, match="different repository"):
+        bw.BatchWorktree(foreign, batch.root, batch.branch, batch.repos).heads()
+
+    # A staged-only edit is invisible to diff HEAD after restoring the working file.
+    path = batch.root / "a.ts"
+    before = path.read_bytes()
+    path.write_bytes(b"changed\n")
+    git(batch.root, "add", "a.ts")
+    path.write_bytes(before)
+    with pytest.raises(bw.BatchStateError, match="unfinished index"):
+        bw.BatchWorktree.open(source, None, roots("."), create=True, resume=False, existing=batch)
+    git(batch.root, "switch", "--detach")
+    with pytest.raises(RuntimeError, match="ownership"):
+        batch.heads()
+
+
 # --- 路径：短根 ------------------------------------------------------------------
 
 
@@ -220,8 +251,20 @@ def test_new_repo_joining_a_batch_keeps_the_batch_branch(tmp_path, monkeypatch):
     assert batch is not None
     branch = batch.branch
 
-    joined = bw.BatchWorktree.open(source, None, roots("a", "b"), create=True, resume=False,
-                                   branch_name="bugfix/t", targets=(Path("b"),), existing=batch)
+    checked = []
+    check_ready = bw.BatchWorktree.check_ready
+
+    def record_heads(worktree):
+        heads = check_ready(worktree)
+        checked.append(heads)
+        return heads
+
+    monkeypatch.setattr(bw.BatchWorktree, "check_ready", record_heads)
+    joined, bases = bw.BatchWorktree.prepare_for_edit(
+        source, None, roots("a", "b"), branch_name="bugfix/t", targets=(Path("b"),), existing=batch,
+    )
+    assert [set(heads) for heads in checked] == [{"a"}, {"a", "b"}]
+    assert bases == checked[-1]
     assert joined is not None
     assert joined.branch == branch, "新仓不能拿到 -2 之类的另一个分支名"
     assert joined.check_ready()          # 两个仓都在同一个分支上

@@ -30,6 +30,8 @@ class ThreeAgentState(TypedDict):
     posture: NotRequired[Literal["alpha", "beta"] | None]
     open_mr: bool
     apply_fix: NotRequired[bool]
+    fix_branch: NotRequired[str | None]
+    branch_worktree: NotRequired[str | None]
     skip_agent2: bool
     skip_agent3: bool
     analyze_mode: NotRequired[Literal["heuristic", "sdk"]]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Sequence
 
@@ -191,6 +192,17 @@ def _git_head(dir_path: Path) -> str | None:
         try:
             return ref_path.read_text(encoding="utf-8").strip()[:40] or None
         except OSError:
+            # Linked worktrees keep branch refs in the common Git directory (possibly packed).
+            if (git_dir / "commondir").is_file():
+                try:
+                    result = subprocess.run(
+                        ["git", "-C", str(dir_path), "rev-parse", "--verify", "HEAD"],
+                        capture_output=True, timeout=10,
+                    )
+                    if result.returncode == 0:
+                        return result.stdout.decode("ascii").strip()
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             return ref
     return text[:40] or None
 

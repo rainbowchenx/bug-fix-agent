@@ -264,6 +264,7 @@ class CodeKnowledge(BaseModel):
     schemaVersion: Literal["0.4.0"]
     productLine: str = Field(min_length=1)
     workDir: str = Field(min_length=1)
+    fixBranch: str | None = None
     investigationRuns: list[dict[str, Any]] = Field(default_factory=list)
     investigationProgress: dict[str, Any] = Field(default_factory=dict)
     investigationSearches: list[AnalysisSearchRecord] = Field(default_factory=list)

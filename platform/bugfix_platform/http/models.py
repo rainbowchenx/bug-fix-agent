@@ -35,6 +35,7 @@ class CreateRunOptions(BaseModel):
         description="Exact repository MCP tool names approved for this Agent 3 run",
     )
     applyFix: bool = False
+    fixBranch: str | None = Field(default=None, min_length=1)
 
 
 class CreateRunRequest(BaseModel):

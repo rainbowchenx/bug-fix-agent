@@ -80,11 +80,13 @@ def test_create_run_forwards_cartography_profile(tmp_path: Path):
             "posture": "alpha",
             "options": {
                 "cartographyProfile": "device_web",
+                "fixBranch": "release/B",
             },
         },
     )
     assert created.status_code == 202
     assert captured.get("cartography_profile") == "device_web"
+    assert captured.get("fix_branch") == "release/B"
 
 
 def test_get_run_404(tmp_path: Path):

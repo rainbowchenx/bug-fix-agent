@@ -37,6 +37,7 @@ defect_batch         是          Agent-1 产物 JSON 的路径
 work_dir             否          业务代码根；缺省用 runner 的 cwd。electron_node
                                   可传多个指定 Git 仓路径数组
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
+fix_branch           否          本次调查和修复的基线分支，仅首跑指定
 ticket_ids           否          可选票号数组，留空时首跑全部，续跑按新反馈选择
 apply_fix            否          默认关（只出方案不改码）
 artifact_dir         否          产物目录；缺省 <work_dir>/.bugfix-runs/<时间戳>
@@ -122,6 +123,7 @@ _RUN_KEYS = _COMMON_KEYS | frozenset(
         "product_line",
         "posture",
         "cartography_profile",
+        "fix_branch",
         "ticket_ids",
     }
 )
@@ -448,6 +450,8 @@ def _validate(params: dict[str, Any]) -> None:
                 problems.append(str(err))
     elif wd is not None and (not isinstance(wd, str) or not wd.strip()):
         problems.append("work_dir 必须是非空路径或路径数组")
+    if "fix_branch" in params and (not isinstance(params["fix_branch"], str) or not params["fix_branch"].strip()):
+        problems.append("fix_branch 必须是非空分支名")
     # artifact_dir 可省略：run 走 <work_dir>/.bugfix-runs/<时间戳>，resume 读 LATEST。
     # 只有显式给了才校验它存在。
     if isinstance(raw_root := params.get("artifact_dir"), str) and raw_root.strip():
@@ -874,6 +878,7 @@ def _execute(params: dict[str, Any]):
         posture=params.get("posture"),
         apply_fix=params.get("apply_fix"),
         cartography_profile=params.get("cartography_profile"),
+        fix_branch=params.get("fix_branch"),
         ticket_ids=params.get("ticket_ids"),
         artifact_dir=str(root),
         **shared,

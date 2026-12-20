@@ -137,6 +137,7 @@ bugfix-platform run --work-dir ./repos --defect-batch /tmp/defect-batch.json \
 | `--cartography-profile` | 指定 `electron_node`、`micro_frontend` 或 `device_web`。省略时仓型为 `unknown`，仍探测技术栈与检查命令 |
 | `--apply-fix` | 授权在隔离工作区修复。默认仅分析，部署也可通过 `BUGFIX_APPLY_FIX` 设置 |
 | `--ticket-ids` | 只处理逗号分隔的票号，默认处理整个批次 |
+| `--fix-branch` | 本次运行的基线分支，例如 `release/B`。HTTP 对应 `options.fixBranch`，Python 和打包版对应 `fix_branch`。详见[分支选择规则](packaging/platform/README.md#首跑参数) |
 | `--out-dir` | 指定产物目录，默认在工作目录的 `.bugfix-runs` 下 |
 | `--skills-dir` / `--repair-skill` | 分别提供两阶段共享的业务规则或 Agent-3 专用规则 |
 

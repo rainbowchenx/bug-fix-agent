@@ -163,7 +163,7 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
     checkout = TicketCheckout()
     work_dir = batch.root if batch else source
     gaps = _ticket_gaps(ticket, match, revision)
-    if batch and not gaps:
+    if batch and batch.fix_branch is None and not gaps:
         # Extend the existing branch before snapshotting, indexing or verifying evidence.
         # The first checkout is still created only after the edit gate.
         missing = _missing_inputs(source, batch.root, match)
@@ -737,14 +737,10 @@ def _run_matched_ticket(
             if ev.validity == "valid" and ev.path and ev.category == "code_observation"
         )
         try:
-            targets = _repair_targets(entry, analyzed, source, repo_paths, evidence_paths)
+            target_root = analyzed if inputs.batch and inputs.batch.fix_branch else source
+            targets = _repair_targets(entry, analyzed, target_root, repo_paths, evidence_paths)
             if targets and (entry.get("proposedFix") or {}).get("targetFiles"):
                 entry["proposedFix"] = {**entry["proposedFix"], "targetFiles": [p.as_posix() for p in targets]}
-            if inputs.batch:
-                try:
-                    inputs.batch.check_ready()
-                except RuntimeError as err:
-                    raise BatchStateError(str(err)) from err
             # A failed optional lead must not block an independent repair. Retry only
             # the actual targets and verified evidence, then compare every input.
             required = (*targets, *evidence_paths) if checkout.join_error else targets
@@ -752,17 +748,22 @@ def _run_matched_ticket(
                 path.anchor or ".." in path.parts or not (source / path).resolve().is_relative_to(source)
                 for path in evidence_paths
             )):
+                # This path skips prepare_for_edit, so still detect an unsafe existing checkout.
+                if inputs.batch:
+                    try:
+                        inputs.batch.check_ready()
+                    except RuntimeError as err:
+                        raise BatchStateError(str(err)) from err
                 raise ValueError(checkout.join_error)
-            checkout.batch = BatchWorktree.open(
+            checkout.batch, checkout.bases = BatchWorktree.prepare_for_edit(
                 source, Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
-                create=True, resume=False, branch_name=inputs.branch_name,
+                branch_name=inputs.branch_name,
                 targets=required or None, existing=inputs.batch,
             )
             if checkout.join_error and not checkout.batch:
                 raise ValueError(checkout.join_error)
             if checkout.batch:
                 inputs.batch = checkout.batch
-                checkout.bases = checkout.batch.check_ready()
                 comparable = tuple(path for path in evidence_paths if (checkout.batch.root / path).is_file())
                 comparison_paths = required if checkout.join_error else (*targets, *comparable)
                 changed = _changed_checkout_input(analyzed, checkout.batch.root, comparison_paths)

@@ -43,6 +43,67 @@ def init_repo(repo: Path, path: str, content: str) -> None:
     git(repo, "commit", "-m", "baseline")
 
 
+def test_fix_branch_pins_both_agents_and_resume(tmp_path):
+    from bugfix_platform.workflow import run_three_agent_workflow
+    from tests.helpers import defect_batch_from_hc1
+
+    source, out = tmp_path / "repo", tmp_path / "out"
+    init_repo(source, "src/player.ts", "export const version = 'B'")
+    base = git(source, "rev-parse", "HEAD")
+    git(source, "branch", "release/B")
+    (source / "src/player.ts").write_text("export const version = 'A'")
+    git(source, "commit", "-am", "A")
+    original = git(source, "rev-parse", "HEAD")
+    batch = defect_batch_from_hc1()
+    from bugfix_platform.agents.cartographer import run_cartographer
+
+    (source / "screen.png").write_bytes(b"fixture")
+    batch.tickets[0].attachmentRefs = ["screen.png"]
+
+    def investigate(**kwargs):
+        assert kwargs["defect_batch"].tickets[0].attachmentRefs == [str(source / "screen.png")]
+        return run_cartographer(**kwargs)
+
+    result = run_three_agent_workflow(
+        work_dir=source, artifact_dir=out, defect_batch=batch, ticket_ids=[batch.tickets[0].defectId],
+        agent2=investigate,
+        fix_branch="release/B", cartography_mode="heuristic", analyze_mode="heuristic",
+        apply_fix=False,
+    )
+    assert result.ok, result.error
+    assert result.artifacts.defect_batch.tickets[0].attachmentRefs == ["screen.png"]
+    knowledge = result.artifacts.code_knowledge
+    report = result.artifacts.analysis_report
+    assert knowledge.repoRoots[0].gitHead == base
+    assert knowledge.fixBranch == "release/B"
+    assert git(Path(report.batchWorktree), "rev-parse", "HEAD") == base
+    assert report.batchBranch.startswith("bugfix/")
+    assert git(source, "rev-parse", "HEAD") == original
+    git(source, "branch", "-f", "release/B", original)
+    resumed = run_analyst(
+        work_dir=source, artifact_dir=out, defect_batch=result.artifacts.defect_batch,
+        code_knowledge=knowledge, parent_attempt_ids={}, analyze_mode="heuristic", ticket_ids=[],
+    )
+    assert resumed.batchWorktree == report.batchWorktree
+    assert git(Path(resumed.batchWorktree), "rev-parse", "HEAD") == base
+
+
+@pytest.mark.parametrize("branch", ["", "HEAD~1", "missing", "--help", "release/B"])
+def test_fix_branch_invalid_or_missing_in_one_repo_stops_before_analysis(tmp_path, branch):
+    from bugfix_platform.workflow import run_three_agent_workflow
+    from tests.helpers import defect_batch_from_hc1
+
+    for repo in ("one", "two"):
+        init_repo(tmp_path / repo, "file", "test")
+    git(tmp_path / "one", "branch", "release/B")
+    result = run_three_agent_workflow(
+        work_dir=tmp_path, artifact_dir=tmp_path / "out", defect_batch=defect_batch_from_hc1(),
+        fix_branch=branch, agent2=lambda **kwargs: pytest.fail("unexpected Agent2 call"),
+    )
+    assert not result.ok and "fix_branch" in result.error
+    assert not git(tmp_path / "one", "branch", "--list", "bugfix/*")
+
+
 @pytest.mark.parametrize("profile,layout", [
     ("device_web", "siblings"),
     ("micro_frontend", "submodule"),
@@ -315,7 +376,10 @@ def test_lazy_worktree_joins_sibling_before_analyzing_shared_target(tmp_path, mo
     assert not (Path(report.batchWorktree) / "second" / "coverage").exists()
 
 
-def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fix_branch", [None, "origin/release/B"])
+def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch, fix_branch):
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+
     _pass_platform_checks(monkeypatch)
     source = tmp_path / "src"
     repo = source / "app"
@@ -332,8 +396,29 @@ def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
     knowledge = _knowledge(source).model_dump()
     knowledge["repoRoots"] = [{"path": "app"}]
     knowledge["defectCodeMatches"] = [{"defectId": "D1", "candidates": [{"repoPath": "app", "path": "route.ts"}]}]
+    baseline = git(repo, "rev-parse", "HEAD")
+    if fix_branch:
+        git(repo, "update-ref", "refs/remotes/origin/release/B", baseline)
+        (repo / "route.ts").write_text("export const route = 403;\n")
+        git(repo, "commit", "-am", "local A")
+        git(repo, "branch", "release/B")
+        knowledge["fixBranch"] = fix_branch
+        BatchWorktree.open(
+            source, tmp_path / "art", CodeKnowledge.model_validate(knowledge).repoRoots,
+            create=True, resume=False, fix_branch=fix_branch,
+        )
+
+    ready_checks = []
+    check_ready = BatchWorktree.check_ready
+
+    def counted_ready(batch):
+        ready_checks.append(batch.root)
+        return check_ready(batch)
+
+    monkeypatch.setattr(BatchWorktree, "check_ready", counted_ready)
 
     def analyze(req):
+        ready_checks.clear()  # Count checks between analysis and the first edit only.
         return AnalyzeResult(ok=True, source="sdk", payload={
             **req.routed, "outcome": "plan_only",
             "rootCause": {"summary": "route is hard-coded to 404"},
@@ -344,6 +429,7 @@ def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
         })
 
     def fix(req):
+        assert ready_checks == [Path(req.worktree_path)]
         target = Path(req.worktree_path) / "app" / "route.ts"
         assert b"\r\n" in target.read_bytes()
         target.write_bytes(target.read_bytes().replace(b"404", b"200"))
@@ -361,6 +447,9 @@ def test_line_endings_alone_do_not_block_repair(tmp_path, monkeypatch):
     assert ticket.deliveryError is None
     assert ticket.outcome == "patch_ready"
     assert ticket.repairShas and set(ticket.repairShas) == {"app"}
+    assert git(Path(report.batchWorktree) / "app", "rev-parse", "HEAD^") == baseline
+    if fix_branch:
+        assert "403" in (repo / "route.ts").read_text()
 
 
 def test_content_change_still_counts_as_a_changed_baseline(tmp_path):

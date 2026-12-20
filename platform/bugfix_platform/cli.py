@@ -122,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="指定业务仓型，省略时为 unknown",
     )
+    run_p.add_argument("--fix-branch", help="本次调查和修复的基线分支，例如 release/B 或 origin/release/B")
     run_p.add_argument("--ticket-ids", metavar="IDS", help="仅处理指定票号，多个用逗号分隔")
     run_p.add_argument("--out-dir", metavar="DIR", help="产物目录，默认写入工作目录下的 .bugfix-runs")
     run_p.add_argument("--resume-dir", metavar="DIR", help="复用指定目录中 Agent-2 已保存的调查进度")
@@ -273,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             posture=args.posture,
             apply_fix=True if args.apply_fix else None,
             cartography_profile=args.cartography_profile,
+            fix_branch=args.fix_branch,
             extra_skill_dirs=args.skills_dirs,
             repair_skill_path=args.repair_skill,
             agent3_max_turns=args.agent3_max_turns,

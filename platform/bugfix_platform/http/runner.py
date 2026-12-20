@@ -97,6 +97,8 @@ def enqueue_run(
             }
             if opts.cartographyProfile:
                 call_kwargs["cartography_profile"] = opts.cartographyProfile
+            if opts.fixBranch is not None:
+                call_kwargs["fix_branch"] = opts.fixBranch
             if opts.skillsDirs:
                 call_kwargs["extra_skill_dirs"] = list(opts.skillsDirs)
             if opts.agent3McpTools:

@@ -38,6 +38,26 @@ def _with_submodule(tmp_path: Path) -> Path:
     return source
 
 
+def test_package_forwards_fix_branch_only_on_initial_run(tmp_path, monkeypatch, graph_ns):
+    from bugfix_platform.workflow import ThreeAgentWorkflowResult
+
+    batch = tmp_path / "defect-batch.json"
+    batch.write_text("{}", encoding="utf-8")
+    params = {"work_dir": str(tmp_path), "defect_batch": str(batch), "fix_branch": "release/B"}
+    captured = {}
+
+    def capture(**kwargs):
+        captured.update(kwargs)
+        return ThreeAgentWorkflowResult(ok=True, stage="done")
+
+    monkeypatch.setattr("bugfix_platform.workflow.run_three_agent_workflow", capture)
+    graph_ns["_validate"](params)
+    graph_ns["_execute"](params)
+    assert captured["fix_branch"] == "release/B"
+    with pytest.raises(ValueError, match="fix_branch"):
+        graph_ns["_validate"]({"action": "resume", "artifact_dir": str(tmp_path), "fix_branch": "A"})
+
+
 def test_dirty_tracked_file_aborts_before_any_model_call(tmp_path, monkeypatch, graph_ns):
     repo = _dirty_repo(tmp_path)
     batch = tmp_path / "defect-batch.json"

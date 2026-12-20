@@ -47,6 +47,22 @@ def _git(path: Path, *args: str, check: bool = True, stdin: bytes | None = None)
     return result.stdout.decode("utf-8", errors="surrogateescape")
 
 
+def _branch_commit(repo: Path, name: str) -> str:
+    """Resolve exact branch refs only. Never fetch or interpret Git revision expressions."""
+    if (not isinstance(name, str) or not name.strip() or name.startswith(("-", "refs/"))
+            or name in {"HEAD", "origin/HEAD"} or "\0" in name
+            or _git(repo, "check-ref-format", "--normalize", f"refs/heads/{name}",
+                    check=False).rstrip("\r\n") != f"refs/heads/{name}"):
+        raise ValueError(f"Invalid fix_branch: {name!r}")
+    refs = ([f"refs/remotes/{name}"] if name.startswith("origin/") else
+            [f"refs/heads/{name}", f"refs/remotes/origin/{name}"])
+    for ref in refs:
+        sha = _git(repo, "show-ref", "--verify", "--hash", ref, check=False).strip()
+        if sha:
+            return sha
+    raise ValueError(f"fix_branch {name!r} not found in {repo}; fetch the branch first")
+
+
 def _repo_root(path: Path) -> bool:
     top = _git(path, "rev-parse", "--show-toplevel", check=False).strip()
     return bool(top) and Path(top).resolve() == path.resolve()
@@ -251,11 +267,13 @@ class BatchWorktree:
     root: Path
     branch: str
     repos: tuple[Path, ...]
+    fix_branch: str | None = None
 
     @classmethod
     def open(
         cls, source: Path, artifact: Path | None, roots: list[RepoRoot], *,
         create: bool, resume: bool, branch_name: str | None = None,
+        fix_branch: str | None = None,
         targets: tuple[Path, ...] | None = None, existing: BatchWorktree | None = None,
     ) -> BatchWorktree | None:
         source = source.resolve()
@@ -271,12 +289,28 @@ class BatchWorktree:
             if not branch.startswith("bugfix/") or branch != data["branch"].strip():
                 raise ValueError("invalid batch worktree identity")
             batch = cls(source, _resume_root(source, manifest, batch_id, data.get("root")),
-                        branch, tuple(Path(repo) for repo in data["repos"]))
+                        branch, tuple(Path(repo) for repo in data["repos"]), data.get("fixBranch"))
+            if fix_branch is not None and batch.fix_branch != fix_branch:
+                raise BatchStateError("Batch worktree does not match fix_branch")
             batch.check_ready()
             return batch
         if not create:
             return None
+        batch, _ = cls.prepare_for_edit(
+            source, artifact, roots, branch_name=branch_name, fix_branch=fix_branch,
+            targets=targets, existing=existing,
+        )
+        return batch
 
+    @classmethod
+    def prepare_for_edit(
+        cls, source: Path, artifact: Path | None, roots: list[RepoRoot], *,
+        branch_name: str | None = None, fix_branch: str | None = None,
+        targets: tuple[Path, ...] | None = None, existing: BatchWorktree | None = None,
+    ) -> tuple[BatchWorktree | None, dict[str, str] | None]:
+        """Return the checkout and its freshly checked bases for this edit only."""
+        source = source.resolve()
+        manifest = artifact.resolve() / ".bugfix" / "batch-worktree.json" if artifact else None
         if _repo_root(source):
             top_repos = [Path(".")]
         else:
@@ -287,11 +321,14 @@ class BatchWorktree:
                 and _repo_root(source / relative)
             ]
         if not top_repos:
+            if existing is not None:
+                raise BatchStateError("Cannot locate repositories for the existing batch")
             # The programmatic analyst also accepts synthetic non-Git inputs.
             # Normal platform runs discover Git repositories before reaching Agent3.
-            return None
+            return None, None
 
         if existing:
+            fix_branch = existing.fix_branch
             try:
                 existing_heads = existing.check_ready()
             except RuntimeError as err:
@@ -313,7 +350,7 @@ class BatchWorktree:
                 raise ValueError(f"Initialize the local Git submodule before running Agent3: {relative}")
             elif _git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all").strip():
                 raise ValueError(f"Commit or set aside tracked changes before applying fixes: {relative}")
-            elif (checked_out := _git(repo, "rev-parse", "HEAD").strip()) != head:
+            elif fix_branch is None and (checked_out := _git(repo, "rev-parse", "HEAD").strip()) != head:
                 # 子模块内容干净，但检出在另一个提交上：父仓 gitlink 决定 batch worktree
                 # 检出哪个提交，Agent-2/3 读的却是源仓工作树。分析过的文件在 worktree 里
                 # 可能根本不存在，交付前才会以 baseline differs 拒掉整票。
@@ -328,12 +365,17 @@ class BatchWorktree:
 
         for relative in dict.fromkeys(top_repos):
             if wanted(relative):
-                register(relative, _git(source / relative, "rev-parse", "HEAD").strip())
+                repo = source / relative
+                head = existing_heads.get(relative.as_posix())
+                if not head:
+                    head = (_branch_commit(repo, fix_branch) if fix_branch is not None
+                            else _git(repo, "rev-parse", "HEAD").strip())
+                register(relative, head)
         if not locations:
             raise ValueError("No Git repository owns the proposed repair paths")
         added = {relative: head for relative, head in locations.items() if relative.as_posix() not in existing_heads}
         if not added:
-            return existing
+            return existing, existing_heads
 
         batch_id = existing.root.parent.name if existing else uuid4().hex
         # batchId 只用于 worktree 路径；分支名按批次命名，见 batch_branch()。
@@ -345,7 +387,7 @@ class BatchWorktree:
         root = existing.root if existing else _checkout_root(source, manifest, batch_id)
         all_repos = dict.fromkeys([*(existing.repos if existing else ()), *locations])
         # Parent repos must be processed before their submodules.
-        batch = cls(source, root, branch, tuple(sorted(all_repos, key=lambda path: len(path.parts))))
+        batch = cls(source, root, branch, tuple(sorted(all_repos, key=lambda path: len(path.parts))), fix_branch)
         # 只记录「本次真正发起过 worktree add 的仓」。前置检查保证了两件事，所以清理
         # 可以放心撤销：分支在 add 之前不存在（branch -D 只会删我们自己建的），
         # 目标目录在 add 之前是空的或不存在（worktree remove --force 不会删掉别人的
@@ -375,13 +417,14 @@ class BatchWorktree:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 attempted.append(relative)
                 _git(repo, "worktree", "add", "--no-track", "-b", branch, str(destination), head)
-            batch.check_ready()
+            checked_heads = batch.check_ready()
             if manifest:
                 manifest.parent.mkdir(parents=True, exist_ok=True)
                 temp = manifest.with_suffix(".tmp")
                 temp.write_text(json.dumps({
                     "source": str(source), "batchId": batch_id, "branch": branch, "root": str(root),
                     "repos": [repo.as_posix() for repo in batch.repos],
+                    **({"fixBranch": fix_branch} if fix_branch is not None else {}),
                 }), encoding="utf-8")
                 temp.replace(manifest)
         except BaseException as err:
@@ -409,23 +452,28 @@ class BatchWorktree:
                     raise BatchStateError(f"Batch changed during checkout: {err}") from err
                 raise BatchJoinError(str(err)) from err
             raise
-        return batch
+        return batch, checked_heads
 
     def heads(self) -> dict[str, str]:
         heads = {}
         for relative in self.repos:
             repo = self.root / relative
             if (relative.is_absolute() or ".." in relative.parts or not repo.resolve().is_relative_to(self.root)
-                    or not _repo_root(repo) or not (repo / ".git").is_file()
+                    or not (repo / ".git").is_file()):
+                raise RuntimeError(f"Batch Git worktree ownership check failed: {repo}")
+            # Read all three values from the same Git process. Ambiguous output must fail closed.
+            metadata = _git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel",
+                            "--git-common-dir", "HEAD", check=False).splitlines()
+            if (len(metadata) != 3 or not all(metadata) or Path(metadata[0]).resolve() != repo.resolve()
                     or _git(repo, "symbolic-ref", "HEAD", check=False).strip() != f"refs/heads/{self.branch}"):
                 raise RuntimeError(f"Batch Git worktree ownership check failed: {repo}")
-            common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+            common = Path(metadata[1])
             source_common = Path(_git(
                 self.source / relative, "rev-parse", "--path-format=absolute", "--git-common-dir",
             ).strip())
             if common.resolve() != source_common.resolve():
                 raise RuntimeError(f"Batch Git worktree belongs to a different repository: {repo}")
-            heads[relative.as_posix()] = _git(repo, "rev-parse", "HEAD").strip()
+            heads[relative.as_posix()] = metadata[2]
         return heads
 
     def check_ready(self) -> dict[str, str]:
