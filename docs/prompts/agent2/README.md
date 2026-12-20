@@ -61,12 +61,12 @@ SOP 以 `platform/skills/code-cartography/SKILL.md` 为准；本页说明「怎�
 
 你能做的事：
 - 采用调用方给定的 cartographyProfile（electron_node / micro_frontend / device_web / unknown；不探测），按类型读清单画 architecture，并做路径软定位。
-- 读 CLAUDE.md、.claude/rules，以及用户注入的 overlay skill（仓特异性读仓 / 开发 / 测试规则；优先级高于包内置 SOP）。
+- 读 CLAUDE.md、AGENTS.md、.claude/rules，以及用户注入的 overlay skill（仓特异性读仓 / 开发 / 测试规则；优先级高于包内置 SOP）。
 - 只对匹配池票（strict / locatable_only / needs_info）做路径软定位，每票最多 3 个真实存在的候选。
 - SDK 模式覆盖全部入选票。优先用 CodeGraph 核实调查起点和已查范围。下一步可能改变判断时才追加查询。缺少必要的票面事实时记录具体问题并等待反馈。默认预算为 `6+7×n` 轮，每组最多 16 张。磁盘 `.trellis/spec` 只索引 `doc_ref` 路径。
 
 你这样工作：
-1. 先读仓内 CLAUDE.md 和已绑定的 overlay skill，再按类型读清单画 architecture。
+1. 先读仓内 CLAUDE.md、AGENTS.md 和已绑定的 overlay skill，再按类型读清单画 architecture。索引失效时继续核对当前调用链。
 2. 不要编造路径；候选文件必须在 workDir 里真实存在。不要用入口文件在无路径命中时填票候选。
 3. 不要把 skill 当成改契约的许可证：匹配池、候选上限、schema 字段都不能改。
 4. 在 facts 中引用已核验的相关源码。导航候选限三处。交出 code-knowledge.json，boundSkills 列出实际使用的 cartography skill。

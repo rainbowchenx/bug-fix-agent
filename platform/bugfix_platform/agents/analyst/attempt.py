@@ -27,7 +27,9 @@ from bugfix_platform.agents.analyst.loop import assertion_removal_warning, retry
 from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+from bugfix_platform.agents.analyst.behavior import probe_filename, run_behavior_check
 from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
+from bugfix_platform.project_guidance import guidance_usage
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -94,6 +96,7 @@ class TicketAttemptInputs:
     probe_cache: dict = field(default_factory=dict)
     persistence_seconds: float = 0.0
     project_guidance: str = ""
+    guidance_documents: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: InputRevision | None) -> list[str]:
@@ -618,6 +621,8 @@ def _run_matched_ticket(
             for key in ("proposedFix", "localization", "outcome", "blockers"):
                 if key in close.payload:
                     entry[key] = close.payload[key]
+            if isinstance(close.payload.get("suggestedVerify"), dict):
+                entry["suggestedVerify"] = {**(entry.get("suggestedVerify") or {}), **close.payload["suggestedVerify"]}
             if close_root:
                 merged_root = dict(entry.get("rootCause") or {})
                 for key in ("summary", "ruledOut", "claims", "questions"):
@@ -691,6 +696,7 @@ def _run_matched_ticket(
             for claim in root.get("claims") or []:
                 if claim["role"] == "conclusion":
                     claim["status"] = "unverified"
+    entry = _attach_guidance_usage(entry, inputs.guidance_documents, tool_history)
     decision = _decision_from_entry(entry, ctx)
     gate_errors = validate_edit_decision(ctx, decision)
     if drifted:
@@ -1176,6 +1182,10 @@ def _run_fix_loop(
     last_collected: PatchSet | None = None
     last_edit_has_patch = False
     platform_runs: dict[str, list[VerificationRun]] = {}
+    observations: dict[str, dict[str, str]] = {}
+    behavior = (entry.get("suggestedVerify") or {}).get("behavior") or {}
+    probe_name = probe_filename(behavior, attempt_id) if batch else None
+    probe = None
     preview = None
     if batch and source_dir and knowledge and targets and knowledge.cartographyProfile == "micro_frontend":
         with turn_budget.measure("verification"):
@@ -1188,10 +1198,22 @@ def _run_fix_loop(
             return []
         if digest not in platform_runs:
             with turn_budget.measure("verification"):
-                platform_runs[digest] = _platform_checks(
+                runs = _platform_checks(
                     knowledge, batch, source_dir, patch,
                     baseline=Path(snapshot.freezeRoot) if snapshot.freezeRoot else None,
                 )
+                if behavior:
+                    scratch = batch.root.parent / "platform-checks" / (patch.patchSetId or digest) / "behavior"
+                    observations[digest] = {}
+                    runs.append(run_behavior_check(
+                        behavior, checkout=batch.root, scratch=scratch, probe=probe,
+                        baseline=Path(snapshot.freezeRoot) if snapshot.freezeRoot else None,
+                        source=Path(source_dir) if source_dir else None, repos=batch.repos,
+                        observations=observations[digest],
+                    ))
+                platform_runs[digest] = runs
+        if digest in observations:
+            entry["suggestedVerify"]["behavior"] = {**behavior, **observations[digest]}
         return platform_runs[digest]
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
@@ -1206,6 +1228,8 @@ def _run_fix_loop(
         state["n"] += 1
         analysis = dict(entry)
         analysis["currentTarget"] = context.currentTarget
+        if probe_name and probe is None:
+            analysis["temporaryProbePath"] = probe_name
         if knowledge is not None:
             analysis["techStack"] = knowledge.techStack.model_dump()
             analysis["projectChecks"] = preview if preview is not None else [
@@ -1232,7 +1256,13 @@ def _run_fix_loop(
         # Review and delivery must use that same archived patch.
         @cache
         def collect_edit() -> dict[str, Any]:
-            nonlocal last_edit_has_patch, last_collected
+            nonlocal last_edit_has_patch, last_collected, probe
+            if probe_name:
+                temporary = wt / probe_name
+                if temporary.is_file() and not temporary.is_symlink():
+                    if probe is None:
+                        probe = temporary.read_bytes()
+                    temporary.unlink()
             archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
             collected = collect_patch(
                 snapshot,
@@ -1405,6 +1435,9 @@ def _run_fix_loop(
         if x
     )
     entry["localization"] = loc
+    if last_payload.get("guidanceReview"):
+        verify = entry.setdefault("suggestedVerify", {})
+        verify.setdefault("guidance", {})["review"] = str(last_payload["guidanceReview"])
     if repair_usage is not None:
         entry["repairUsage"] = repair_usage.model_dump()
     if not last_payload.get("_ok") and last_payload:
@@ -1614,14 +1647,18 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
         command["finalCandidate"] = bool(final_digest and command.get("candidateDigest") == final_digest)
     verify["commands"] = commands
     verify["executed"] = any(
-        run.backend != "claude_bash" and (run.exitCode is not None or run.result in {"failed", "blocked"})
+        run.backend != "claude_bash" and (run.exitCode is not None or (
+            run.coverage != "behavior" and run.result in {"failed", "blocked"}
+        ))
         for run in attempt.checks
     )
     verify.setdefault("steps", [])
     entry["suggestedVerify"] = verify
     current = [c for c in commands if c["finalCandidate"]]
     applicable = [
-        c for c in current if c["blocking"] and c.get("result") in {"passed", "failed", "blocked"}
+        c for c in current
+        if c["blocking"] and c.get("result") in {"passed", "failed", "blocked"}
+        and c.get("coverage") != "behavior"
     ]
     # 不可用的基准项目命令仍在 commands 中展示，不计入有效检查数。
     blocked = [c for c in applicable if c.get("result") == "blocked"]
@@ -1634,7 +1671,9 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
             ),
         ]
         entry["suggestedVerify"] = verify
-    not_applicable = [c for c in current if c.get("result") == "not_applicable"]
+    not_applicable = [
+        c for c in current if c.get("result") == "not_applicable" and c.get("coverage") != "behavior"
+    ]
     if not_applicable:
         verify["steps"] = [
             *verify["steps"],
@@ -1654,6 +1693,32 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
         entry["verifyStatus"] = "blocked"
     else:
         entry["verifyStatus"] = "passed"
+    behavior_failed = any(
+        c.get("coverage") == "behavior" and c.get("finalCandidate") and c.get("result") == "failed"
+        for c in commands
+    )
+    if behavior_failed:
+        entry["verifyStatus"] = "failed"
+        if attempt.patchDelivery == "diagnostic":
+            entry.setdefault("deliveryError", "Verification of the final candidate failed")
+    return entry
+
+
+def _attach_guidance_usage(
+    entry: dict[str, Any], documents: list[tuple[str, str]], tool_history: Any,
+) -> dict[str, Any]:
+    reads = [item.path for item in getattr(tool_history, "reads", []) or []]
+    notes = str((entry.get("localization") or {}).get("notes") or "")
+    proposed = entry.get("proposedFix") or {}
+    used_text = " ".join(
+        str(part) for part in (notes, proposed.get("summary"), " ".join(proposed.get("steps") or []))
+    )
+    verify = dict(entry.get("suggestedVerify") or {})
+    usage = guidance_usage(documents, reads, used_text)
+    if not documents and not usage["read"]:
+        return entry
+    verify["guidance"] = usage
+    entry["suggestedVerify"] = verify
     return entry
 
 
@@ -1692,7 +1757,7 @@ def _platform_checks(
 def _check_note(run: VerificationRun) -> str:
     log = run.logRef or ""
     path = Path(log)
-    if run.coverage in PLATFORM_COVERAGES and path.is_file():
+    if run.coverage in PLATFORM_COVERAGES | {"behavior"} and path.is_file():
         return path.read_text(encoding="utf-8", errors="replace").strip()[:400]
     return ""
 

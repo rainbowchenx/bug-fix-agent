@@ -280,6 +280,8 @@ def test_system_prompt_requests_bounded_navigation_and_feedback_gaps():
     assert "not fix loci" in _SYSTEM_PROMPT.lower() or "catalog" in _SYSTEM_PROMPT.lower()
     assert "must" in _SYSTEM_PROMPT.lower()
     assert "doc_ref" in _SYSTEM_PROMPT or "spec markdown" in _SYSTEM_PROMPT.lower()
+    assert "AGENTS.md" in _SYSTEM_PROMPT
+    assert "facts or nextChecks" in _SYSTEM_PROMPT
 
 
 def test_prompt_mentions_codegraph_when_ready(tmp_path: Path):

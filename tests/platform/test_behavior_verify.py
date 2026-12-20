@@ -1,0 +1,354 @@
+"""局部行为验证：真实函数夹具、回归对照、环境阻塞与报告。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from bugfix_contracts.repair import VerificationRun
+from bugfix_platform.agents.analyst import run_analyst
+from bugfix_platform.agents.analyst.behavior import run_behavior_check
+from bugfix_platform.agents.analyst.report import render_report
+from bugfix_platform.sdk.analyze import AnalyzeResult
+from bugfix_platform.sdk.fix import FixResult
+from tests.platform.test_batch_worktree import init_repo
+from tests.platform.test_repair_entry import _batch, _knowledge
+
+BUGGY = "def tick(ms):\n    return ms // 1000\n"
+WRONG = "def tick(ms):\n    return ms // 1000 + 1\n"
+FIXED = "def tick(ms):\n    return ms\n"
+REGRESSED = "def tick(ms):\n    return ms or 1\n"
+SCRIPT = """\
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from timeline import tick
+
+# 故障场景：1000ms 应得到 1000，而不是被截成秒。
+assert tick(1000) == 1000, "fault"
+# 正常对照：0 仍返回 0。
+assert tick(0) == 0, "control"
+"""
+
+
+def _pass_platform_checks(monkeypatch) -> None:
+    def fake(*_args, **_kwargs):
+        return [VerificationRun(command=["syntax"], result="passed", coverage="syntax", exitCode=0)]
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", fake)
+
+
+def _prepare(tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    init_repo(source, "src/timeline.py", BUGGY)
+    script = source / "checks" / "behavior_timeline.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(SCRIPT, encoding="utf-8")
+    from tests.platform.test_batch_worktree import git
+
+    git(source, "add", "--all")
+    git(source, "commit", "-m", "behavior fixture")
+    return source
+
+
+def _behavior_payload() -> dict:
+    return {
+        "trigger": "时间轴传入 1000ms",
+        "inputs": "tick(1000)",
+        "action": "调用 timeline.tick",
+        "expected": "返回 1000",
+        "control": "tick(0) 仍为 0",
+        "observables": "函数返回值",
+        "method": "function_call",
+        "command": [sys.executable, "checks/behavior_timeline.py"],
+        "scenarios": ["故障：1000ms", "对照：0ms"],
+    }
+
+
+def test_behavior_runner_detects_wrong_patch_and_control_regression(tmp_path: Path):
+    before = tmp_path / "before"
+    after = tmp_path / "after"
+    for root, body in ((before, BUGGY), (after, WRONG)):
+        (root / "src").mkdir(parents=True)
+        (root / "src" / "timeline.py").write_text(body, encoding="utf-8")
+        (root / "checks").mkdir()
+        (root / "checks" / "behavior_timeline.py").write_text(SCRIPT, encoding="utf-8")
+    failed = run_behavior_check(_behavior_payload(), checkout=after, baseline=before, scratch=tmp_path / "bad")
+    assert failed.result == "failed" and failed.blocking
+    assert failed.coverage == "behavior"
+
+    (after / "src" / "timeline.py").write_text(FIXED, encoding="utf-8")
+    passed = run_behavior_check(_behavior_payload(), checkout=after, baseline=before, scratch=tmp_path / "ok")
+    assert passed.result == "passed"
+    note = Path(passed.logRef).read_text(encoding="utf-8")
+    assert "before" in note and "after" in note
+
+    (after / "src" / "timeline.py").write_text(REGRESSED, encoding="utf-8")
+    regression = run_behavior_check(
+        _behavior_payload(), checkout=after, baseline=before, scratch=tmp_path / "reg",
+    )
+    assert regression.result == "failed" and regression.blocking
+
+
+def test_behavior_runner_marks_missing_runtime_as_blocked(tmp_path: Path):
+    checkout = tmp_path / "repo"
+    checkout.mkdir()
+    run = run_behavior_check(
+        {**_behavior_payload(), "command": ["python", "checks/missing.py"]},
+        checkout=checkout,
+        baseline=checkout,
+        scratch=tmp_path / "blocked",
+    )
+    assert run.result == "blocked" and not run.blocking
+
+
+def test_unsafe_behavior_command_is_not_executed(tmp_path: Path):
+    checkout = tmp_path / "repo"
+    checkout.mkdir()
+    run = run_behavior_check(
+        {**_behavior_payload(), "command": ["python", "-c", "raise SystemExit(1)"]},
+        checkout=checkout,
+        baseline=checkout,
+        scratch=tmp_path / "unsafe",
+    )
+    assert run.result == "blocked" and not run.blocking
+
+
+def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior: dict | None, requests=None,
+             probe=None, require_test=False):
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    _pass_platform_checks(monkeypatch)
+    source = _prepare(tmp_path)
+    if require_test:
+        from tests.platform.test_batch_worktree import git
+        (source / "AGENTS.md").write_text("修复时必须补单测", encoding="utf-8")
+        git(source, "add", "AGENTS.md")
+        git(source, "commit", "-m", "rules")
+    knowledge = _knowledge(source)
+    payload_behavior = _behavior_payload() if behavior is None else behavior
+
+    def analyze(req):
+        targets = ["src/timeline.py"]
+        steps = ["fix tick"]
+        if require_test:
+            assert "修复时必须补单测" in req.project_guidance
+            targets.append("checks/test_tick.py")
+            steps.append("按 AGENTS.md 补单测")
+        verify = {"steps": ["复查时间轴刻度"], "executed": False}
+        if payload_behavior:
+            verify["behavior"] = payload_behavior
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed,
+            "outcome": "plan_only",
+            "rootCause": {"summary": "tick truncates milliseconds", "ruledOut": [], "claims": [], "questions": []},
+            "proposedFix": {"summary": "return milliseconds", "steps": steps, "targetFiles": targets},
+            "localization": {"candidates": [{"path": "src/timeline.py", "snippet": BUGGY.strip()}]},
+            "suggestedVerify": verify,
+        })
+
+    bodies = patched if isinstance(patched, list) else [patched]
+    calls: list = [] if requests is None else requests
+
+    def fix(req):
+        calls.append(req)
+        if probe and req.analysis.get("temporaryProbePath"):
+            (Path(req.worktree_path) / req.analysis["temporaryProbePath"]).write_text(probe, encoding="utf-8")
+        if require_test:
+            assert "修复时必须补单测" in req.project_guidance
+            assert req.analysis["suggestedVerify"]["guidance"]["used"] == ["AGENTS.md"]
+            (Path(req.worktree_path) / "checks/test_tick.py").write_text(SCRIPT, encoding="utf-8")
+        body = bodies[min(len(calls), len(bodies)) - 1]
+        (Path(req.worktree_path) / "src" / "timeline.py").write_text(body, encoding="utf-8")
+        return FixResult(ok=True, source="sdk", payload={
+            "commitMessage": "fix: keep timeline milliseconds",
+            "targetQuote": req.ticket.expected or req.ticket.observed or req.ticket.title,
+            "changedLine": body.splitlines()[-1],
+            "semanticReviewStatus": "passed",
+            "semanticReviewExecuted": True,
+            "semanticReview": "tick now returns milliseconds",
+            "guidanceReview": "已按 AGENTS.md 补单测，尚未运行全套" if require_test else "",
+        })
+
+    report = run_analyst(
+        work_dir=source, defect_batch=_batch(), code_knowledge=knowledge,
+        analyze_fn=analyze, fix_fn=fix, apply_fix=True, artifact_dir=tmp_path / "art",
+    )
+    return report.tickets[0], tmp_path / "art"
+
+
+def test_failed_behavior_retries_then_delivers_the_corrected_patch(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket, art = _deliver(
+        tmp_path, monkeypatch, patched=[WRONG, FIXED], behavior=None, requests=requests,
+    )
+    assert len(requests) == 2
+    feedback = " ".join(requests[1].analysis.get("retryFeedback") or [])
+    assert "behavior" in feedback
+    assert ticket.repairShas and ticket.verifyStatus == "passed"
+    report = (art / "analysis-report.md").read_text(encoding="utf-8")
+    assert "局部行为" in report
+    assert "时间轴传入 1000ms" in report or "tick(1000)" in report
+
+
+def test_persistent_behavior_failure_is_not_delivered_as_passed(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket, _art = _deliver(
+        tmp_path, monkeypatch, patched=WRONG, behavior=None, requests=requests,
+    )
+    assert len(requests) == 3
+    assert not ticket.repairShas
+    assert ticket.verifyStatus == "failed"
+
+
+def test_blocked_behavior_does_not_consume_repair_retries(tmp_path: Path, monkeypatch):
+    requests: list = []
+    ticket, _art = _deliver(
+        tmp_path, monkeypatch, patched=FIXED, requests=requests,
+        behavior={**_behavior_payload(), "command": ["python", "checks/missing.py"]},
+    )
+    assert len(requests) == 1
+    assert ticket.repairShas
+    behavior = [c for c in ticket.suggestedVerify.commands if c.get("coverage") == "behavior"]
+    assert behavior and behavior[0]["result"] == "blocked" and not behavior[0]["blocking"]
+
+
+def test_missing_behavior_check_keeps_existing_platform_gate(tmp_path: Path, monkeypatch):
+    ticket, art = _deliver(tmp_path, monkeypatch, patched=FIXED, behavior={})
+    assert ticket.repairShas and ticket.verifyStatus == "passed"
+    assert not any(c.get("coverage") == "behavior" and c.get("result") == "failed"
+                   for c in ticket.suggestedVerify.commands)
+    report = render_report(
+        {"tickets": [ticket.model_dump()], "summary": {"total": 1, "byOutcome": {}}},
+        root=art,
+    )
+    assert "业务验收" in report
+
+
+def test_ui_scene_without_local_behavior_does_not_add_a_global_gate(tmp_path: Path, monkeypatch):
+    ticket, art = _deliver(
+        tmp_path, monkeypatch, patched=FIXED,
+        behavior={
+            "trigger": "回放页动画卡顿",
+            "method": "unavailable",
+            "unavailableReason": "需要真机观察动画，无法在本地稳定复现",
+            "scenarios": ["页面动画"],
+        },
+    )
+    assert ticket.repairShas
+    report = (art / "analysis-report.md").read_text(encoding="utf-8")
+    assert "真机" in report or "无法" in report
+
+
+def test_analyze_only_does_not_run_behavior_or_edit(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
+    source = _prepare(tmp_path)
+    called = {"fix": 0}
+
+    def analyze(req):
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            **req.routed,
+            "outcome": "plan_only",
+            "rootCause": {"summary": "tick truncates milliseconds"},
+            "proposedFix": {"summary": "return milliseconds", "targetFiles": ["src/timeline.py"]},
+            "localization": {"candidates": [{"path": "src/timeline.py", "snippet": BUGGY.strip()}]},
+            "suggestedVerify": {"steps": ["复查"], "behavior": _behavior_payload()},
+        })
+
+    def fix(_req):
+        called["fix"] += 1
+        raise AssertionError("analyze-only must not edit")
+
+    report = run_analyst(
+        work_dir=source, defect_batch=_batch(), code_knowledge=_knowledge(source),
+        analyze_fn=analyze, fix_fn=fix, apply_fix=False, artifact_dir=tmp_path / "art",
+    )
+    assert called["fix"] == 0
+    assert report.tickets[0].outcome == "plan_only"
+    assert not report.tickets[0].suggestedVerify.commands
+
+
+def test_required_new_test_in_patch_does_not_execute_candidate_as_baseline(tmp_path, monkeypatch):
+    ticket, art = _deliver(tmp_path, monkeypatch, patched=FIXED, require_test=True,
+                           behavior={**_behavior_payload(), "command": ["python", "checks/test_tick.py"]})
+    assert ticket.repairShas
+    assert "改前未复现" in ticket.suggestedVerify.behavior["before"]
+    assert "checks/test_tick.py" in Path(ticket.patch.path).read_text(encoding="utf-8")
+    assert "尚未运行全套" in (art / "analysis-report.md").read_text(encoding="utf-8")
+
+
+def test_temporary_probe_runs_against_both_roots_and_stays_out_of_patch(tmp_path, monkeypatch):
+    calls = []
+    ticket, _ = _deliver(
+        tmp_path, monkeypatch, patched=[REGRESSED, FIXED], requests=calls,
+        behavior={**_behavior_payload(), "command": ["python", "@probe.py"]},
+        probe=SCRIPT.replace("Path(__file__).resolve().parents[1]", "Path.cwd()"),
+    )
+    assert len(calls) == 2 and ticket.repairShas
+    assert "control" in str(calls[1].analysis["retryFeedback"])
+    assert "failed" in ticket.suggestedVerify.behavior["before"]
+    assert "passed" in ticket.suggestedVerify.behavior["after"]
+    assert "probe.py" not in Path(ticket.patch.path).read_text(encoding="utf-8")
+
+
+def test_import_error_is_not_a_failed_assertion(tmp_path, monkeypatch):
+    calls = []
+    ticket, _ = _deliver(
+        tmp_path, monkeypatch, patched=FIXED, requests=calls,
+        behavior={**_behavior_payload(), "command": ["python", "@probe.py"]},
+        probe="import missing_behavior_fixture_dependency",
+    )
+    assert len(calls) == 1 and ticket.repairShas
+    assert ticket.suggestedVerify.behavior["result"] == "blocked"
+    assert "ModuleNotFoundError" in ticket.suggestedVerify.behavior["after"]
+
+
+def test_closed_shell_and_untrusted_launcher_are_never_executed(tmp_path, monkeypatch):
+    from bugfix_platform.agents.analyst.behavior import safe_behavior_command
+
+    (tmp_path / "check.py").touch()
+    fake = tmp_path / "python.exe"
+    fake.touch()
+    assert safe_behavior_command([str(fake), "check.py"], tmp_path, tmp_path) is None
+    monkeypatch.setenv("BUGFIX_AGENT3_SHELL", "0")
+    assert safe_behavior_command(["python", "check.py"], tmp_path, tmp_path) is None
+
+
+def test_analysis_cannot_supply_observed_behavior():
+    from bugfix_platform.sdk.analyze import _normalize_payload, recover_analysis_fields
+
+    payload = {"suggestedVerify": {"behavior": {**_behavior_payload(), "result": "passed",
+                                               "before": "fake", "after": "fake"}}}
+    for normalize in (_normalize_payload, recover_analysis_fields):
+        assert normalize(payload)["suggestedVerify"]["behavior"] == _behavior_payload()
+
+
+def test_node_probe_uses_hoisted_dependencies_and_preserves_control(tmp_path):
+    import shutil
+    import pytest
+
+    if not shutil.which("node"):
+        pytest.skip("Node required for project JS fixture")
+    source = tmp_path / "source"
+    module = source / "node_modules" / "factor"
+    module.mkdir(parents=True)
+    (module / "index.js").write_text("module.exports = 1000", encoding="utf-8")
+    before, after = tmp_path / "before", tmp_path / "after"
+    for root, code in [(before, "x / require('factor')"), (after, "x || 1")]:
+        folder = root / "src" / "Playback"
+        folder.mkdir(parents=True)
+        (folder / "tick.js").write_text(f"module.exports = x => {code}", encoding="utf-8")
+    observed = {}
+    run = run_behavior_check(
+        {"command": ["node", "@probe.cjs"]}, checkout=after, baseline=before, source=source,
+        repos=(Path("."), Path("src/Playback")), scratch=tmp_path / "log", observations=observed,
+        probe=b"""const assert = require('node:assert/strict')
+const tick = require(process.cwd() + '/src/Playback/tick.js')
+assert.equal(tick(1000), 1000, 'fault')
+assert.equal(tick(0), 0, 'control')
+""",
+    )
+    assert run.result == "failed" and run.blocking
+    assert "fault" in observed["before"]
+    assert "control" in observed["after"]
+    assert not (after / "node_modules").exists() and not (before / "node_modules").exists()
+    assert (module / "index.js").is_file()

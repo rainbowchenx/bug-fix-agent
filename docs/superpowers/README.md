@@ -16,6 +16,7 @@
 
 | 文档 | 角色 |
 |---|---|
+| [项目知识、开发规范与缺陷行为验证](plans/2026-12-20-project-guidance-and-verification.md) | 阶段一和阶段二已落地。现场试跑、Git 历史检索和源码提供对照实验仍待后续 |
 | [单工作流、批量反馈与产物精简](plans/2026-12-19-workflow-feedback.md) | 代码已按计划落地。真实 DSL 文件往返仍需在部署环境验收 |
 | [plans/2026-12-14-analysis-speed-and-quality.md](plans/2026-12-14-analysis-speed-and-quality.md) | 已完成第二阶段及 12 月 16 日输出纠错、减少重复调查、报告与计时调整。待同批现场验收，流水线和并发暂缓 |
 | [plans/2026-12-06-adaptive-repair-plan.md](plans/2026-12-06-adaptive-repair-plan.md) | 自适应修复实施计划 |

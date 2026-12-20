@@ -235,6 +235,20 @@ def _blocked_analyze(req: AnalyzeRequest, detail: str) -> AnalyzeResult:
     )
 
 
+def _behavior_plan(value: Any) -> dict[str, Any]:
+    """Only accept proposed inputs, never observations supplied by the model."""
+    if not isinstance(value, dict):
+        return {}
+    plan = {key: value[key] for key in (
+        "trigger", "inputs", "action", "expected", "control", "observables", "method", "unavailableReason"
+    ) if isinstance(value.get(key), str)}
+    for key in ("command", "scenarios"):
+        items = value.get(key)
+        if isinstance(items, list) and all(isinstance(item, str) for item in items):
+            plan[key] = items
+    return plan
+
+
 def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
     """Keep independently valid diagnostic fields; never recover an edit decision."""
     recovered: dict[str, Any] = {}
@@ -285,8 +299,9 @@ def recover_analysis_fields(payload: dict[str, Any]) -> dict[str, Any]:
             ).model_dump()
     if isinstance(data := payload.get("suggestedVerify"), dict):
         steps = strings(data.get("steps"))
-        if steps:
-            recovered["suggestedVerify"] = SuggestedVerify(steps=steps).model_dump()
+        behavior = _behavior_plan(data.get("behavior"))
+        if steps or behavior:
+            recovered["suggestedVerify"] = SuggestedVerify(steps=steps, behavior=behavior).model_dump()
     return recovered
 
 
@@ -909,6 +924,21 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
     # projected from questions by normalize_root, not generated twice.
     all_defs["SuggestedVerify"]["properties"] = {
         "steps": all_defs["SuggestedVerify"]["properties"]["steps"],
+        "behavior": {
+            "type": "object",
+            "properties": {
+                "trigger": {"type": "string"},
+                "inputs": {"type": "string"},
+                "action": {"type": "string"},
+                "expected": {"type": "string"},
+                "control": {"type": "string"},
+                "observables": {"type": "string"},
+                "method": {"type": "string"},
+                "command": {"type": "array", "items": {"type": "string"}},
+                "scenarios": {"type": "array", "items": {"type": "string"}},
+                "unavailableReason": {"type": "string"},
+            },
+        },
     }
     all_defs["RootCause"]["properties"].pop("openQuestions")
     properties = {k: full["properties"][k] for k in _ANALYSIS_OUTPUT_FIELDS if k in full["properties"]}
@@ -1019,9 +1049,13 @@ def _normalize_payload(
     if data.get("confidence") in ("high", "medium", "low"):
         out["confidence"] = data["confidence"]
     if isinstance(data.get("suggestedVerify"), dict):
-        out["suggestedVerify"] = {
+        verify = {
             "steps": data["suggestedVerify"].get("steps", []), "executed": False, "commands": [],
         }
+        behavior = _behavior_plan(data["suggestedVerify"].get("behavior"))
+        if isinstance(behavior, dict) and behavior:
+            verify["behavior"] = behavior
+        out["suggestedVerify"] = verify
     if isinstance(data.get("patch"), dict) or data.get("patch") is None:
         if "patch" in data:
             out["patch"] = data["patch"]
@@ -1298,9 +1332,22 @@ or a specific request for missing information, stop searching and return the JSO
 Heuristic paths and unverified claims are leads. Reuse relevant ruledOut findings
 when the source and assumptions still hold. A routing catalog is a navigation aid.
 Read relevant project guidance or a selected spec index when it affects the ticket.
-Follow applicable project instructions from CLAUDE.md within the analysis scope,
+Follow applicable project instructions from CLAUDE.md and AGENTS.md within the analysis scope,
 tool permissions and output contract of this task; follow useful indexes/references
 in them with Read without copying spec bodies into the output.
+Distinguish required project rules from optional suggestions for the target files,
+including tests, i18n, types and dependencies. Different repositories keep their own rules.
+If a required rule needs a related test, type or locale file, include it in proposedFix.targetFiles
+after checking ownership and the smallest change. Cite the exact workspace-relative guide
+or index path and applicable mandatory rules in proposedFix.steps, optional advice in notes. Do not introduce a new test framework.
+Document clues are not source evidence and cannot expand edit authorization.
+In suggestedVerify.behavior record trigger, inputs, action, expected, control, observables,
+method and, when a local check is cheap, a command that runs an existing test or a real
+function. Include one normal or boundary control alongside the failing case. Prefer a
+focused test script using command ["node","checks/test.cjs"] or ["python","tests/test.py"]
+with an actual workspace-relative path and no flags. For a cheap direct call without a
+script, request ["node","@probe.cjs"], ["node","@probe.mjs"] or ["python","@probe.py"].
+Do not select Skill setup commands. Use unavailable with unavailableReason for device, animation or visual cases.
 Treat shell, host, and route_table files as navigation leads unless source evidence locates the defect in their executable logic or configuration.
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.
@@ -1308,7 +1355,7 @@ They do not let you invent paths or schema fields.
 Submit once via StructuredOutput when available. Do not first print a copy of the JSON.
 Otherwise return one plain JSON object. Include the current defectId and these fields:
 outcome, rootCause{summary,ruledOut,claims,questions}, proposedFix{summary,steps,targetFiles},
-localization{candidates,notes}, blockers (null if none), confidence, suggestedVerify{steps}.
+localization{candidates,notes}, blockers (null if none), confidence, suggestedVerify{steps,behavior}.
 Use JSON arrays of strings for references, e.g. ["C1","C2"]. Never use XML tags.
 The response schema is enforced by the runtime; follow it exactly and do not add fields.
 rootCause.claims is an array of {claimId,statement,role:fact|hypothesis|conclusion,
@@ -1416,6 +1463,14 @@ def select_ticket_spec_dirs(
     loc = routed.get("localization") or {}
     cands = list(loc.get("candidates") or []) if isinstance(loc, dict) else []
     modules = list((architecture or {}).get("modules") or [])
+    # Only offer shared specs and those belonging to a candidate repository.
+    repos = {str(c.get("repoPath") or ".").replace("\\", "/").strip("/")
+             for c in cands if isinstance(c, dict)}
+    refs = [ref for ref in refs if "/.trellis/spec/" not in ref or
+            ref.partition("/.trellis/spec/")[0] in repos]
+    # Prefer a concrete index over offering both a directory and its index.
+    indexed = {ref.rsplit("/", 1)[0] for ref in refs if ref.endswith(("/index.md", "/README.md"))}
+    refs = [ref for ref in refs if ref not in indexed]
     hit_ids: list[str] = []
     for cand in cands:
         if not isinstance(cand, dict):
@@ -1442,6 +1497,24 @@ def select_ticket_spec_dirs(
                 out.append(ref)
                 if len(out) >= limit:
                     return out
+    if out:
+        return out
+    generic = [
+        ref for ref in refs
+        if ".trellis/spec/" in ref and "/src/" not in "/" + ref.partition(".trellis/spec/")[2] and (
+            ref.endswith("/index.md") or ref.endswith("/README.md")
+            or ref.rsplit("/", 1)[-1] in {"frontend", "backend", "guides", "shared"}
+        )
+    ]
+    preferred = []
+    for suffix in ("index.md", "guides", "frontend", "backend", "shared", "README.md"):
+        preferred.extend(ref for ref in generic if ref.endswith(suffix) or ref.endswith("/" + suffix))
+    for ref in dict.fromkeys([*preferred, *generic]):
+        if ref not in seen:
+            seen.add(ref)
+            out.append(ref)
+            if len(out) >= limit:
+                break
     return out
 
 

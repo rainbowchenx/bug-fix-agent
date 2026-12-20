@@ -135,6 +135,6 @@ def test_native_analysis_only_requests_regression_steps():
     from bugfix_contracts.analysis_report import SuggestedVerify
     from bugfix_platform.sdk.analyze import analysis_output_schema
     schema = analysis_output_schema("D1")["$defs"]
-    assert set(schema["SuggestedVerify"]["properties"]) == {"steps"}
+    assert set(schema["SuggestedVerify"]["properties"]) == {"steps", "behavior"}
     assert "openQuestions" not in schema["RootCause"]["properties"]
     assert SuggestedVerify(commands=[{"cmd": "legacy"}]).commands == [{"cmd": "legacy"}]

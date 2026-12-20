@@ -32,7 +32,7 @@ _LABELS = {
 }
 _VERIFY = {"passed": "通过", "failed": "失败", "blocked": "受阻", "skipped": "未验证",
            "not_run": "未执行", "not_applicable": "不适用"}
-_CHECK = {"test": "单元测试", "syntax": "语法", "compile": "编译", "lint": "代码规范"}
+_CHECK = {"test": "单元测试", "syntax": "语法", "compile": "编译", "lint": "代码规范", "behavior": "局部行为"}
 _ERRORS = {
     "Missing semantic review of the final diff": "最终改动缺少有效的语义复核",
     "Verification of the final candidate was blocked by the environment": "当前环境无法完成补丁验证",
@@ -168,6 +168,37 @@ def _details(item: dict, index: int, root: Path | None) -> str:
             if cmd.get("logRef") and cmd.get("result") != "passed":
                 command += " · " + _link(cmd["logRef"], "日志", root)
             lines.append(f"| {_plain(name)} | {status_text} | {command} |")
+    behavior = verify.get("behavior") or {}
+    if behavior:
+        bits = [
+            behavior.get("method") and f"方式 {behavior.get('method')}",
+            behavior.get("trigger") and f"触发 {behavior.get('trigger')}",
+            behavior.get("scenarios") and "场景 " + "、".join(str(x) for x in behavior.get("scenarios") or []),
+            behavior.get("expected") and f"期望 {behavior.get('expected')}",
+            behavior.get("control") and f"对照 {behavior.get('control')}",
+            behavior.get("detail") or behavior.get("unavailableReason") or "未执行",
+            not behavior.get("control") and behavior.get("method") != "unavailable" and "未提供正常对照",
+        ]
+        field("局部行为", "；".join(str(item) for item in bits if item))
+        field("改前观察", behavior.get("before"))
+        field("改后观察", behavior.get("after"))
+    elif patch or item.get("repairShas"):
+        field("局部行为", "未覆盖，未提供可执行场景")
+    guidance = verify.get("guidance") or {}
+    if guidance.get("provided") or guidance.get("read"):
+        field(
+            "项目文档",
+            "已提供 "
+            + ("、".join(guidance.get("provided") or []) or "无")
+            + "；已读取 "
+            + ("、".join(guidance.get("read") or []) or "无")
+            + "；用于本票 "
+            + ("、".join(guidance.get("used") or []) or "无"),
+        )
+    if guidance.get("review"):
+        field("项目规范复核", guidance["review"])
+    elif guidance.get("used") and (patch or item.get("repairShas")):
+        field("项目规范复核", "未记录复核结论")
     for step in (verify.get("steps") or [])[:3]:
         if not step.startswith("check not executed ("):
             field("验收建议", step)

@@ -47,7 +47,7 @@ trace_mode           否          off / summary / detailed
 
 `cartography_profile` 为 `electron_node` 时，`work_dir` 可以是 Git 仓库路径数组；
 平台以这些仓库的公共目录为工作区根，只处理列出的仓，并读取这些仓（含子目录）中
-全部 `CLAUDE.md` 注入 Agent-2、Agent-3 和修复会话。
+全部 `CLAUDE.md` 和 `AGENTS.md` 注入 Agent-2、Agent-3 和修复会话。
 
 ## 为什么不需要 input_schema.json
 

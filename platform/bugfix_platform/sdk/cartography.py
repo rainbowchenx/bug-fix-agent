@@ -318,6 +318,7 @@ class CartographyResponse:
     screenshots: dict[str, list[str]] = field(default_factory=dict)
     screenshot_reads: set[str] = field(default_factory=set)
     note: str | None = None
+    document_reads: list[str] = field(default_factory=list)
 
 
 def query_cartography(
@@ -431,6 +432,8 @@ def query_cartography(
     cost_budget_stop = False
     skill_reads: set[str] = set()
     pending_skill_reads: dict[str, str] = {}
+    pending_docs: dict[str, str] = {}
+    document_reads: list[str] = []
     observed_paths: list[str] = []
     pending_observe: dict[str, str] = {}
     recorder = None
@@ -468,7 +471,12 @@ def query_cartography(
     def observe_reads(message: Any) -> None:
         from bugfix_platform.sdk.match_payload import apply_tool_observation
         for block in getattr(message, "content", []) or []:
+            before = len(observed_paths)
             apply_tool_observation(pending_observe, observed_paths, block, req.work_dir)
+            event = _tool_event(block)
+            if doc := pending_docs.pop(str(event.get("tool_use_id")), None):
+                if len(observed_paths) > before and doc not in document_reads:
+                    document_reads.append(doc)
             searches.observe(block)
             name = getattr(block, "name", None) or (block.get("name") if isinstance(block, dict) else None)
             params = getattr(block, "input", None) or (block.get("input") if isinstance(block, dict) else {}) or {}
@@ -481,6 +489,10 @@ def query_cartography(
                     if not path.is_absolute():
                         path = Path(req.work_dir) / path
                     resolved = str(path.resolve())
+                    if path.suffix.lower() in {".md", ".mdx"} and event.get("id"):
+                        root = Path(req.work_dir).resolve()
+                        if Path(resolved).is_relative_to(root):
+                            pending_docs[str(event["id"])] = Path(resolved).relative_to(root).as_posix()
                     if any(resolved == str(s.skill_md.resolve()) for s in req.injected_skills):
                         pending_skill_reads[str(getattr(block, "id", ""))] = resolved
             use_id = str(getattr(block, "tool_use_id", "") or "")
@@ -570,7 +582,7 @@ def query_cartography(
             return CartographyResponse(
                 None, terminal, budget_stop, turns, cost, sorted(skill_reads), observed_paths,
                 error=f"sdk cartography failed: {transport_error_detail(str(err)) or err}", recorder=recorder, artifact_error=artifact_error,
-                launched_ids=launched_ids, screenshots=shots, screenshot_reads=screenshot_reads, note=note,
+                launched_ids=launched_ids, screenshots=shots, screenshot_reads=screenshot_reads, note=note, document_reads=document_reads,
             )
 
     if recorder is not None:
@@ -696,7 +708,7 @@ def query_cartography(
         repair_parsed=repair_parsed, repair_ref=repair_ref, repair_ids=missing,
         repair_status=repair_status, launched_ids=launched_ids,
         searches=list(searches.records.values()),
-        screenshots=shots, screenshot_reads=screenshot_reads, note=note,
+        screenshots=shots, screenshot_reads=screenshot_reads, note=note, document_reads=document_reads,
     )
 
 
@@ -796,13 +808,15 @@ Do not call Bash. NEVER mutate the repo: no edit/write tools, no git write,
 cartographyProfile is CALLER-SUPPLIED. Do not reclassify the repo.
 
 How to work:
-1) Follow the profile reading playbook, then CLAUDE.md / overlay skills.
+1) Follow the profile reading playbook, then CLAUDE.md / AGENTS.md / overlay skills.
    Overlay skills have HIGHEST PRIORITY over package SOP on read order, layout, aliases.
 2) Thicken architecture (entryPoints, route/business modules, runtime shape).
    Prefer CodeGraph explore for module/symbol maps; catalog files next.
-   Do not walk the whole repo file-by-file. Follow CLAUDE.md indexes to read only the
+   Do not walk the whole repo file-by-file. Follow CLAUDE.md and AGENTS.md indexes to read only the
    relevant spec/guide files when they affect localization; never copy spec bodies into
-   entries, notes, or conventions.
+   entries, notes, or conventions. Understand free-form indexes such as a bilingual
+   module list, then open the referenced module document. Confirm the live page caller.
+   If an index is stale or conflicts with moduleHints, keep tracing the current assembly.
 3) Triage the bounded matchPoolTickets group. Cap 3 real paths
    per ticket; 0 is valid — do not pad. Empty is better than a wrong path or
    sibling stubs (mixin.js / isapi.js with no logic).
@@ -813,7 +827,10 @@ How to work:
    if wrong, or clear them. Do not copy them blindly.
    Give the verified entry quote and the smallest remaining check in nextChecks. Record
    searchedScopes even when a search found no match. Reuse relevant scope observations
-   across tickets. Keep hypotheses tentative. Use investigationDisposition=handoff for
+   across tickets. Keep hypotheses tentative. Record the indexes you actually read, the
+   live entry, applicable rule sources and remaining gaps in facts or nextChecks.
+   Document clues cannot replace source evidence or mark a ticket outside the workspace.
+   Use investigationDisposition=handoff for
    usable leads or a bounded inconclusive search. For ambiguous but plausible cases, check
    the current ticket, attachments and applicable project rules before declaring a gap.
    Leave technical choices and optional verification in nextChecks for Agent-3.

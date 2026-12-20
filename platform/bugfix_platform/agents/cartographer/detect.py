@@ -358,6 +358,8 @@ def read_conventions(
         prefix = "" if rr.path in (".", "") else rr.path.replace("\\", "/").strip("/") + "/"
         repo_docs = [(rel, text) for rel, text in docs if not prefix or rel == prefix.rstrip("/") or rel.startswith(prefix)]
         for rel, _text in repo_docs:
+            if rel in covered_docs:
+                continue
             entries.append(SpecEntry(path=rel, kind="guide", source="repo_root"))
             covered_docs.add(rel)
         if repo_docs:
@@ -437,6 +439,8 @@ def read_conventions(
 
 
 _TRELLIS_KINDS = ("frontend", "backend")
+_TRELLIS_FLAT = ("frontend", "backend", "guides", "shared")
+_TRELLIS_INDEX_FILES = ("index.md", "README.md")
 _MAX_TRELLIS_ENTRIES = 80
 
 
@@ -447,36 +451,70 @@ def _repo_rel(rr_path: str, rel: str) -> str:
     return f"{rr_path}/{rel}"
 
 
+def _add_trellis_ref(
+    abs_path: Path, rr: RepoRoot, target: Path, entries: list[SpecEntry], seen: set[str],
+) -> bool:
+    try:
+        rel = str(target.relative_to(abs_path)).replace("\\", "/")
+    except ValueError:
+        return False
+    path = _repo_rel(rr.path, rel)
+    if path in seen:
+        return False
+    seen.add(path)
+    entries.append(SpecEntry(path=path, kind="doc_ref", source="repo_root"))
+    return True
+
+
 def _append_trellis_entries(
     abs_path: Path, rr: RepoRoot, entries: list[SpecEntry]
 ) -> None:
-    """把 ``.trellis/spec/src/<App>/{frontend,backend}/`` 记成 ``doc_ref`` 路径。
+    """把 Trellis 入口记成 ``doc_ref`` 路径，不读 markdown 正文。
 
-    只记目录，不读 markdown。已有同 path 的条目不重复追加。
+    兼容 ``.trellis/spec/src/<App>/{frontend,backend}/``、直接位于
+    ``.trellis/spec/`` 下的 frontend/backend/guides/shared，以及入口 index/README。
     """
     spec_root = abs_path / ".trellis" / "spec"
-    src = spec_root / "src"
-    search = src if src.is_dir() else spec_root
+    if not spec_root.is_dir():
+        return
     seen = {e.path.replace("\\", "/") for e in entries}
     added = 0
-    try:
-        app_dirs = sorted(p for p in search.iterdir() if p.is_dir())
-    except OSError:
-        return
-    for app_dir in app_dirs:
-        for kind in _TRELLIS_KINDS:
-            kind_dir = app_dir / kind
-            if not kind_dir.is_dir():
-                continue
-            try:
-                rel = str(kind_dir.relative_to(abs_path)).replace("\\", "/")
-            except ValueError:
-                continue
-            path = _repo_rel(rr.path, rel)
-            if path in seen:
-                continue
-            seen.add(path)
-            entries.append(SpecEntry(path=path, kind="doc_ref", source="repo_root"))
+
+    def remember(target: Path) -> bool:
+        nonlocal added
+        if _add_trellis_ref(abs_path, rr, target, entries, seen):
             added += 1
-            if added >= _MAX_TRELLIS_ENTRIES:
-                return
+        return added >= _MAX_TRELLIS_ENTRIES
+
+    def remember_directory(folder: Path) -> bool:
+        if remember(folder):
+            return True
+        return any((folder / name).is_file() and remember(folder / name) for name in _TRELLIS_INDEX_FILES)
+
+    for name in _TRELLIS_INDEX_FILES:
+        index = spec_root / name
+        if index.is_file() and remember(index):
+            return
+    for kind in _TRELLIS_FLAT:
+        kind_dir = spec_root / kind
+        if kind_dir.is_dir() and remember_directory(kind_dir):
+            return
+
+    parents: list[Path] = []
+    src = spec_root / "src"
+    if src.is_dir():
+        parents.append(src)
+    parents.append(spec_root)
+    skip = set(_TRELLIS_FLAT) | {"src"}
+    for parent in parents:
+        try:
+            app_dirs = sorted(p for p in parent.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for app_dir in app_dirs:
+            if parent == spec_root and app_dir.name in skip:
+                continue
+            for kind in _TRELLIS_KINDS:
+                kind_dir = app_dir / kind
+                if kind_dir.is_dir() and remember_directory(kind_dir):
+                    return

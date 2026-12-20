@@ -55,6 +55,9 @@ def test_analyze_prompt_includes_architecture_map():
     assert "upstreamInvestigation and any previousAttempt" in _SYSTEM_PROMPT
     assert "without searching or reading code again" in _SYSTEM_PROMPT
     assert "Follow applicable project instructions from CLAUDE.md" in _SYSTEM_PROMPT
+    assert "AGENTS.md" in _SYSTEM_PROMPT
+    assert "required project rules" in _SYSTEM_PROMPT
+    assert "suggestedVerify.behavior" in _SYSTEM_PROMPT
     assert ANALYZE_TOOLS == ["Read", "Glob", "Grep"]
     assert "Reuse verifiedReferences as live source quotations" in _SYSTEM_PROMPT
     assert "Read that range directly" in _SYSTEM_PROMPT
@@ -134,6 +137,25 @@ def test_analyze_prompt_includes_only_ticket_spec_dirs():
     assert dirs
     assert any("HCBVideo/frontend" in p for p in dirs)
     assert not any("HCBPortal" in p for p in dirs)
+
+
+def test_flat_trellis_indexes_are_offered_when_no_module_spec_matches():
+    dirs = select_ticket_spec_dirs(
+        {
+            "frameworkId": "trellis",
+            "entries": [
+                {"path": ".trellis/spec/index.md", "kind": "doc_ref"},
+                {"path": ".trellis/spec/guides", "kind": "doc_ref"},
+                {"path": ".trellis/spec/frontend", "kind": "doc_ref"},
+                {"path": ".trellis/spec/backend", "kind": "doc_ref"},
+            ],
+        },
+        {"modules": [{"id": "Playback", "path": "src/Playback"}]},
+        {"localization": {"candidates": [{"repoPath": ".", "path": "src/Playback/useTimeline.js"}]}},
+    )
+    assert dirs
+    assert len(dirs) <= 2
+    assert all(item.startswith(".trellis/spec/") for item in dirs)
 
 
 def test_analyze_tools_include_codegraph_only_when_ready():

@@ -404,7 +404,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         "semanticReviewStatus": review["status"],
         "semanticReviewExecuted": review["status"] != "not_executed",
     }
-    for field_name in ("targetQuote", "changedLine"):
+    for field_name in ("targetQuote", "changedLine", "guidanceReview"):
         if field_name in review:
             payload[field_name] = review[field_name]
     if review.get("commitMessage"):
@@ -439,8 +439,9 @@ _REVIEW_EXAMPLE = f"targetQuote: {_QUOTE_HELP}\nchangedLine: {_LINE_HELP}\nseman
 
 _FIX_SYSTEM_PROMPT = f"""You are Agent-3 fix editor. Run unattended. Never ask for approval or present options.
 Implement the selected recommendation directly. Respect the acceptance target and project
-conventions. Use the supplied projectChecks and stack to avoid unrelated tooling. The
-platform runs discovered checks. Skip duplicate lint and dependency probes. Use the selected Skill for business rules, test environment instructions and supporting information.
+conventions. Follow required project rules for the files you change, including related test,
+type or locale updates named in the analysis. Use the supplied projectChecks and stack to avoid unrelated tooling. The
+platform runs discovered checks and any safe suggestedVerify.behavior command. Skip duplicate lint and dependency probes. Use the selected Skill for business rules, test environment instructions and supporting information.
 Skill command status alone neither proves nor disproves a fix. Report unavailable observations.
 Only start explicitly authorized test services per the Skill. Do not download tools,
 install packages or run extra builds. A blocked check is not a product bug.
@@ -472,6 +473,13 @@ Review the combined final changes together, repeating only for later changes or 
 Prefer native Edit for ordinary source changes. Use Write for new files. Avoid inline shell
 rewrites when Edit suffices. Follow required business scripts. Minimal diff. Do not expand scope.
 Stay inside proposedFix.targetFiles unless a file you read proves another file is required.
+Keep temporary behavior scripts out of the delivered diff. If temporaryProbePath is supplied,
+use Write at exactly that worktree-relative path for a small read-only test. The platform
+moves it out before diff collection and runs it from both roots. Load actual code relative
+to process.cwd() or Path.cwd(), never copy the algorithm. Print observations and assert
+the fault case and a normal control with native assertions. No setup, network or writes.
+For other focused project tests use authorized tools and report observations separately.
+Never weaken a failing assertion. Do not claim a test passed without running it.
 Do not commit or push. Use shell for relevant authorized Skill commands or focused tests.
 Avoid repeated git status/diff calls. The platform collects the final diff. Do not invent extra features.
 IRON LAW: if the analysis has no real root cause, make no edits.
@@ -488,6 +496,9 @@ For passed, targetQuote must quote the acceptance target verbatim (at least 12 c
 or the entire target if shorter). changedLine must quote one whole added or removed code
 line verbatim without a diff marker. Explain how it changes the reported behavior in
 semanticReview. A passing unrelated test or a change in the same file is insufficient.
+For applicable project requirements, include guidanceReview with source paths, required
+changes checked against the final diff, unmet items and reasons. Separate tests added from
+tests actually run. Repair missing mandatory changes within the authorized scope.
 Judge the actual edits, not the analysis plan. Use failed if the change does
 not restore the expected behavior or breaks a success/fail/retry path.
 Field examples only. Replace them with this ticket's evidence.
@@ -513,6 +524,7 @@ _REVIEW_SCHEMA = {
         "semanticReviewStatus": {"type": "string", "enum": sorted(_REVIEW_STATUSES)},
         "semanticReviewExecuted": {"type": "boolean"},
         "semanticReview": {"type": ["string", "object", "array"], "description": _REASON_HELP},
+        "guidanceReview": {"type": "string"},
         "targetQuote": {"type": "string", "description": _QUOTE_HELP},
         "changedLine": {"type": "string", "description": _LINE_HELP},
     },
@@ -561,7 +573,7 @@ def _parse_semantic_review(texts: list[str], line_refs: dict[str, str] | None = 
             continue
         raw_message = parsed.get("commitMessage")
         message_fields: dict[str, Any] = {
-            key: parsed[key].strip() for key in ("targetQuote", "changedLine") if isinstance(parsed.get(key), str)
+            key: parsed[key].strip() for key in ("targetQuote", "changedLine", "guidanceReview") if isinstance(parsed.get(key), str)
         }
         if line_refs is not None and "changedLineRef" in parsed:
             ref = parsed["changedLineRef"]
@@ -763,5 +775,6 @@ def _build_fix_prompt(req: FixRequest) -> str:
         f"analysis: {json.dumps(analysis, ensure_ascii=False, separators=(',', ':'))}\n"
         "After the edits, Read the changed files and return JSON with "
         "commitMessage, semanticReviewStatus, semanticReviewExecuted and semanticReview. "
+        "For applicable rules include guidanceReview with unmet requirements and reasons. "
         "For passed include targetQuote from the ticket and changedLine from the final diff.\n"
     )

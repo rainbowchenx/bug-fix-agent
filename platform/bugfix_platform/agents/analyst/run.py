@@ -93,9 +93,8 @@ def run_analyst(
     work_dir = str(work_dir)
     want_fix = apply_fix_from_env(apply_fix)
     project_mcp = load_project_mcp(work_dir, code_knowledge.repoRoots, agent3_mcp_tools, full_access=project_integrations)
-    project_guidance = render_claude_guidance(
-        find_claude_documents(work_dir, code_knowledge.repoRoots), code_knowledge.repoRoots,
-    )
+    documents = find_claude_documents(work_dir, code_knowledge.repoRoots)
+    project_guidance = render_claude_guidance(documents, code_knowledge.repoRoots)
     repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
     mode = analyze_mode_from_env(analyze_mode)
     if repair_skill is not None and (mode != "sdk" or (analyze_fn is None and not has_credentials())):
@@ -159,6 +158,7 @@ def run_analyst(
             agent3_max_turns=agent3_max_turns,
             branch_name=_branch_name(defect_batch, wanted),
             project_guidance=project_guidance,
+            guidance_documents=documents,
         )
 
         setup_seconds = time.monotonic() - started

@@ -59,7 +59,7 @@
 | `blockers?` | kind / detail / missingInfo? / envNeeds? |
 | `analysisStatus` | 已筛除票为 `not_executed`。统计旧报告时按 blockers.kind 区分 excluded、duplicate、security 和 hard_reject，避免计为分析失败 |
 | `phaseSeconds` | 可选。按单票累计，含 preparation、分析与补收、edit setup、repair、verification、delivery 等。合并报告保留其他票之前的耗时 |
-| `suggestedVerify` | 模型只需提供 steps。平台负责 executed（默认 false）和 commands。业务 Skill 命令以 `backend=claude_bash`、`blocking=false`、`finalCandidate=false` 记录，仅作诊断，不参与 executed、verifyStatus、返修或提交判断。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，`blocking` 缺省为 true。`blocking=false` 且 `reason=baseline_unavailable` 表示改动前已无法执行的项目命令，保留原始结果，不计入有效检查数 |
+| `suggestedVerify` | 模型提供 steps，可选 `behavior`（trigger/inputs/action/expected/control/method/command/scenarios/unavailableReason）。平台负责 executed（默认 false）、commands，以及 `guidance`（provided/read/used）。业务 Skill 命令以 `backend=claude_bash`、`blocking=false`、`finalCandidate=false` 记录，仅作诊断，不参与 executed、verifyStatus、返修或提交判断。`coverage=behavior` 的失败会返修并阻止按通过交付；blocked / not_applicable 不消耗返修次数，也不替代平台工程检查。commands 中的 finalCandidate 表示检查对象是否与最终候选摘要一致，`blocking` 缺省为 true。`blocking=false` 且 `reason=baseline_unavailable` 表示改动前已无法执行的项目命令，保留原始结果，不计入有效检查数 |
 | `confidence` | high/medium/low |
 | `verifyStatus` | passed、failed、blocked 或 skipped。默认 skipped。passed 表示满足提交的校验条件，可能包含非阻塞提醒。blocked 表示仍有必须完成的检查受阻。 |
 | `sdkTurnBudgetUsed` | 探索、补证和收尾共用的逐票分析预算消耗。实际首轮上限见 `runtimeProfile.budgets.initialAnalyzeMaxTurns` 和 `needsInfoMaxTurns` |
@@ -74,3 +74,14 @@ rootCause.claims：claimId、statement、role、status、evidenceRefs、assumpti
 SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`。有结构化问题时，平台由 `questions` 生成 `openQuestions`，模型无需重复填写。仅允许复用同次响应内匹配票号、通过相同校验且符合纠错保护规则的已有文本候选。仍有契约错误时，只在原会话纠正列出的字段，最多 3 次，每次最多 3 轮。失败保留可解析事实和原始响应，标为 `incomplete`，禁止编辑。报告含 attemptId、analysisStatus、actionability、附件读取状态，以及 TicketSlice 的当前 revisionId/sourceDocument/inputQuality。applyFix=false 仍可展示行动资格，但不会执行编辑器。
 
 `feedback` 导入显式字段并继承父版本；`resume --execute` 实际运行报告模式续分析；`--apply-fix` 才允许编辑。expected/steps 未提供则继承，clearFields 显式清空，removeAttachmentIds 撤销附件；父版本未知或损坏拒绝静默回退。feedbackText 累积原文，单次反馈文件保留主要 kind 与来源。
+
+## 局部行为与项目规范
+
+Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，已注入的规范可以直接引用。实际读取按工具回执统计，不能据此推断模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。
+
+`suggestedVerify.behavior` 的计划包含触发条件、输入、操作、期望、可观察结果和正常对照。只有平台填写 `before`、`after`、`result` 和 `detail`。脚本须在可信环境执行，工作树提供文件隔离，不提供系统沙箱。
+
+- 已有针对性脚本使用参数数组，例如 `["node", "checks/playback.cjs"]`。支持 Python 的 .py 和 Node.js 的 .js、.cjs、.mjs 文件，路径相对工作区。不传解释器选项、Shell 拼接或 Skill 启动命令。
+- 临时调用使用 `["python", "@probe.py"]`、`["node", "@probe.cjs"]` 或 `["node", "@probe.mjs"]`。改码时按平台提供的 `temporaryProbePath` 写入脚本。收集补丁前取出，返修沿用同一份。脚本从当前工作目录加载真实实现，输出实际观测并用原生断言检查故障和正常场景。临时脚本不进入交付差异。
+- 改前没有同一份脚本、测试新增或内容变化时，标记改前未复现。改后退出码 1 且有明确断言失败证据时计为失败并返修。单侧最长 30 秒。缺失依赖、超时、仅返回非零退出码且没有断言证据等记为受阻。关闭 `BUGFIX_AGENT3_SHELL` 后不启动局部脚本。
+- 无法稳定观察的真机、动画和视觉场景用 `method=unavailable` 和 `unavailableReason` 记录缺口。局部通过不能替代工程检查或业务验收。仅分析运行不执行这些脚本。

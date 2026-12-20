@@ -117,6 +117,17 @@ class SuggestedVerify(BaseModel):
     steps: list[str] = Field(default_factory=list)
     executed: bool = False
     commands: list[dict[str, Any]] = Field(default_factory=list)
+    behavior: dict[str, Any] = Field(default_factory=dict)
+    guidance: dict[str, Any] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize_suggested_verify(self, handler):
+        payload = handler(self)
+        if not payload.get("behavior"):
+            payload.pop("behavior", None)
+        if not payload.get("guidance"):
+            payload.pop("guidance", None)
+        return payload
 
 
 class SdkUsage(BaseModel):

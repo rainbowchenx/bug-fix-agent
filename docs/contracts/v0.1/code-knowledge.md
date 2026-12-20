@@ -17,9 +17,9 @@
 | `secondaryHints[]` | string | 含 `enrich=<sdk\|heuristic\|sdk_fallback>; <原因>`，用来判断 Agent-2 到底调用没调用 LLM |
 | `techStack` | `{ languages[], frameworks[], notes }` | |
 | `architecture` | `{ summary, entryPoints[], modules[] }` | modules: `{ id, path?, role? }` |
-| `conventions` | `{ fromClaudeMd[], fromRules[] }` | `fromClaudeMd` 是保留字段，恒为空：CLAUDE.md 只用来判 `codeGraph` / `frameworkId`，正文截取不进产物（文件路径在 `specAtlas.entries`） |
+| `conventions` | `{ fromClaudeMd[], fromRules[] }` | `fromClaudeMd` 是保留字段，恒为空：CLAUDE.md / AGENTS.md 用于判断 `codeGraph` / `frameworkId` 并按作用域提供给模型，正文截取不进仓图（文件路径在 `specAtlas.entries`） |
 | `boundSkills[]` | string | 本次实际绑定的 cartography skill 名（仓内 / `.bugfix` / `--skills-dir` overlay 在前，包内置在后） |
-| `specAtlas` | framework + entries + drDs + bindings | `bindings[]` 可含 `kind=test_module` 的[业务模块线索](../../../packaging/platform/examples/README.md)，仅供导航。 `frameworkId` 封闭集或 `unknown`。磁盘有 `.trellis/spec` 时 `entries[]` 追加 `kind=doc_ref` 的目录路径（不抄正文）；Agent-3 按票 Read 命中的 0～2 条 |
+| `specAtlas` | framework + entries + drDs + bindings | `bindings[]` 可含 `kind=test_module` 的[业务模块线索](../../../packaging/platform/examples/README.md)，仅供导航。 `frameworkId` 封闭集或 `unknown`。磁盘有 `.trellis/spec` 时 `entries[]` 追加 `kind=doc_ref` 的目录或入口索引路径（不抄正文），覆盖 `src/<App>/{frontend,backend}` 与直接位于 `spec/` 下的 frontend、backend、guides、shared；Agent-3 按票 Read 命中的 0～2 条 |
 | `capabilities` | `{ codeGraph, runtimeVerify }` | |
 | `verifyCommands[]` | 检查命令 | Agent-2 发现的项目编译、lint 和单元测试命令。Agent-3 按实际改动范围筛选。build 不在内。 |
 | `defectCodeMatches[]` | per-ticket soft start | **核心交付** |

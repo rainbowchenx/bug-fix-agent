@@ -15,6 +15,7 @@ from bugfix_platform.agents.cartographer.verify import merge_verify_commands, tr
 
 # 模型校准后的命令重新试跑；超时按环境问题记，不拖垮建图。
 _VERIFY_TRIAL_TIMEOUT = 120
+from bugfix_platform.project_guidance import guidance_usage
 from bugfix_platform.sdk.credentials import has_credentials
 from bugfix_platform.sdk.screenshots import drop_unread_clues
 from bugfix_platform.sdk.cartography import (
@@ -122,6 +123,9 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
         artifact_error = response.artifact_error
         if recorder is not None:
             try:
+                guides = [(item.path, "") for item in req.baseline.specAtlas.entries
+                          if item.kind == "guide" and req.project_guidance]
+                usage = guidance_usage(guides, response.document_reads)
                 recorder.finalize(
                     status="artifact_error" if artifact_error else status,
                     stop_reason="artifact_error" if artifact_error else reason or terminal or "completed",
@@ -132,6 +136,15 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
                             issue.model_copy(update={"fieldPath": issue.fieldPath.split("#", 1)[-1]}).model_dump()
                             for issue in group.issues
                         ],
+                        "guidance": {
+                            "provided": usage["provided"], "read": usage["read"],
+                            "usedByTicket": {
+                                match.defectId: guidance_usage(
+                                    guides, response.document_reads,
+                                    " ".join([*match.nextChecks, *(fact.claim for fact in match.facts)]),
+                                )["used"] for match in group.accepted
+                            },
+                        },
                         "fieldRefs": group.field_refs,
                         "elementRefs": {"candidates": group.candidate_refs, "facts": group.fact_refs},
                         "issueCounts": dict(Counter(issue.reason for issue in group.issues)),

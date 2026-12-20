@@ -468,6 +468,8 @@ def test_edit_prompt_compacts_only_identical_context_and_checks_deciding_facts()
     assert body["inputRevision"] == {"expected": "previous goal", "feedbackText": "retry once"}
     assert prompt.count("check error status") == 1
     assert "verification or follow_up" in _FIX_SYSTEM_PROMPT
+    assert "required project rules" in _FIX_SYSTEM_PROMPT
+    assert "related test" in _FIX_SYSTEM_PROMPT
     assert analysis["ticket"]["expected"] == t.expected and analysis["rootCause"]["openQuestions"]
 
 

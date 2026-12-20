@@ -153,3 +153,45 @@ def test_no_trellis_dir_does_not_invent_doc_refs(tmp_path: Path):
     conv = read_conventions(tmp_path, discover_repo_roots(tmp_path))
     assert conv["frameworkId"] == "unknown"
     assert all(e.kind != "doc_ref" for e in conv["entries"])
+
+
+def test_flat_trellis_layout_indexes_entry_dirs_without_copying_body(tmp_path: Path):
+    """兼容直接位于 .trellis/spec 下的 frontend/backend/guides/shared。"""
+    _pkg(tmp_path)
+    spec = tmp_path / ".trellis" / "spec"
+    for name in ("frontend", "backend", "guides", "shared"):
+        folder = spec / name
+        folder.mkdir(parents=True)
+        (folder / "README.md").write_text("规范正文不该出现在产物里\n", encoding="utf-8")
+    (spec / "index.md").write_text("入口索引正文不该出现在产物里\n", encoding="utf-8")
+
+    conv = read_conventions(tmp_path, discover_repo_roots(tmp_path))
+    assert conv["frameworkId"] == "trellis"
+    refs = [e.path.replace("\\", "/") for e in conv["entries"] if e.kind == "doc_ref"]
+    assert any(p.endswith(".trellis/spec/frontend") or p.endswith(".trellis/spec/frontend/") for p in refs), refs
+    assert any(".trellis/spec/backend" in p for p in refs), refs
+    assert any(".trellis/spec/guides" in p for p in refs), refs
+    assert any(".trellis/spec/shared" in p for p in refs), refs
+    assert any(p.endswith(".trellis/spec/index.md") for p in refs), refs
+    blob = json_blob(conv)
+    assert "规范正文" not in blob and "入口索引正文" not in blob
+
+
+def test_src_and_flat_trellis_layouts_are_both_indexed(tmp_path: Path):
+    _pkg(tmp_path)
+    nested = tmp_path / ".trellis" / "spec" / "src" / "HCBVideo" / "frontend"
+    nested.mkdir(parents=True)
+    (tmp_path / ".trellis" / "spec" / "guides").mkdir(parents=True)
+    conv = read_conventions(tmp_path, discover_repo_roots(tmp_path))
+    refs = [e.path.replace("\\", "/") for e in conv["entries"] if e.kind == "doc_ref"]
+    assert any("HCBVideo/frontend" in p for p in refs), refs
+    assert any(p.endswith(".trellis/spec/guides") for p in refs), refs
+
+
+def json_blob(conv: dict) -> str:
+    import json
+
+    return json.dumps(
+        [{"path": e.path, "kind": e.kind} for e in conv["entries"]],
+        ensure_ascii=False,
+    )
