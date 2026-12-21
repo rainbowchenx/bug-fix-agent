@@ -11,7 +11,7 @@ from bugfix_platform.agents.analyst import run_analyst
 from bugfix_platform.sdk.analyze import run_claude_analyze
 from bugfix_platform.sdk.codegraph import CodeGraphStatus
 from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
-from bugfix_platform.sdk.project_mcp import load_project_mcp
+from bugfix_platform.sdk.project_mcp import installed_plugins, load_project_mcp
 from bugfix_platform.workflow.run import run_three_agent_workflow
 from tests.platform.test_repair_entry import _batch, _knowledge
 
@@ -75,6 +75,71 @@ def test_local_integrations_respect_checkout_and_git_boundaries(tmp_path, monkey
     assert "docs" not in load_project_mcp(target, repos, full_access=True, source_dir=source).servers
 
 
+def test_plugins_follow_enabled_plugins_setting(tmp_path, monkeypatch):
+    """只有 enabledPlugins 显式 true 的插件才加载；false 和未列出的都不加载。"""
+    config = tmp_path / "claude"
+    registry = config / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True)
+    on, off, unlisted, project_only = [tmp_path / name for name in ("on", "off", "unlisted", "project-only")]
+    for plugin in (on, off, unlisted, project_only):
+        plugin.mkdir()
+    registry.write_text(json.dumps({
+        "version": 2,
+        "plugins": {
+            "on@market": [{"scope": "user", "installPath": str(on)}],
+            "off@market": [{"scope": "user", "installPath": str(off)}],
+            "unlisted@market": [{"scope": "user", "installPath": str(unlisted)}],
+            "project-only@market": [{"scope": "user", "installPath": str(project_only)}],
+        },
+    }), encoding="utf-8")
+    settings = config / "settings.json"
+    settings.write_text(json.dumps({
+        "enabledPlugins": {"on@market": True, "off@market": False, "project-only@market": False},
+    }), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    work = tmp_path / "work"
+    work.mkdir()
+
+    assert installed_plugins([work]) == (on.resolve(),)
+
+    # 项目级 settings 可以启用用户级禁用的插件；local 覆盖 project。
+    (work / ".claude").mkdir()
+    (work / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"project-only@market": True}}), encoding="utf-8")
+    assert installed_plugins([work]) == tuple(sorted({on.resolve(), project_only.resolve()}, key=str))
+
+    (work / ".claude" / "settings.local.json").write_text(
+        json.dumps({"enabledPlugins": {"project-only@market": False}}), encoding="utf-8")
+    assert installed_plugins([work]) == (on.resolve(),)
+
+    # 完全没有 enabledPlugins 时不加载任何插件（与 Claude Code 一致：必须显式启用）。
+    settings.write_text("{}", encoding="utf-8")
+    (work / ".claude" / "settings.json").unlink()
+    (work / ".claude" / "settings.local.json").unlink()
+    assert installed_plugins([work]) == ()
+
+    # 非布尔值按未启用处理，不抛异常。
+    settings.write_text(json.dumps({"enabledPlugins": {"on@market": "yes"}}), encoding="utf-8")
+    assert installed_plugins([work]) == ()
+
+
+def test_unreadable_settings_warn_and_disable_plugins(tmp_path, monkeypatch):
+    config = tmp_path / "claude"
+    registry = config / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True)
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    registry.write_text(json.dumps({
+        "version": 2, "plugins": {"on@market": [{"scope": "user", "installPath": str(plugin)}]},
+    }), encoding="utf-8")
+    (config / "settings.json").write_text("not json", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.warns(RuntimeWarning, match="Cannot read Claude Code settings"):
+        assert installed_plugins([work]) == ()
+
+
 def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path, monkeypatch):
     work = tmp_path / "work"
     nested = work / "nested"
@@ -98,6 +163,10 @@ def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path,
                 {"scope": "local", "projectPath": str(tmp_path), "installPath": str(other_plugin)},
             ],
         },
+    }), encoding="utf-8")
+    # Claude Code 只激活 enabledPlugins 里显式 true 的插件；平台必须遵守。
+    (config / "settings.json").write_text(json.dumps({
+        "enabledPlugins": {"preview@company": True, "other@company": True},
     }), encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     project = load_project_mcp(work, [RepoRoot(path="nested")], full_access=True)

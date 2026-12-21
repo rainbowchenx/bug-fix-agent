@@ -225,8 +225,34 @@ def load_project_mcp(
     )
 
 
+def enabled_plugins(config: Path, roots: Collection[Path]) -> dict[str, bool]:
+    """Merge ``enabledPlugins`` from user, project and local settings (later wins).
+
+    Claude Code only activates a plugin when its ``name@marketplace`` key is explicitly
+    ``true``. Installed-but-unlisted and explicitly ``false`` plugins stay off, so the
+    platform must not force them into an Agent session.
+    """
+    merged: dict[str, Any] = {}
+    sources = [config / "settings.json"]
+    for root in roots:
+        sources.append(Path(root) / ".claude" / "settings.json")
+        sources.append(Path(root) / ".claude" / "settings.local.json")
+    for source in sources:
+        if not source.is_file():
+            continue
+        try:
+            data = json.loads(source.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            warnings.warn(f"Cannot read Claude Code settings: {source}", RuntimeWarning, stacklevel=2)
+            continue
+        enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
+        if isinstance(enabled, dict):
+            merged.update(enabled)
+    return {key: value for key, value in merged.items() if isinstance(value, bool)}
+
+
 def installed_plugins(roots: Collection[Path]) -> tuple[Path, ...]:
-    """Resolve installed plugin directories for the SDK, honoring install scope."""
+    """Resolve enabled plugin directories for the SDK, honoring install scope."""
     default_config = Path.home() / ".claude"
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or default_config).expanduser()
     registry = config / "plugins" / "installed_plugins.json"
@@ -240,9 +266,13 @@ def installed_plugins(roots: Collection[Path]) -> tuple[Path, ...]:
     except (OSError, TypeError, KeyError, ValueError):
         warnings.warn(f"Cannot read Claude Code plugins registry: {registry}", RuntimeWarning, stacklevel=2)
         return ()
+    enabled = enabled_plugins(config, roots)
     scope_rank = {"user": 0, "project": 1, "local": 2}
     directories: dict[Path, None] = {}
-    for records in plugins.values():
+    for key, records in plugins.items():
+        # 与 Claude Code 一致：只有显式启用（true）的插件才加载。
+        if enabled.get(key) is not True:
+            continue
         if isinstance(records, dict):  # Legacy registry uses a single record per plugin.
             records = [records]
         if not isinstance(records, list):
