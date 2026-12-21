@@ -540,7 +540,7 @@ def query_cartography(
 
     async def _run_with_deadline(prompt_text: str, opts: Any) -> None:
         timeout = None if req.deadline is None else max(0, req.deadline - time.monotonic())
-        with anyio.fail_after(timeout):
+        with anyio.fail_after(timeout), project.session_skills(opts):
             await _drive(prompt_text, opts)
 
     try:
@@ -665,7 +665,7 @@ def query_cartography(
         try:
             async def salvage_before_deadline() -> None:
                 timeout = None if req.deadline is None else max(0, req.deadline - time.monotonic())
-                with anyio.fail_after(timeout):
+                with anyio.fail_after(timeout), project.session_skills(repair_opts):
                     await _salvage()
             anyio.run(salvage_before_deadline)
         except Exception as salvage_err:  # noqa: BLE001

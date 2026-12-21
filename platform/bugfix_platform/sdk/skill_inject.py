@@ -83,6 +83,7 @@ def discover_cartography_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
+    *, inherited: Sequence[InjectedSkill] = (),
 ) -> list[InjectedSkill]:
     """发现 Agent-2 cartography skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -90,6 +91,7 @@ def discover_cartography_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=CARTOGRAPHY_PROFILE,
+        inherited=inherited,
     )
 
 
@@ -97,6 +99,7 @@ def discover_analyze_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
+    *, inherited: Sequence[InjectedSkill] = (),
 ) -> list[InjectedSkill]:
     """发现 Agent-3 analyze skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -104,6 +107,7 @@ def discover_analyze_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=ANALYZE_PROFILE,
+        inherited=inherited,
     )
 
 
@@ -111,6 +115,7 @@ def discover_fix_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
+    *, inherited: Sequence[InjectedSkill] = (),
 ) -> list[InjectedSkill]:
     """发现 Agent-3 ``--apply-fix`` 改码 skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -118,6 +123,7 @@ def discover_fix_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=FIX_PROFILE,
+        inherited=inherited,
     )
 
 
@@ -175,6 +181,7 @@ def discover_injected_skills(
     extra_dirs: Sequence[str | Path] | None = None,
     *,
     profile: str,
+    inherited: Sequence[InjectedSkill] = (),
 ) -> list[InjectedSkill]:
     """按 merge 顺序发现指定 profile 的 skill。
 
@@ -196,6 +203,8 @@ def discover_injected_skills(
             by_key[(skill.repoId, skill.name)] = skill
 
     absorb(_package_skills(match_profiles))
+    absorb(skill for skill in inherited
+           if _matches_agent(skill, match_profiles, allow_unprofiled=skill.source == "bugfix"))
     roots = list(repo_roots) if repo_roots else []
     if not roots:
         roots = [RepoRoot(path=".")]

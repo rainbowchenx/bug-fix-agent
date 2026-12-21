@@ -56,6 +56,7 @@ def run_cartographer(
     artifact_dir: Optional[str | Path] = None,
     resume_dir: Optional[str | Path] = None,
     project_integrations: bool = False,
+    integration_source: str | Path | None = None,
     ticket_ids: Optional[Sequence[str]] = None,
     repo_paths: Optional[Sequence[str]] = None,
 ) -> CodeKnowledge:
@@ -106,7 +107,12 @@ def run_cartographer(
         tech = dict(tech)
         tech["notes"] = f"profile={profile} (caller-supplied)"
     conventions = read_conventions(work_dir, repo_roots, documents=claude_documents)
-    injected = discover_cartography_skills(work_dir, repo_roots, extra_skill_dirs)
+    project = load_project_mcp(
+        work_dir, repo_roots, full_access=project_integrations, source_dir=integration_source,
+    )
+    injected = discover_cartography_skills(
+        work_dir, repo_roots, extra_skill_dirs, inherited=project.inherited_skills(work_dir),
+    )
     bound_skills, atlas_entries = _bind_injected_skills(
         work_dir, conventions, injected
     )
@@ -213,7 +219,7 @@ def run_cartographer(
             injected_skills=tuple(injected),
             codegraph=cg_status,
             artifact_dir=persist_root,
-            project_mcp=load_project_mcp(work_dir, repo_roots, full_access=project_integrations),
+            project_mcp=project,
             project_guidance=claude_guidance,
         )
     import os

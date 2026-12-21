@@ -71,6 +71,7 @@ def test_continue_uses_snapshot_and_runs_both_agents(pending, monkeypatch, fille
 
     def capture(fn):
         def agent(**kwargs):
+            assert kwargs["project_integrations"] is True
             seen.append(kwargs["defect_batch"])
             return fn(**kwargs)
         return agent

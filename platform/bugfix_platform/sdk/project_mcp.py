@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Any, Collection, Sequence
 
 from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
+from bugfix_platform.sdk.worktree_config import LocalRepo, native_skill_dirs
+from bugfix_platform.sdk.skill_inject import InjectedSkill
 
 _TOOL_NAME = re.compile(r"mcp__([A-Za-z0-9_-]+?)__[A-Za-z0-9_-]+")
 
@@ -29,6 +32,26 @@ class ProjectMcp:
     full_access: bool = False
     repo_dirs: tuple[Path, ...] = ()
     plugin_dirs: tuple[Path, ...] = ()
+    local_repos: tuple[LocalRepo, ...] = ()
+
+    def inherited_skills(self, work_dir: str | Path) -> list[InjectedSkill]:
+        checkout = Path(work_dir).resolve()
+        return [skill for repo in self.local_repos for skill in repo.skills(checkout)]
+
+    @contextmanager
+    def session_skills(self, options: Any):
+        if not self.local_repos or "Skill" not in (getattr(options, "allowed_tools", None) or ()):
+            yield
+            return
+        with native_skill_dirs(self.local_repos, Path(options.cwd).resolve()) as extra:
+            original = options.add_dirs
+            if extra:
+                options.add_dirs = [*(original or []), *extra]
+            try:
+                yield
+            finally:
+                if extra:
+                    options.add_dirs = original
 
     def allowed_tools(self) -> tuple[str, ...]:
         if self.full_access:
@@ -114,7 +137,7 @@ async def _approve_integration_tool(tool_name: str, _tool_input: Any, _context: 
 
 def load_project_mcp(
     work_dir: str | Path, repo_roots: Sequence[RepoRoot], tools: Sequence[str] = (),
-    *, full_access: bool = False,
+    *, full_access: bool = False, source_dir: str | Path | None = None,
 ) -> ProjectMcp:
     tools = tuple(dict.fromkeys(tools))
     if not tools and not full_access:
@@ -133,6 +156,8 @@ def load_project_mcp(
         warnings.warn(message, RuntimeWarning, stacklevel=2)
 
     root = Path(work_dir).resolve()
+    original = Path(source_dir).resolve() if full_access and source_dir else root
+    local_repos = []
     roots = dict.fromkeys([root, *((root / repo.path).resolve() for repo in repo_roots)])
     servers: dict[str, tuple[Path, dict[str, Any]]] = {}
     repo_dirs: list[Path] = []
@@ -144,9 +169,16 @@ def load_project_mcp(
         if repo != root:
             repo_dirs.append(relative)
         source = repo / ".mcp.json"
+        if full_access:
+            local = original / relative
+            if local.is_dir() and local.resolve() == local:
+                config_repo = LocalRepo(local, relative)
+                local_repos.append(config_repo)
+                if original != root and not os.path.lexists(source) and config_repo.local_file(local / ".mcp.json"):
+                    source = local / ".mcp.json"
         if not source.is_file():
             continue
-        if not source.resolve().is_relative_to(repo):
+        if not source.resolve().is_relative_to(source.parent):
             config_error(f"Agent 3 MCP configuration points outside its repository: {source}")
             continue
         try:
@@ -189,6 +221,7 @@ def load_project_mcp(
     return ProjectMcp(
         tools=tools, servers=servers, full_access=full_access, repo_dirs=tuple(repo_dirs),
         plugin_dirs=installed_plugins(roots) if full_access else (),
+        local_repos=tuple(local_repos),
     )
 
 

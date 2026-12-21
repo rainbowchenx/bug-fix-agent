@@ -644,7 +644,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         if remaining <= 0:
             raise TimeoutError(f"{phase} timeout")
         try:
-            with budget.measure(phase), anyio.fail_after(remaining):
+            with budget.measure(phase), anyio.fail_after(remaining), project.session_skills(opts[0]):
                 await _stream(prompt_text, opts, phase)
         except TimeoutError as err:
             raise TimeoutError(f"{phase} timeout") from err

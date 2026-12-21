@@ -220,6 +220,8 @@ def create_three_agent_graph(
             call_kwargs["repo_paths"] = state["repo_paths"]
         if state.get("project_integrations"):
             call_kwargs["project_integrations"] = True
+            if checkout:
+                call_kwargs["integration_source"] = source
         if state.get("artifact_dir"):
             call_kwargs["artifact_dir"] = state["artifact_dir"]
         if state.get("resume_dir"):

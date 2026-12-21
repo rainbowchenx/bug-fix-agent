@@ -46,7 +46,8 @@ def skill_options(
             if plugins:
                 options["plugins"] = [{"type": "local", "path": str(path)} for path in plugins]
         skill_root = Path(project_source or cwd) / ".claude" / "skills" / skill.name
-        if project_source and Path(project_source).resolve() != Path(cwd).resolve() and (skill_root / "SKILL.md").is_file():
+        if (not project.local_repos and project_source and Path(project_source).resolve() != Path(cwd).resolve()
+                and (skill_root / "SKILL.md").is_file()):
             extra = str(Path(project_source).resolve())
             options["add_dirs"] = list(dict.fromkeys([*options.get("add_dirs", ()), extra]))
     if default_handler := options.get("can_use_tool"):

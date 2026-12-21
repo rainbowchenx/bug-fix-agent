@@ -200,7 +200,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
 
     async def _run(text: str, options: Any, turns: int | None, phase: str) -> None:
         try:
-            with anyio.fail_after(max(0, deadline - time.monotonic())):
+            with anyio.fail_after(max(0, deadline - time.monotonic())), req.project_mcp.session_skills(options):
                 await _stream(text, options, turns, phase)
         except TimeoutError as err:
             raise TimeoutError(f"{phase} timeout (limit {timeout:g}s)") from err

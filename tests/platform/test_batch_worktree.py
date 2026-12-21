@@ -58,6 +58,9 @@ def test_fix_branch_pins_both_agents_and_resume(tmp_path):
     from bugfix_platform.agents.cartographer import run_cartographer
 
     (source / "screen.png").write_bytes(b"fixture")
+    skill = source / ".bugfix/skills/local/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("Local project rules", encoding="utf-8")
     batch.tickets[0].attachmentRefs = ["screen.png"]
 
     def investigate(**kwargs):
@@ -66,7 +69,7 @@ def test_fix_branch_pins_both_agents_and_resume(tmp_path):
 
     result = run_three_agent_workflow(
         work_dir=source, artifact_dir=out, defect_batch=batch, ticket_ids=[batch.tickets[0].defectId],
-        agent2=investigate,
+        agent2=investigate, project_integrations=True,
         fix_branch="release/B", cartography_mode="heuristic", analyze_mode="heuristic",
         apply_fix=False,
     )
@@ -76,6 +79,7 @@ def test_fix_branch_pins_both_agents_and_resume(tmp_path):
     report = result.artifacts.analysis_report
     assert knowledge.repoRoots[0].gitHead == base
     assert knowledge.fixBranch == "release/B"
+    assert "local" in knowledge.boundSkills and "local" in report.boundSkills
     assert git(Path(report.batchWorktree), "rev-parse", "HEAD") == base
     assert report.batchBranch.startswith("bugfix/")
     assert git(source, "rev-parse", "HEAD") == original
@@ -83,7 +87,9 @@ def test_fix_branch_pins_both_agents_and_resume(tmp_path):
     resumed = run_analyst(
         work_dir=source, artifact_dir=out, defect_batch=result.artifacts.defect_batch,
         code_knowledge=knowledge, parent_attempt_ids={}, analyze_mode="heuristic", ticket_ids=[],
+        project_integrations=True,
     )
+    assert "local" in resumed.boundSkills
     assert resumed.batchWorktree == report.batchWorktree
     assert git(Path(resumed.batchWorktree), "rev-parse", "HEAD") == base
 

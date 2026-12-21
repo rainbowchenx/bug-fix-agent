@@ -24,6 +24,57 @@ def write_mcp(root: Path, servers: dict) -> None:
     (root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
+def test_local_integrations_respect_checkout_and_git_boundaries(tmp_path, monkeypatch):
+    from tests.platform.test_batch_worktree import git, init_repo
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty"))
+    source, target = tmp_path / "src", tmp_path / "wt"
+    repo = source / "web"
+    init_repo(repo, "src/main.js", "main")
+
+    def skill(root, name, text):
+        path = root / ".claude" / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+        return path.parent
+
+    skill(repo, "target", "---\nname: same\n---\nB")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "B")
+    target.mkdir()
+    git(repo, "worktree", "add", "--detach", str(target / "web"), "HEAD")
+    skill(repo, "only-A", "tracked on A")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "A")
+    skill(repo, "other", "---\nname: same\n---\nlocal")
+    folder = skill(repo, "extra", "native only")
+    (folder / "helper.py").write_text("pass")
+    (repo / ".gitignore").write_text(".claude/\n.mcp.json\n")
+    write_mcp(repo, {"docs": {"command": "node", "args": ["main.js"]}})
+    write_mcp(source, {"global": {"command": "local"}})
+    write_mcp(target, {"checkout": {"command": "target"}})
+    repos = [RepoRoot(path="web")]
+    project = load_project_mcp(target, repos, full_access=True, source_dir=source)
+    options = project.sdk_options(str(target))
+    assert set(options["mcp_servers"]) == {"docs", "checkout"}
+    assert options["mcp_servers"]["docs"]["args"][-3:] == [str(target / "web"), "node", "main.js"]
+    assert [s.name for s in project.inherited_skills(target)] == ["extra"]
+    opts = SimpleNamespace(cwd=target, allowed_tools=["Skill"], add_dirs=options["add_dirs"])
+    with pytest.raises(RuntimeError, match="interrupted"), project.session_skills(opts):
+        staging = Path(opts.add_dirs[-1])
+        assert {p.name for p in (staging / ".claude/skills").iterdir()} == {"extra"}
+        assert (staging / ".claude/skills/extra/helper.py").read_text() == "pass"
+        raise RuntimeError("interrupted")
+    assert not staging.exists()
+    assert opts.add_dirs == [str(target / "web")]
+    assert git(target / "web", "status", "--porcelain") == ""
+    disabled = load_project_mcp(target, repos, source_dir=source)
+    assert not disabled.servers and not disabled.inherited_skills(target)
+    git(repo, "add", "-f", ".mcp.json")
+    git(repo, "commit", "-m", "tracked MCP on A")
+    assert "docs" not in load_project_mcp(target, repos, full_access=True, source_dir=source).servers
+
+
 def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path, monkeypatch):
     work = tmp_path / "work"
     nested = work / "nested"
@@ -81,14 +132,22 @@ def test_agent2_sdk_receives_full_integrations(tmp_path, monkeypatch):
     from bugfix_platform.sdk.cartography import query_cartography
     from tests.platform.test_investigation_batches import request
 
-    work = tmp_path / "repo"
-    work.mkdir()
-    write_mcp(work, {"docs": {"type": "http", "url": "https://example.invalid/mcp"}})
+    from tests.platform.test_batch_worktree import git, init_repo
+
+    source, work = tmp_path / "repo", tmp_path / "checkout"
+    init_repo(source, "src/index.js", "code")
+    git(source, "worktree", "add", "--detach", str(work), "HEAD")
+    write_mcp(source, {"docs": {"type": "http", "url": "https://example.invalid/mcp"}})
+    local = source / ".claude/skills/native/SKILL.md"
+    local.parent.mkdir(parents=True)
+    local.write_text("Native skill")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty"))
-    project = load_project_mcp(work, [], full_access=True)
+    project = load_project_mcp(work, [], full_access=True, source_dir=source)
     seen = []
 
     async def query(*, prompt, options):
+        assert str(source) not in options.add_dirs
+        assert (Path(options.add_dirs[-1]) / ".claude/skills/native/SKILL.md").read_text() == "Native skill"
         seen.append(options)
         yield ResultMessage(
             subtype="success", duration_ms=1, duration_api_ms=1,

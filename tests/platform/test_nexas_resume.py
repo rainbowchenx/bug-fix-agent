@@ -11,8 +11,12 @@ from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
 from tests.platform.test_batch_worktree import git, init_repo
 
 
-@pytest.mark.parametrize("feedback_format", ["json", "md", "named", "xlsx"])
-def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkeypatch, feedback_format, offline_cartography):
+@pytest.mark.parametrize("feedback_format,integrations", [
+    ("json", None), ("md", False), ("named", True), ("xlsx", None),
+])
+def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
+    tmp_path, monkeypatch, feedback_format, integrations, offline_cartography,
+):
     import claude_agent_sdk
     from bugfix_contracts.repair import VerificationRun
 
@@ -27,6 +31,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     source = work / "src" / "preview-player.ts"
     original = "function preview() { return; }\n"
     source.write_text(original, encoding="utf-8")
+    init_repo(work, "src/preview-player.ts", original)
+    git(work, "branch", "release/B")
     project_skill = work / ".claude" / "skills" / "preview" / "SKILL.md"
     project_skill.parent.mkdir(parents=True)
     project_skill.write_text("---\nname: preview\nprofiles: bugfix\n---\nProject preview convention.", encoding="utf-8")
@@ -36,7 +42,6 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     (work / ".mcp.json").write_text(json.dumps({
         "mcpServers": {"docs": {"type": "http", "url": "http://localhost:1/mcp"}},
     }), encoding="utf-8")
-    init_repo(work, "src/preview-player.ts", original)
     base_sha = git(work, "rev-parse", "HEAD")
     batch = tmp_path / "batch.json"
     batch.write_text(_batch(work).model_dump_json(), encoding="utf-8")
@@ -44,10 +49,17 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     if feedback_format == "xlsx":
         output = work / ".bugfix-runs" / "round-1"
     phases = []
+    skill_roots = []
     resumed = False
 
     async def query(*, prompt, options):
         system = options.system_prompt
+        if Path(options.cwd) != work:
+            assert str(work) not in options.add_dirs
+            staging, = [Path(d) for d in options.add_dirs if (Path(d) / ".claude/skills/preview/SKILL.md").exists()]
+            skill_roots.append(staging)
+            assert "Project preview convention." in system
+            assert "docs" in options.mcp_servers
         if "Agent-3 fix editor" in system:
             phases.append("fix")
             assert resumed
@@ -98,7 +110,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
             assert {"docs"} <= set(options.mcp_servers)
             assert options.setting_sources == ["user", "project", "local"]
         else:
-            assert options.strict_mcp_config is True
+            assert options.strict_mcp_config is (integrations is False)
+            assert ("docs" in options.mcp_servers) is (integrations is not False)
             assert "User requires a retry guard." not in system
         yield ResultMessage(
             subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
@@ -116,6 +129,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
         return graph.invoke({"input": str(config)})
 
     first = invoke({
+        **({"fix_branch": "release/B"} if feedback_format == "xlsx" else {}),
+        **({"project_integrations": integrations} if integrations is not None else {}),
         "work_dir": str(work), "defect_batch": "batch.json", "artifact_dir": str(output),
         "cartography_profile": "electron_node",
         "apply_fix": False,
@@ -150,7 +165,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     params = {
         "action": "resume", "artifact_dir": "round-1", "defect_id": "D1",
         "feedback_file": feedback.name, "repair_skill": "work:preview" if feedback_format == "named" else "user-skill",
-        "project_integrations": True, "apply_fix": True,
+        "apply_fix": True,
     }
     if feedback_format == "xlsx":
         params.pop("artifact_dir")
@@ -164,6 +179,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     second = invoke(params)
     assert second["ok"], second["result"]
     assert phases == ["analyze", "analyze", "fix"]
+    assert len(skill_roots) == (3 if feedback_format == "xlsx" else 1)
+    assert all(not root.exists() for root in skill_roots)
     if feedback_format == "xlsx":
         assert "本轮处理 1 票" in second["summary"]
         assert "没有新增" in invoke(params)["result"]
@@ -175,6 +192,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(tmp_path, monkey
     assert report["tickets"][0]["outcome"] == "patch_ready"
     assert report["tickets"][0]["baselineShas"] == {".": base_sha}
     batch_head = git(Path(report["batchWorktree"]), "rev-parse", "HEAD")
+    assert not (Path(report["batchWorktree"]) / ".mcp.json").exists()
+    assert not (Path(report["batchWorktree"]) / ".claude/skills/preview").exists()
     assert report["tickets"][0]["repairShas"] == {".": batch_head}
     assert git(work, "rev-parse", "HEAD") == base_sha
     usage = report["tickets"][0]["analysisUsage"]

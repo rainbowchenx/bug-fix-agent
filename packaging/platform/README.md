@@ -101,7 +101,7 @@ Nexas 追加的平台说明（跨设备文件传递、安全策略等）会被�
 - `repair_skill` 指定可信的业务修复规则。可填写名称、文件路径或包含 `SKILL.md` 的目录。
 - `trace_mode` 控制进度显示，默认 `summary`，需要排障时设为 `detailed`，关闭时设为 `off`。
 - `agent3_max_turns` 可固定单票分析上限。省略且未配置对应环境变量时，默认 24 轮，符合续查条件时最多 36 轮。
-- `project_integrations` 默认关闭。仅在信任项目配置并希望授权完整 MCP 和插件时开启。
+- Nexas 工作流的 `project_integrations` 默认开启，首跑、补充后继续和反馈续跑均生效。只在可信项目中使用，即使 `apply_fix: false`，MCP 和插件也可能执行外部操作。要关闭完整集成，请在调用参数中显式传入 `"project_integrations": false`。
 
 旧任务中值为 `sdk` 的模式字段继续兼容，显式指定 `heuristic` 会在执行前报错。旧参数中的 `product_line` 和 `posture` 仍会核对批次一致性。参数文件支持整行 `//` 注释。
 
@@ -176,6 +176,16 @@ Agent-2 按仓库和已声明的 workspace 子包发现现有命令。Agent-3 �
 Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，下一票从最新 `HEAD` 开始。失败的补丁和日志保留在产物中，分支回到该票开始的 SHA。报告的 `batchWorktree` 和 `batchBranch` 用于定位批次结果，逐票 `baselineShas` 和 `repairShas` 以仓的相对路径为键（单根仓是 `.`）。如果产物目录在源仓内，worktree 会创建在系统临时目录，续跑前请保留该目录。`resume` 使用同一批次分支的当前提交。Git 提交可从相应源仓查看，需要合并时按票序集成。平台自动执行流程不会提交到原分支或推送远端。批次结束后 `batchWorktreeCleanup` 只列出**非强制** `git worktree remove`（建议子仓→父仓顺序）；不会自动 `prune` 或删除修复分支。移除 worktree **不会**恢复源仓原先的工作区，review 完成后请自行执行报告中列出的命令。
 
 `project_integrations: true` 适用于首跑和续跑的 SDK 会话。它加载工作根及发现的子仓中的全部 `.mcp.json` 服务，无须逐工具列白名单，并启用 Claude Code 用户、项目与本地配置以及同账号适用的已安装插件。插件目录从 `CLAUDE_CONFIG_DIR` 或用户的 `~/.claude` 找到。同名子仓 MCP 获得独立别名。可选 MCP 或插件配置有误时，平台记录诊断并继续使用可用配置。Claude Code 自身的组织策略和服务认证仍生效。此开关会允许业务 MCP 和插件执行其自身操作，适用于信任这些配置的公司工作区。
+
+#### worktree 中的本地 MCP 和 Skill
+
+启用项目集成并指定 `fix_branch` 时，Agent-2 和 Agent-3 优先使用目标分支的配置。首跑和反馈续跑都从原工作目录查找缺失的本地配置，包括被 Git 忽略的文件。源仓 HEAD 或暂存区已跟踪的文件不会跨分支继承。多仓项目按工作根及对应子仓分别查找。
+
+- 目标仓没有 `.mcp.json` 时才读取对应源仓的本地文件。已有文件整份优先，即使是空服务列表。stdio 服务从 worktree 对应仓根启动，命令引用的脚本和依赖需要在该环境可用。
+- `.claude/skills/<目录>/SKILL.md` 按目录和声明名称去重。SDK 会话通过独立临时目录发现缺失的本地 Skill 和配套文件，结束后清理。平台主动注入仍遵循 profiles 和白名单。工作根的 `.bugfix/skills` 也按原有规则补充。
+- 未指定修复分支时，平台照常从原目录发现 MCP 和注入规则，切换到隔离修复目录时也可发现本地原生 Skill。
+
+继承不会把配置写入修复分支，也不会复制源仓的 `.claude/settings.local.json`、插件目录或整个代码目录。只在可信项目启用，执行前请检查本地 MCP 命令和 Skill 脚本。
 
 ### 输出
 

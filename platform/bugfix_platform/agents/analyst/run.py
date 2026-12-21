@@ -103,7 +103,11 @@ def run_analyst(
             raise BatchStateError("Missing worktree manifest for fix_branch")
         work_dir = str(prepared.root)
     want_fix = apply_fix_from_env(apply_fix)
-    project_mcp = load_project_mcp(work_dir, code_knowledge.repoRoots, agent3_mcp_tools, full_access=project_integrations)
+    project_mcp = load_project_mcp(
+        work_dir, code_knowledge.repoRoots, agent3_mcp_tools,
+        full_access=project_integrations, source_dir=source_dir,
+    )
+    inherited = project_mcp.inherited_skills(work_dir)
     documents = find_claude_documents(work_dir, code_knowledge.repoRoots)
     project_guidance = render_claude_guidance(documents, code_knowledge.repoRoots)
     repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
@@ -113,6 +117,7 @@ def run_analyst(
     match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
     injected = discover_analyze_skills(
         work_dir,
+        inherited=inherited,
         repo_roots=code_knowledge.repoRoots,
         extra_dirs=extra_skill_dirs,
     )
@@ -124,6 +129,7 @@ def run_analyst(
         fix_skills = tuple(
             discover_fix_skills(
                 work_dir,
+                inherited=inherited,
                 repo_roots=code_knowledge.repoRoots,
                 extra_dirs=extra_skill_dirs,
             )

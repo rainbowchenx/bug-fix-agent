@@ -830,7 +830,7 @@ def _execute(params: dict[str, Any]):
 
     shared = {
         "repair_skill_path": params.get("repair_skill"),
-        "project_integrations": params.get("project_integrations", False),
+        "project_integrations": params.get("project_integrations", True),
     }
     if "agent3_max_turns" in params:
         shared["agent3_max_turns"] = params["agent3_max_turns"]
