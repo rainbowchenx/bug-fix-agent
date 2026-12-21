@@ -27,7 +27,7 @@ from bugfix_platform.sdk.shell import (
 from bugfix_platform.sdk.skill_inject import InjectedSkill, cartography_skills_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
-from bugfix_platform.sdk.transport import transport_error_detail, with_transport_options
+from bugfix_platform.sdk.transport import sdk_failure_detail, system_prompt_option, with_transport_options
 from bugfix_platform.sdk.source_search import SearchObservations
 
 CartographyMode = Literal["heuristic", "sdk"]
@@ -386,7 +386,7 @@ def query_cartography(
             tools = [name for name in tools if name != "Bash"]
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
-            "system_prompt": system_prompt,
+            "system_prompt": system_prompt_option(system_prompt),
             "allowed_tools": [*tools, *project.allowed_tools()],
             "disallowed_tools": [*DISALLOWED_TOOLS, *SHELL_TOOLS] if project.full_access else list(DISALLOWED_TOOLS),
             "permission_mode": "dontAsk",
@@ -581,7 +581,7 @@ def query_cartography(
             trace.close()
             return CartographyResponse(
                 None, terminal, budget_stop, turns, cost, sorted(skill_reads), observed_paths,
-                error=f"sdk cartography failed: {transport_error_detail(str(err)) or err}", recorder=recorder, artifact_error=artifact_error,
+                error=f"sdk cartography failed: {sdk_failure_detail(err)}", recorder=recorder, artifact_error=artifact_error,
                 launched_ids=launched_ids, screenshots=shots, screenshot_reads=screenshot_reads, note=note, document_reads=document_reads,
             )
 

@@ -13,6 +13,7 @@ from bugfix_platform.sdk.codegraph import CodeGraphStatus
 from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
 from bugfix_platform.sdk.project_mcp import installed_plugins, load_project_mcp
 from bugfix_platform.workflow.run import run_three_agent_workflow
+from tests.platform.sdk_prompt import prompt_text
 from tests.platform.test_repair_entry import _batch, _knowledge
 
 
@@ -282,7 +283,7 @@ def test_agent3_keeps_approved_business_mcp_and_skills(tmp_path, monkeypatch, en
     assert len(seen) == 1
     options = seen[0]
     assert options["strict_mcp_config"] is True
-    assert "business-rule" in options["system_prompt"]
+    assert "business-rule" in prompt_text(options["system_prompt"])
     assert set(options["mcp_servers"]) == ({"business_docs", "codegraph"} if enable_graph else {"business_docs"})
     assert TOOL in options["allowed_tools"]
     assert (CODEGRAPH in options["allowed_tools"]) == enable_graph

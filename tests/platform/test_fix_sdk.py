@@ -12,6 +12,7 @@ import pytest
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
 from bugfix_platform.sdk.skill_inject import load_repair_skill
+from tests.platform.sdk_prompt import prompt_text
 
 
 def _ticket() -> BatchTicket:
@@ -210,14 +211,15 @@ def test_fix_passes_user_repair_skill_reference_and_native_bash(tmp_path, monkey
         if selected:
             assert {"Skill", "Bash", "PowerShell"} <= set(options["allowed_tools"])
             assert not ({"Bash", "PowerShell", "Shell"} & set(options["disallowed_tools"]))
-            assert "Required user repair Skill" in options["system_prompt"]
-            assert "arbitrary text" not in options["system_prompt"]
+            system = prompt_text(options["system_prompt"])
+            assert "Required user repair Skill" in system
+            assert "arbitrary text" not in system
             if reference == "name":
-                assert "business:preview" in options["system_prompt"]
+                assert "business:preview" in system
                 assert "user" in options["setting_sources"]
             else:
                 assert str(tmp_path) in options["add_dirs"]
-                assert "SKILL.md" in options["system_prompt"]
+                assert "SKILL.md" in system
         else:
             # 无 repair skill 时修复阶段仍有 shell（脚本/lint/test），只是没有 Skill 工具
             assert "PowerShell" in options["allowed_tools"]

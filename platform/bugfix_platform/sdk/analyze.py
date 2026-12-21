@@ -38,7 +38,7 @@ from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze
 from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
-from bugfix_platform.sdk.transport import transport_error_detail, with_transport_options
+from bugfix_platform.sdk.transport import sdk_failure_detail, system_prompt_option, with_transport_options
 from bugfix_platform.sdk.source_search import file_digest
 from bugfix_platform.sdk.turn_budget import EXTENSION_TURNS, MAX_TICKET_TURNS, TicketTurnBudget
 
@@ -444,7 +444,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             allowed.extend(tool for tool in SHELL_TOOLS if tool not in allowed)
         kwargs: dict[str, Any] = {
             "cwd": req.work_dir,
-            "system_prompt": system_prompt,
+            "system_prompt": system_prompt_option(system_prompt),
             "allowed_tools": allowed,
             "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in allowed],
             "permission_mode": "dontAsk",
@@ -720,9 +720,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             except Exception as err2:  # noqa: BLE001
                 recorder.error(err2)
                 if not budget_stop:
-                    return finish(_blocked_analyze(req, f"sdk analyze failed: {transport_error_detail(str(err2)) or err2}"))
+                    return finish(_blocked_analyze(req, f"sdk analyze failed: {sdk_failure_detail(err2)}"))
         elif not budget_stop:
-            return finish(_blocked_analyze(req, f"sdk analyze failed: {transport_error_detail(str(err)) or err}"))
+            return finish(_blocked_analyze(req, f"sdk analyze failed: {sdk_failure_detail(err)}"))
 
     if schema_exhausted:
         native_schema = False
@@ -784,7 +784,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             ), "analysis salvage")
         except Exception as err:
             recorder.error(err)
-            return _reject(f"analysis salvage failed: {transport_error_detail(str(err)) or err}")
+            return _reject(f"analysis salvage failed: {sdk_failure_detail(err)}")
         original = next(_candidates(), None)
         if original:
             option_notes.append("salvaged after first response was unusable")
@@ -851,7 +851,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
                       f"analysis format repair {format_repair.attempts}")
         except Exception as err:
             recorder.error(err)
-            return _reject(f"format repair failed: {transport_error_detail(str(err)) or err}")
+            return _reject(f"format repair failed: {sdk_failure_detail(err)}")
         corrected = next(_candidates(), None)
         if corrected is None:
             unchanged += 1

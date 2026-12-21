@@ -246,3 +246,145 @@ def test_cartography_passes_max_buffer_size(tmp_path, monkeypatch):
         assert seen[0].max_buffer_size == expected["max_buffer_size"]
     else:
         assert getattr(seen[0], "max_buffer_size", None) is None
+
+
+# --- 命令行长度：system prompt 必须离开命令行 ----------------------------------
+#
+# Windows CreateProcess 上限 32,767 码元，超限返回 WinError 206，CPython 映射成
+# FileNotFoundError，SDK 又兜底成 CLINotFoundError —— 27 KB prompt + 6 KB
+# --json-schema 会报成 "Claude Code not found at: ..."，指向一个存在且可用的 exe。
+
+
+def test_system_prompt_option_writes_a_file():
+    prompt = "规则" * 20000  # 40 KB，远超内联上限
+    option = transport.system_prompt_option(prompt)
+
+    assert option["type"] == "file"
+    assert option["path"].endswith(".txt")
+    from pathlib import Path
+
+    assert Path(option["path"]).read_text(encoding="utf-8") == prompt
+    # 关键：命令行只带一个短路径，不再带 40 KB 正文。
+    assert len(option["path"]) < 200
+
+
+def test_empty_system_prompt_stays_inline():
+    assert transport.system_prompt_option("") == ""
+
+
+def test_system_prompt_file_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("BUGFIX_SYSTEM_PROMPT_FILE", "0")
+    assert transport.system_prompt_option("inline please") == "inline please"
+
+
+class _Win206(FileNotFoundError):
+    winerror = 206
+
+
+def test_command_line_overflow_walks_the_cause_chain():
+    from claude_agent_sdk import CLINotFoundError
+
+    inner = _Win206(206, "文件名或扩展名太长")
+    outer = CLINotFoundError("Claude Code not found at: D:\\x\\claude.exe")
+    outer.__cause__ = inner
+
+    detail = transport.command_line_overflow(outer)
+    assert detail and "32767" in detail and "WinError 206" in detail
+    assert "misreports" in detail
+
+
+def test_command_line_overflow_ignores_other_failures():
+    assert transport.command_line_overflow(FileNotFoundError(2, "no such file")) is None
+    assert transport.command_line_overflow(RuntimeError("boom")) is None
+    # 自引用链不能死循环。
+    loop = RuntimeError("loop")
+    loop.__cause__ = loop
+    assert transport.command_line_overflow(loop) is None
+
+
+def test_sdk_failure_detail_prefers_the_overflow_diagnosis():
+    from claude_agent_sdk import CLINotFoundError
+
+    outer = CLINotFoundError("Claude Code not found at: D:\\x\\claude.exe")
+    outer.__cause__ = _Win206(206, "文件名或扩展名太长")
+    detail = transport.sdk_failure_detail(outer)
+
+    assert "WinError 206" in detail
+    assert "Claude Code not found" not in detail
+
+
+def test_sdk_failure_detail_keeps_transport_classification():
+    err = RuntimeError(_BUFFER_ERROR)
+    assert transport.sdk_failure_detail(err) == f"transport[stdout_buffer]: {_BUFFER_ERROR}"
+
+    plain = RuntimeError("model service rejected the request")
+    assert transport.sdk_failure_detail(plain) == "model service rejected the request"
+
+
+def test_analyze_does_not_put_the_prompt_on_the_command_line(tmp_path, monkeypatch):
+    from claude_agent_sdk import ResultMessage
+
+    from bugfix_platform.sdk.analyze import AnalyzeRequest, run_claude_analyze
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    seen = []
+
+    async def query(*, prompt, options):
+        seen.append(options)
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=1, session_id="s1", structured_output=_routed(),
+        )
+
+    _install_fake_sdk(monkeypatch, _Options, query, ResultMessage)
+    result = run_claude_analyze(AnalyzeRequest(str(tmp_path), _ticket(), _routed()))
+
+    assert result.ok
+    assert isinstance(seen[0].system_prompt, dict)
+    assert seen[0].system_prompt["type"] == "file"
+
+
+def test_fix_does_not_put_the_prompt_on_the_command_line(tmp_path, monkeypatch):
+    from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    seen = []
+
+    class ResultMessage:
+        is_error = True
+        errors = ["model service rejected the request"]
+        result = ""
+
+    async def query(*, prompt, options):
+        seen.append(options)
+        yield ResultMessage()
+
+    _install_fake_sdk(monkeypatch, _Options, query, ResultMessage)
+    run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(), analysis={},
+    ))
+
+    assert seen and isinstance(seen[0].system_prompt, dict)
+
+
+def test_cartography_does_not_put_the_prompt_on_the_command_line(tmp_path, monkeypatch):
+    import claude_agent_sdk
+    from claude_agent_sdk import ResultMessage
+
+    from bugfix_platform.sdk.cartography import query_cartography
+    from tests.platform.test_investigation_batches import request
+
+    seen = []
+
+    async def query(*, prompt, options):
+        seen.append(options)
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+            num_turns=1, session_id="s1",
+            structured_output={"defectCodeMatches": [{"defectId": "0"}]},
+        )
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    query_cartography(request(tmp_path, 1))
+
+    assert seen and isinstance(seen[0].system_prompt, dict)

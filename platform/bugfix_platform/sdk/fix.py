@@ -30,7 +30,7 @@ from bugfix_platform.sdk.shell import (
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, fix_skills_addon, repair_skill_addon
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder, record_sdk_usage
-from bugfix_platform.sdk.transport import with_transport_options
+from bugfix_platform.sdk.transport import system_prompt_option, with_transport_options
 from bugfix_platform.sdk.turn_budget import TicketTurnBudget
 
 FIX_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"]
@@ -283,7 +283,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             allowed.extend(tool for tool in SHELL_TOOLS if tool not in allowed)
         options_kwargs = {
             "cwd": req.worktree_path,
-            "system_prompt": system_prompt,
+            "system_prompt": system_prompt_option(system_prompt),
             "allowed_tools": allowed,
             "disallowed_tools": [tool for tool in DISALLOWED_TOOLS if tool not in allowed],
             "permission_mode": "dontAsk",

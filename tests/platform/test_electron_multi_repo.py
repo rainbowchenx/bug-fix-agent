@@ -188,6 +188,7 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
 
     # Cartography prompt
     from tests.platform.test_investigation_batches import request
+    from tests.platform.sdk_prompt import prompt_text
     work = tmp_path / "repo"
     work.mkdir()
     req = request(work, 1)
@@ -195,7 +196,7 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
     captured: list[str] = []
 
     async def query(*, prompt, options):
-        captured.append(options.system_prompt)
+        captured.append(prompt_text(options.system_prompt))
         from claude_agent_sdk import ResultMessage
         yield ResultMessage(
             subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
@@ -213,8 +214,9 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
     systems: list[str] = []
 
     async def fake_query(*, prompt, options):
-        systems.append(options["system_prompt"])
-        payload = _sdk_routed() if "Agent-3 fix editor" not in options["system_prompt"] else {
+        system = prompt_text(options["system_prompt"])
+        systems.append(system)
+        payload = _sdk_routed() if "Agent-3 fix editor" not in system else {
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
             "semanticReview": "The change fixes the defect.",
             "commitMessage": "fix: test (D1)",

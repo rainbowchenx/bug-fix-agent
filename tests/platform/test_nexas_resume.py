@@ -7,6 +7,7 @@ from claude_agent_sdk import ResultMessage
 
 from bugfix_contracts import env
 from tests.helpers import ensure_git_repo
+from tests.platform.sdk_prompt import prompt_text
 from tests.platform.test_agent3_sdk_report import _batch, _mini_repo
 from tests.platform.test_batch_worktree import git, init_repo
 
@@ -53,7 +54,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
     resumed = False
 
     async def query(*, prompt, options):
-        system = options.system_prompt
+        system = prompt_text(options.system_prompt)
         if Path(options.cwd) != work:
             assert str(work) not in options.add_dirs
             staging, = [Path(d) for d in options.add_dirs if (Path(d) / ".claude/skills/preview/SKILL.md").exists()]
@@ -333,9 +334,9 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
         if "This request has zero tickets" in prompt:
             phases.append("agent2-map")
             payload = {"architecture": {"summary": "Shared preview map", "entryPoints": [paths[0]]}}
-        elif "Agent-2 Code Cartographer" in options.system_prompt:
+        elif "Agent-2 Code Cartographer" in prompt_text(options.system_prompt):
             phases.append("agent2")
-            assert "reliable starting point" in options.system_prompt
+            assert "reliable starting point" in prompt_text(options.system_prompt)
             assert "Shared preview map" in prompt
             for index, params in enumerate(grep):
                 tool_id = f"investigation-{index}"
@@ -348,7 +349,7 @@ def test_nexas_cites_deep_agent2_evidence_and_only_searches_changed_scope(tmp_pa
                     "repoId": ".", "path": path, "snippet": line,
                 }} for index, (path, line) in enumerate(zip(paths, lines))],
             }]}
-        elif "Agent-3 fix editor" in options.system_prompt:
+        elif "Agent-3 fix editor" in prompt_text(options.system_prompt):
             phases.append("fix")
             assert ids[0] in prompt and lines[3] in prompt
             (Path(options.cwd) / paths[3]).write_text(lines[3].replace("= 4", "= 400") + "\n", encoding="utf-8")
