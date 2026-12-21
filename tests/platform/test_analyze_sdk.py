@@ -48,6 +48,7 @@ def test_analyze_prompt_includes_architecture_map():
         reading_playbook="device_web read order: split PC vs mobile",
     )
     prompt = _build_prompt(req)
+    assert "An empty candidate list alone" in prompt
     assert "Device-web dual-entry map" in prompt
     assert "src/Config" in prompt
     assert "device_web" in prompt
@@ -128,6 +129,11 @@ def test_analyze_prompt_includes_only_ticket_spec_dirs():
     )
     prompt = _build_prompt(req)
     assert "specAtlas" not in prompt
+    assert "strongest candidate" in prompt
+    verified = _build_prompt(req, investigation={"verifiedReferences": [
+        {"repoPath": ".", "path": "src/HCBVideo/player.vue", "evidenceId": "C1"},
+    ]})
+    assert "Start from verifiedReferences" in verified and "C1" in verified
     assert "HCBPortal/frontend" not in prompt
     assert "HCBVideo/frontend" in prompt
     assert "ticketSpecDirs" in prompt

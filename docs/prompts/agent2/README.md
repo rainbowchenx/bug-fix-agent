@@ -7,7 +7,7 @@ SOP 以 `platform/skills/code-cartography/SKILL.md` 为准；本页说明「怎�
 
 ## 1. 身份短句
 
-读目标 `workDir`，产出 `code-knowledge.json`，记录仓型、架构、约定和逐票调查证据，供 Agent3 推导根因和修复方案。
+读目标 `workDir`，产出 `code-knowledge.json`，记录仓型、架构、约定和逐票调查证据，供 Agent3 推导根因和修复方案。调查时优先确认当前入口、调用方和相关实现。证据足以交接时，把尚需验证的因果关系写入 `nextChecks`，结束本票搜索。候选与实际触发路径冲突时继续调查。
 
 ---
 

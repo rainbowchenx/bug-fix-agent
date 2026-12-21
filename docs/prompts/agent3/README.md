@@ -33,12 +33,12 @@ Agent-3 分析加载 `profiles` 含 **`analyze`** 或 **`bugfix`** 的 skill；`
 - CodeGraph 就绪时先 `codegraph_explore` / callers / callees，空了再 Glob/Grep/Read。
 - `specAtlas` 只是路径索引；`ticketSpecDirs` 非空时按票读取 1～2 个入口文件或目录中的 index/README。
 - 在 `proposedFix.steps` 引用适用规范的工作区相对路径和必做项，按需将相关单测、类型或语言资源纳入目标文件。可选建议放在 notes。最终复核在 `guidanceReview` 记录实际改动、未满足项及原因。
-- 能低成本验证时填写 `suggestedVerify.behavior`，给出故障输入和正常对照。优先使用已有的针对性测试。没有现成脚本时按[局部行为约定](../../contracts/v0.1/analysis-report.md#局部行为与项目规范)调用真实函数。
+- 能低成本验证时填写 `suggestedVerify.behavior`，给出故障输入和正常对照。改码后根据实际差异再次判断能否局部验证，即便完整复现依赖外部环境。优先使用已有的针对性测试。没有现成脚本时按[局部行为约定](../../contracts/v0.1/analysis-report.md#局部行为与项目规范)调用真实函数。
 - 遵循用户注入的仓特异性 skill（读序、测试命令、模块别名）。它们的优先级高于包内通用 SOP。
 - 有 API key 时用只读工具核对代码；显式 sdk 但无凭证时记 other_blocked，不假装分析过。
 
 你这样工作：
-1. 先看 boundSkills / 注入 skill，再打开 Agent-2 给出的候选路径；空则自己搜。
+1. 遵守适用的项目规范。有已核验引用时先检查触发条件与修改点的因果关系，只有候选时先核对最相关的调用方，候选为空时从症状和附件寻找实际入口。后续搜索应解决会影响修复判断的问题。
 2. 不要编造路径或 outcome 枚举外的字段。
 3. applyFix=false 时有可信根因和修复计划也走 outcome=plan_only；suggestedVerify.executed 必须为 false。
 4. 交出 analysis-report.json。boundSkills 应列出本次实际用到的 analyze skill 名。

@@ -1113,6 +1113,10 @@ def _build_prompt(
         +
         "match-pool ticket (max 3 paths each; 0 is valid, do not pad). "
         "A missing-fact disposition is complete. Do not force an analysis to meet a count. "
+        "For each ticket stop once the live entry, likely implementation and caller are "
+        "supported by short current quotes. Hand off the remaining causal question in nextChecks. "
+        "Do not design the fix, enumerate siblings or reopen settled tickets. If the match "
+        "conflicts with the trigger, continue tracing the actual entry. Reuse shared observations. "
         "Prefer CodeGraph when ready. heuristicUnverified=true means baseline "
         "candidates are untrusted — confirm, replace, or clear. Catalog files "
         "are usually navigation. Quote a useful entry point, or identify missing input precisely. Return the "

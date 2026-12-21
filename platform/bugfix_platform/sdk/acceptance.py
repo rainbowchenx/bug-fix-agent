@@ -27,7 +27,10 @@ def acceptance_guidance(ticket: BatchTicket) -> str:
     )
     return (
         "The acceptance target is the source for targetQuote. Resolve the intended behavior "
-        "at the failing action using the title, symptom, project rules and code."
+        "at the failing action using the title, symptom, project rules and code. "
+        "Identify the core user-visible outcome(s). Check whether the reported action "
+        "actually reaches the suspected branch. Fixing an adjacent issue or an intermediate "
+        "symptom alone leaves the target incomplete."
         f"{imported} Preserve explicit user-confirmed requirements. Feedback adding facts alone "
         "does not replace them."
     )

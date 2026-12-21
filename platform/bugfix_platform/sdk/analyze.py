@@ -663,6 +663,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             prompt_text = (
                 f"Initial analysis budget: {opts[2]} turns. Reserve time for the complete JSON. "
                 "Finish once the causal path, edit and verification are clear. "
+                "Before each further search identify what answer could change the edit. "
                 "Leave optional runtime checks in suggestedVerify.\n" + prompt_text
             )
         recorder.begin(phase, prompt_text, tickets=ticket_ids)
@@ -1341,13 +1342,18 @@ If a required rule needs a related test, type or locale file, include it in prop
 after checking ownership and the smallest change. Cite the exact workspace-relative guide
 or index path and applicable mandatory rules in proposedFix.steps, optional advice in notes. Do not introduce a new test framework.
 Document clues are not source evidence and cannot expand edit authorization.
+Summarize the trigger, causal link and outcome once. Reuse evidence IDs rather than
+repeating the same source or reasoning in notes, claims and steps. Skip broad history,
+alternative implementations and unrelated callers once the decisive path is established.
 In suggestedVerify.behavior record trigger, inputs, action, expected, control, observables,
 method and, when a local check is cheap, a command that runs an existing test or a real
 function. Include one normal or boundary control alongside the failing case. Prefer a
 focused test script using command ["node","checks/test.cjs"] or ["python","tests/test.py"]
 with an actual workspace-relative path and no flags. For a cheap direct call without a
 script, request ["node","@probe.cjs"], ["node","@probe.mjs"] or ["python","@probe.py"].
-Do not select Skill setup commands. Use unavailable with unavailableReason for device, animation or visual cases.
+Do not select Skill setup commands. If full reproduction needs a device, UI or external
+service, identify the smallest independently observable branch for the editor. Use unavailable
+with unavailableReason only when even that branch cannot be exercised reliably.
 Treat shell, host, and route_table files as navigation leads unless source evidence locates the defect in their executable logic or configuration.
 Repo-specific injected skills (if attached) have HIGHEST PRIORITY over package SOP:
 follow their read order, test/dev conventions, module aliases, and product-line naming.
@@ -1644,8 +1650,18 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         if not paths:
             navigation["modules"] = modules[:4]
 
+    if investigation.get("verifiedReferences"):
+        focus = ("Start from verifiedReferences. Check the decisive link from the reported action "
+                 "to the proposed edit and its normal path. Widen only for a concrete gap or contradiction.")
+    elif paths:
+        focus = ("Test the strongest candidate against its current caller first. If it fails, "
+                 "trace the real entry rather than checking every candidate in order.")
+    else:
+        focus = ("Locate the live entry using the most distinctive symptom or supplied evidence. "
+                 "An empty candidate list alone does not establish missing input.")
     return (
         "Analyze this defect and return the JSON object described in the system prompt.\n\n"
+        f"{focus}\n"
         f"defectId: {t.defectId}\n"
         f"title: {t.title}\n"
         f"pool: {t.pool}\n"

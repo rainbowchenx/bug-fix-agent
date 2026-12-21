@@ -75,13 +75,23 @@ SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`�
 
 `feedback` 导入显式字段并继承父版本；`resume --execute` 实际运行报告模式续分析；`--apply-fix` 才允许编辑。expected/steps 未提供则继承，clearFields 显式清空，removeAttachmentIds 撤销附件；父版本未知或损坏拒绝静默回退。feedbackText 累积原文，单次反馈文件保留主要 kind 与来源。
 
+## 改码复核与核心验收目标
+
+改码 SDK 的结构化输出使用 `targetCoverage` 核对最终差异与核心目标，原因写入 `semanticReview`。旧版不含该字段的文本回执沿用原语义复核。字段不增加工作流入参。
+
+| 复核结论 | 处理 |
+|---|---|
+| `covered` | 仍需通过最终差异引用、语义复核及工程校验。真实环境待验收可以单独说明 |
+| `partial` | 只修到关联问题或遗漏核心结果，按复核失败返修。与工程校验和行为失败共用三次改码上限 |
+| `missing_info` | 缺少决定修复方向的业务事实，停止本票并记录 `needs_ticket_info`，已有改动只保留作诊断 |
+
 ## 局部行为与项目规范
 
 Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，已注入的规范可以直接引用。实际读取按工具回执统计，不能据此推断模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。
 
-`suggestedVerify.behavior` 的计划包含触发条件、输入、操作、期望、可观察结果和正常对照。只有平台填写 `before`、`after`、`result` 和 `detail`。脚本须在可信环境执行，工作树提供文件隔离，不提供系统沙箱。
+`suggestedVerify.behavior` 的计划包含触发条件、输入、操作、期望、可观察结果和正常对照。只有平台填写 `before`、`after`、`result` 和 `detail`。分析未给出命令时，改码会话仍可通过 `behaviorCommand` 补选已有脚本，或从 `localCheckOptions` 中选一个临时文件写入。两者都不可行时可用 `unavailableReason` 说明限制。脚本须在可信环境执行，工作树提供文件隔离，不提供系统沙箱。
 
 - 已有针对性脚本使用参数数组，例如 `["node", "checks/playback.cjs"]`。支持 Python 的 .py 和 Node.js 的 .js、.cjs、.mjs 文件，路径相对工作区。不传解释器选项、Shell 拼接或 Skill 启动命令。
-- 临时调用使用 `["python", "@probe.py"]`、`["node", "@probe.cjs"]` 或 `["node", "@probe.mjs"]`。改码时按平台提供的 `temporaryProbePath` 写入脚本。收集补丁前取出，返修沿用同一份。脚本从当前工作目录加载真实实现，输出实际观测并用原生断言检查故障和正常场景。临时脚本不进入交付差异。
+- 临时调用使用 `["python", "@probe.py"]`、`["node", "@probe.cjs"]` 或 `["node", "@probe.mjs"]`。改码时按平台提供的 `temporaryProbePath` 写入脚本。收集补丁前取出，返修沿用同一份。脚本从当前工作目录加载真实实现，输出实际观测并用原生断言检查故障和正常场景。临时脚本不进入交付差异。已失败的行为检查在返修时沿用原命令。修改或删除失败的测试入口文件、改为不可执行均不能消除先前的失败。
 - 改前没有同一份脚本、测试新增或内容变化时，标记改前未复现。改后退出码 1 且有明确断言失败证据时计为失败并返修。单侧最长 30 秒。缺失依赖、超时、仅返回非零退出码且没有断言证据等记为受阻。关闭 `BUGFIX_AGENT3_SHELL` 后不启动局部脚本。
 - 无法稳定观察的真机、动画和视觉场景用 `method=unavailable` 和 `unavailableReason` 记录缺口。局部通过不能替代工程检查或业务验收。仅分析运行不执行这些脚本。

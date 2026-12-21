@@ -27,7 +27,7 @@ from bugfix_platform.agents.analyst.loop import assertion_removal_warning, retry
 from bugfix_platform.agents.analyst.report import resume_failure_reason
 from bugfix_platform.agents.analyst.route import route_ticket, slice_ticket
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
-from bugfix_platform.agents.analyst.behavior import probe_filename, run_behavior_check
+from bugfix_platform.agents.analyst.behavior import probe_paths, run_behavior_check, select_check
 from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
 from bugfix_platform.project_guidance import guidance_usage
 from bugfix_platform.agents.analyst.workspace import (
@@ -1147,6 +1147,15 @@ def _decision_from_entry(entry: dict[str, Any], context: TaskContext) -> EditDec
     )
 
 
+def _script_digest(script: Path) -> bytes | None:
+    try:
+        if script.is_file() and script.resolve() == script:
+            return hashlib.sha256(script.read_bytes()).digest()
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def _run_fix_loop(
     *,
     work_dir: str,
@@ -1185,8 +1194,9 @@ def _run_fix_loop(
     platform_runs: dict[str, list[VerificationRun]] = {}
     observations: dict[str, dict[str, str]] = {}
     behavior = (entry.get("suggestedVerify") or {}).get("behavior") or {}
-    probe_name = probe_filename(behavior, attempt_id) if batch else None
-    probe = None
+    temporary_paths = probe_paths(attempt_id) if batch else {}
+    scripts: dict[str, bytes] = {}
+    failed_check: tuple[Path, bytes | None] | None = None
     preview = None
     if batch and source_dir and knowledge and targets and knowledge.cartographyProfile == "micro_frontend":
         with turn_budget.measure("verification"):
@@ -1194,6 +1204,7 @@ def _run_fix_loop(
 
     def platform_runs_for(patch: PatchSet | None) -> list[VerificationRun]:
         """平台检查按候选摘要只跑一次：复核时跑过的结果交付时直接复用。"""
+        nonlocal failed_check
         digest = _patchset_digest(patch)
         if batch is None or patch is None or not digest:
             return []
@@ -1207,18 +1218,23 @@ def _run_fix_loop(
                     scratch = batch.root.parent / "platform-checks" / (patch.patchSetId or digest) / "behavior"
                     observations[digest] = {}
                     runs.append(run_behavior_check(
-                        behavior, checkout=batch.root, scratch=scratch, probe=probe,
+                        behavior, checkout=batch.root, scratch=scratch, probe=next(iter(scripts.values()), None),
                         baseline=Path(snapshot.freezeRoot) if snapshot.freezeRoot else None,
                         source=Path(source_dir) if source_dir else None, repos=batch.repos,
                         observations=observations[digest],
                     ))
+                    check = runs[-1]
+                    if check.result == "failed" and failed_check is None:
+                        script = Path(check.command[1])
+                        # Temporary probes already have an immutable in-memory copy.
+                        failed_check = (script, None if scripts else _script_digest(script))
                 platform_runs[digest] = runs
         if digest in observations:
             entry["suggestedVerify"]["behavior"] = {**behavior, **observations[digest]}
         return platform_runs[digest]
 
     def edit(ctx: TaskContext, _decision: EditDecision) -> dict[str, Any]:
-        nonlocal last_collected, last_edit_has_patch, repair_usage, shell_checks
+        nonlocal last_collected, last_edit_has_patch, repair_usage, shell_checks, behavior
         if state["wt"] is None:
             if batch:
                 state["wt"] = batch.root
@@ -1229,8 +1245,12 @@ def _run_fix_loop(
         state["n"] += 1
         analysis = dict(entry)
         analysis["currentTarget"] = context.currentTarget
-        if probe_name and probe is None:
-            analysis["temporaryProbePath"] = probe_name
+        command = behavior.get("command") or []
+        if temporary_paths and not scripts and not platform_runs:
+            if len(command) >= 2 and command[1] in temporary_paths:
+                analysis["temporaryProbePath"] = temporary_paths[command[1]]
+            elif not command:
+                analysis["localCheckOptions"] = list(temporary_paths.values())
         if knowledge is not None:
             analysis["techStack"] = knowledge.techStack.model_dump()
             analysis["projectChecks"] = preview if preview is not None else [
@@ -1257,12 +1277,14 @@ def _run_fix_loop(
         # Review and delivery must use that same archived patch.
         @cache
         def collect_edit() -> dict[str, Any]:
-            nonlocal last_edit_has_patch, last_collected, probe
-            if probe_name:
-                temporary = wt / probe_name
-                if temporary.is_file() and not temporary.is_symlink():
-                    if probe is None:
-                        probe = temporary.read_bytes()
+            nonlocal last_edit_has_patch, last_collected
+            for name, filename in temporary_paths.items():
+                temporary = wt / filename
+                if temporary.is_symlink():
+                    temporary.unlink()
+                elif temporary.is_file():
+                    if not scripts and not platform_runs:
+                        scripts[name] = temporary.read_bytes()
                     temporary.unlink()
             archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
             collected = collect_patch(
@@ -1325,7 +1347,12 @@ def _run_fix_loop(
         last_payload["_ok"] = result.ok
         if result.usage is not None:
             repair_usage = result.usage if repair_usage is None else repair_usage.plus(result.usage)
-        return collect_edit()
+        collected = collect_edit()
+        if temporary_paths and not platform_runs:
+            behavior = select_check(behavior, last_payload, scripts)
+            if behavior:
+                entry.setdefault("suggestedVerify", {})["behavior"] = behavior
+        return collected
 
     def review(_diff: str, _ctx: TaskContext, _decision: EditDecision) -> dict[str, str]:
         if not last_payload.get("_ok"):
@@ -1371,7 +1398,17 @@ def _run_fix_loop(
             status = "not_executed"
             if reason not in text:
                 text = f"{reason}: {text}" if text else reason
+        coverage = last_payload.get("targetCoverage")
+        if coverage == "missing_info":
+            return {"status": "not_executed", "text": text}
+        if coverage == "partial" and status == "passed":
+            return {"status": "failed", "text": "Core acceptance target not covered. " + text}
         if status == "passed" and last_edit_has_patch:
+            if failed_check and not scripts:
+                script, original = failed_check
+                if original is None or _script_digest(script) != original:
+                    last_payload["_target_gap"] = "此前失败的行为测试已更改或缺失，无法确认修复"
+                    return {"status": "not_executed", "text": last_payload["_target_gap"]}
             if gap := target_review_gap(ticket, last_payload, _diff):
                 last_payload["_target_gap"] = gap
                 # 门禁拦的是报告格式，不是补丁本身：照样跑一次平台检查，
@@ -1380,6 +1417,10 @@ def _run_fix_loop(
                 return {"status": "not_executed", "text": gap}
             # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
             platform = platform_runs_for(last_collected)
+            if failed_check and any(run.coverage == "behavior" and run.result in {"blocked", "not_applicable"}
+                                    for run in platform):
+                last_payload["_target_gap"] = "此前失败的行为测试未能重新执行，无法确认修复"
+                return {"status": "not_executed", "text": last_payload["_target_gap"]}
             failed = [run for run in platform if run.blocking and run.result == "failed"]
             if failed:
                 return {"status": "failed", "text": "verification failed:\n" + retry_diagnostics(failed)}
@@ -1403,6 +1444,9 @@ def _run_fix_loop(
     platform_results = []
     if batch and patch_digest and (attempt.patchDelivery == "candidate" or patch_digest in platform_runs):
         platform_results = platform_runs_for(attempt.patchSet)
+    elif behavior:
+        # A later diagnostic diff must not inherit observations from an earlier candidate.
+        entry["suggestedVerify"]["behavior"] = behavior
     checks = shell_checks.runs() if shell_checks else []
     checks.extend(run.model_copy(update={"candidateDigest": patch_digest}) for run in platform_results)
     attempt = attempt.model_copy(
@@ -1488,6 +1532,17 @@ def _run_fix_loop(
                     "steps": [],
                     "targetFiles": [],
                 }
+    coverage = last_payload.get("targetCoverage")
+    if coverage in ("partial", "missing_info") and not entry.get("repairShas"):
+        reason = str(last_payload.get("semanticReview") or "").strip()
+        if coverage == "missing_info":
+            detail = reason or "缺少决定修复方向的业务信息"
+            entry.update(outcome="needs_ticket_info", blockers={"kind": "needs_ticket_info", "detail": detail},
+                         patch=None, proposedFix=None)
+            if attempt.patchSet:
+                entry["deliveryError"] = detail
+        else:
+            entry["deliveryError"] = "补丁尚未覆盖核心验收目标。" + reason
     return attempt, entry
 
 

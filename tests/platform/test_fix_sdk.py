@@ -561,3 +561,14 @@ def test_recovery_refs_exclude_metadata_context_and_truncated_changes():
         assert "changedLine" in target_review_gap(_ticket(), review, diff)
     wrong = _parse_semantic_review([json.dumps(dict(report, targetQuote="unrelated"))], refs)
     assert "targetQuote" in target_review_gap(_ticket(), wrong, diff)
+
+
+def test_review_scope_and_focused_test_survive_sdk_parsing(tmp_path, monkeypatch):
+    result = _run_fix_with_review(tmp_path, monkeypatch, {
+        "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+        "semanticReview": "The failure is propagated but the caller still hangs.",
+        "targetCoverage": "partial", "behaviorCommand": ["node", "test/fail.cjs"],
+    })
+    assert result.payload["semanticReviewStatus"] == "failed"
+    assert result.payload["targetCoverage"] == "partial"
+    assert result.payload["behaviorCommand"] == ["node", "test/fail.cjs"]

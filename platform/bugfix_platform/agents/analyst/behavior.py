@@ -24,12 +24,25 @@ _ENVIRONMENT = re.compile(
 _PROBES = {"@probe.py", "@probe.cjs", "@probe.mjs"}
 
 
-def probe_filename(behavior: dict[str, Any], attempt: str) -> str | None:
-    command = behavior.get("command")
-    if (shell_enabled("repair") and isinstance(command, list) and len(command) >= 2
-            and str(command[1]) in _PROBES):
-        return f".bugfix-{attempt}-{command[1][1:]}"
-    return None
+def probe_paths(attempt: str) -> dict[str, str]:
+    if not shell_enabled("repair"):
+        return {}
+    return {name: f".bugfix-{attempt}-{name[1:]}" for name in sorted(_PROBES)}
+
+
+def select_check(plan: dict[str, Any], report: dict[str, Any], scripts: dict[str, bytes]) -> dict[str, Any]:
+    """The editor can supply a local check even when full reproduction is unavailable."""
+    if scripts:
+        name = next(iter(scripts))
+        command = ["python" if name.endswith(".py") else "node", name]
+    else:
+        command = report.get("behaviorCommand")
+    if command:
+        return {**plan, "method": "function_call" if scripts else "test", "command": command,
+                "unavailableReason": ""}
+    if report.get("unavailableReason") and not plan.get("command"):
+        return {**plan, "method": "unavailable", "unavailableReason": report["unavailableReason"]}
+    return plan
 
 
 def safe_behavior_command(command: Any, checkout: Path, scratch: Path) -> list[str] | None:

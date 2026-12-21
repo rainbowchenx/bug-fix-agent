@@ -115,7 +115,7 @@ def test_unsafe_behavior_command_is_not_executed(tmp_path: Path):
 
 
 def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior: dict | None, requests=None,
-             probe=None, require_test=False):
+             probe=None, require_test=False, review=None):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
     _pass_platform_checks(monkeypatch)
     source = _prepare(tmp_path)
@@ -167,6 +167,7 @@ def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior:
             "semanticReviewExecuted": True,
             "semanticReview": "tick now returns milliseconds",
             "guidanceReview": "已按 AGENTS.md 补单测，尚未运行全套" if require_test else "",
+            **(review(req, len(calls)) if review else {}),
         })
 
     report = run_analyst(
@@ -352,3 +353,104 @@ assert.equal(tick(0), 0, 'control')
     assert "control" in observed["after"]
     assert not (after / "node_modules").exists() and not (before / "node_modules").exists()
     assert (module / "index.js").is_file()
+
+
+def test_editor_adds_local_probe_despite_missing_live_environment(tmp_path, monkeypatch):
+    calls = []
+
+    def review(req, number):
+        if number == 1:
+            path = next(p for p in req.analysis["localCheckOptions"] if p.endswith(".py"))
+            (Path(req.worktree_path) / path).write_text(
+                SCRIPT.replace("Path(__file__).resolve().parents[1]", "Path.cwd()"), encoding="utf-8",
+            )
+        else:
+            assert "localCheckOptions" not in req.analysis
+            assert "control" in str(req.analysis["retryFeedback"])
+        return {"targetCoverage": "covered"}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=[REGRESSED, FIXED], requests=calls, review=review,
+                         behavior={"method": "unavailable", "unavailableReason": "需要设备", "control": "tick(0)"})
+    assert len(calls) == 2 and ticket.repairShas
+    assert ticket.suggestedVerify.behavior["result"] == "passed"
+    assert ticket.suggestedVerify.behavior["control"] == "tick(0)"
+    assert not ticket.suggestedVerify.behavior.get("unavailableReason")
+    assert "probe.py" not in Path(ticket.patch.path).read_text(encoding="utf-8")
+
+
+def test_editor_can_choose_existing_test_and_cannot_drop_a_failure(tmp_path, monkeypatch):
+    calls = []
+
+    def review(req, number):
+        if number == 1:
+            return {"behaviorCommand": ["python", "checks/behavior_timeline.py"]}
+        return {"unavailableReason": "skip test", "behaviorCommand": ["python", "missing.py"]}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=WRONG, requests=calls, review=review, behavior={})
+    assert len(calls) == 3 and not ticket.repairShas
+    assert ticket.verifyStatus == "failed"
+
+
+def test_weakened_regression_check_cannot_clear_prior_failure(tmp_path, monkeypatch):
+    calls = []
+
+    def review(req, number):
+        if number == 2:
+            (Path(req.worktree_path) / "checks/behavior_timeline.py").write_text("pass", encoding="utf-8")
+        return {}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=WRONG, requests=calls, review=review, behavior=None)
+    assert len(calls) == 2 and not ticket.repairShas
+    assert "此前失败" in ticket.deliveryError
+
+
+def test_related_fix_requires_core_outcome_before_delivery(tmp_path, monkeypatch):
+    calls = []
+
+    def review(req, number):
+        if number == 1:
+            return {"targetCoverage": "partial", "semanticReview": "only fixes an adjacent branch"}
+        assert "adjacent branch" in str(req.analysis["retryFeedback"])
+        return {"targetCoverage": "covered", "unavailableReason": "设备离线，无法观察 UI"}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=[WRONG, FIXED], requests=calls, review=review, behavior={})
+    assert len(calls) == 2 and ticket.repairShas
+    assert ticket.suggestedVerify.behavior["result"] == "not_applicable"
+
+
+def test_uncovered_target_never_delivers_despite_passed_review(tmp_path, monkeypatch):
+    calls = []
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=WRONG, requests=calls, behavior={},
+                         review=lambda *_: {"targetCoverage": "partial", "semanticReview": "仅处理旁路"})
+    assert len(calls) == 3 and not ticket.repairShas
+    assert ticket.diagnosticPatch and "仅处理旁路" in ticket.deliveryError
+
+
+def test_missing_business_fact_stops_without_retry(tmp_path, monkeypatch):
+    calls = []
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=WRONG, requests=calls, behavior={},
+                         review=lambda *_: {"targetCoverage": "missing_info", "semanticReview": "需确认单位"})
+    assert len(calls) == 1 and not ticket.repairShas
+    assert ticket.outcome == "needs_ticket_info"
+    assert "需确认单位" in ticket.blockers.detail
+
+
+def test_lost_environment_cannot_clear_a_confirmed_failure(tmp_path, monkeypatch):
+    calls = []
+    unavailable = "import unavailable_test_dependency\n" + FIXED
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=[WRONG, unavailable], requests=calls, behavior=None)
+    assert len(calls) == 2 and not ticket.repairShas
+    assert ticket.diagnosticPatch and "未能重新执行" in ticket.deliveryError
+    assert ticket.suggestedVerify.behavior["result"] == "blocked"
+
+
+def test_disabled_shell_does_not_offer_or_accept_editor_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUGFIX_AGENT3_SHELL", "0")
+
+    def review(req, number):
+        assert "localCheckOptions" not in req.analysis and "temporaryProbePath" not in req.analysis
+        return {"behaviorCommand": ["python", "checks/behavior_timeline.py"]}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=FIXED, review=review, behavior={})
+    assert ticket.repairShas
+    assert not any(c["coverage"] == "behavior" for c in ticket.suggestedVerify.commands)

@@ -304,6 +304,7 @@ def test_prompt_mentions_codegraph_when_ready(tmp_path: Path):
     )
     assert "codeGraph: ready" in prompt
     assert "codegraph_explore" in prompt
+    assert "Hand off the remaining causal question" in prompt
 
 
 def _knowledge_with_matches(tmp_path: Path, matches: list[dict]):
