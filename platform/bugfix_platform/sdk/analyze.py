@@ -1571,6 +1571,7 @@ def _offered_screenshots(req: AnalyzeRequest) -> list[str]:
 
 def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None = None) -> str:
     t = req.ticket
+    supplement = f"Additional user context before analysis: {t.preAnalysisSupplement}\n" if t.preAnalysisSupplement else ""
     observed = t.observed
     if observed and (feedback := (req.previous_attempt or {}).get("latestFeedbackText")):
         suffix = "User feedback: " + feedback
@@ -1657,6 +1658,7 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         f"{expected_context}CURRENT ACCEPTANCE TARGET: {target}\n"
         f"{acceptance_guidance(t)}\n"
         f"steps: {t.steps}\n"
+        f"{supplement}"
         f"{upstream_block}"
         f"sourceDocument: {json.dumps(_ticket_source_context(t), ensure_ascii=False)}\n"
         f"attachmentRefs: {json.dumps(t.attachmentRefs or [], ensure_ascii=False)}\n"

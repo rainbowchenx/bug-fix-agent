@@ -14,13 +14,15 @@ from openpyxl.utils import get_column_letter
 from openpyxl.workbook.workbook import Workbook as WorkbookType
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
-from bugfix_contracts.defect_batch import load_defect_batch
+from bugfix_contracts.defect_batch import BatchTicket, load_defect_batch
 from bugfix_platform.agents.analyst.analysis_store import load_analysis_snapshot
 from bugfix_platform.agents.analyst.report import _status
 from bugfix_platform.agents.analyst.report_store import load_analysis_report
 from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 
 TEMPLATE_VERSION = "2"
+SUPPLEMENT_VERSION = "pre-analysis-1"
+SUPPLEMENT_HEADER = "分析前补充信息（可选）"
 IMAGE_HEADER = "补充图片（可选）"
 DATA_SHEET = "反馈"
 META_SHEET = "_meta"
@@ -147,7 +149,8 @@ def save_workbook_state(root: Path, state: dict[str, Any]) -> None:
     _write_json(Path(root) / STATE_FILE, state)
 
 
-def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *, preserve: Path | None = None) -> Path:
+def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *,
+                             preserve: Path | None = None, supplement: list[BatchTicket] | None = None) -> Path:
     root = Path(root)
     identity = ensure_run_identity(root)
     batch_id = str(identity["batchId"])
@@ -157,19 +160,30 @@ def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *
     sheet = book.active
     sheet.title = DATA_SHEET
     headers = list(VISIBLE_HEADERS) + list(HIDDEN_HEADERS)
+    if supplement is not None:
+        headers[7] = SUPPLEMENT_HEADER
     for col, name in enumerate(headers, 1):
         cell = sheet.cell(1, col, name)
         cell.font = Font(bold=True)
         cell.fill = _HEADER_FILL
         cell.alignment = _WRAP
-        if name in (FEEDBACK_HEADER, IMAGE_HEADER):
+        if name in (FEEDBACK_HEADER, SUPPLEMENT_HEADER, IMAGE_HEADER):
             cell.fill = _YELLOW
     from openpyxl.comments import Comment
     sheet.cell(1, len(VISIBLE_HEADERS)).comment = Comment(
         "粘贴浮动截图，左上角放在本票的图片格内。也可填写本地路径或公开图片直链，每行一个。"
         "每票最多 3 张，图片可单独提交。", "Bugfix"
     )
-    rows = _collect_rows(root)
+    if supplement is None:
+        rows = _collect_rows(root)
+    else:
+        rows = [dict(defectId=t.defectId, title=t.title,
+                     description=(t.sourceDocument.description if t.sourceDocument else "") or _original_description(t),
+                     result="", analysis="", needInfo="", previousFeedback="", currentFeedback="",
+                     images="", attemptId="", digest="") for t in supplement]
+        for col in "DEFG":
+            sheet.column_dimensions[col].hidden = True
+        sheet["H1"].comment = Comment("可补充业务背景、复现步骤、实际现象和预期。空白票仍会分析。", "Bugfix")
     for index, item in enumerate(rows, 2):
         values = [
             item["defectId"], item["title"], item["description"], item["result"],
@@ -179,7 +193,7 @@ def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *
         for col, value in enumerate(values, 1):
             _write_text(sheet.cell(index, col), value)
             sheet.cell(index, col).alignment = _WRAP
-            if headers[col - 1] in (FEEDBACK_HEADER, IMAGE_HEADER):
+            if headers[col - 1] in (FEEDBACK_HEADER, SUPPLEMENT_HEADER, IMAGE_HEADER):
                 sheet.cell(index, col).fill = _YELLOW
                 sheet.cell(index, col).protection = Protection(locked=False)
     last_col = get_column_letter(len(headers))
@@ -194,7 +208,7 @@ def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *
 
     meta = book.create_sheet(META_SHEET)
     meta["A1"] = "templateVersion"
-    _write_text(meta["B1"], TEMPLATE_VERSION)
+    _write_text(meta["B1"], SUPPLEMENT_VERSION if supplement is not None else TEMPLATE_VERSION)
     meta["A2"] = "batchId"
     _write_text(meta["B2"], batch_id)
     meta["A3"] = "round"
@@ -206,18 +220,18 @@ def export_feedback_workbook(root: Path | str, dest: Path | str | None = None, *
     book.save(tmp)
     tmp.replace(target)
     canonical = root / "defect-feedback.xlsx"
-    if target.resolve() != canonical.resolve() and not (preserve and canonical.resolve() == preserve.resolve()):
+    if supplement is None and target.resolve() != canonical.resolve() and not (preserve and canonical.resolve() == preserve.resolve()):
         canonical.write_bytes(target.read_bytes())
     return target
 
 
-def read_feedback_workbook(path: Path | str) -> ParsedWorkbook:
+def read_feedback_workbook(path: Path | str, *, supplement: bool = False) -> ParsedWorkbook:
     path = Path(path)
     try:
         book = load_workbook(path, read_only=True, data_only=False, keep_links=False)
         try:
             with ZipFile(path) as archive:
-                return _parse_workbook(book, archive)
+                return _parse_workbook(book, archive, supplement=supplement)
         finally:
             book.close()
     except WorkbookError:
@@ -226,19 +240,23 @@ def read_feedback_workbook(path: Path | str) -> ParsedWorkbook:
         raise WorkbookError(f"无法读取反馈工作簿：{err}") from err
 
 
-def _parse_workbook(book: WorkbookType, archive: ZipFile) -> ParsedWorkbook:
+def _parse_workbook(book: WorkbookType, archive: ZipFile, *, supplement: bool = False) -> ParsedWorkbook:
     from .feedback_images import sheet_images
 
     if DATA_SHEET not in book.sheetnames or META_SHEET not in book.sheetnames:
         raise WorkbookError("反馈工作簿缺少「反馈」或隐藏关联表，请使用本轮下载的缺陷反馈表")
     version, batch_id = _read_meta(book)
-    if version not in ("1", TEMPLATE_VERSION):
+    if supplement != (version == SUPPLEMENT_VERSION):
+        raise WorkbookError("分析前补充表与分析后反馈表不能混用，请使用对应阶段的表格")
+    if version not in ("1", TEMPLATE_VERSION, SUPPLEMENT_VERSION):
         raise WorkbookError(f"不支持的模板版本：{version}。请下载最新缺陷反馈表后重新填写")
     if not batch_id:
         raise WorkbookError("反馈工作簿缺少批次标识，请使用本轮下载的缺陷反馈表")
     sheet = book[DATA_SHEET]
     headers = [_cell_text(cell) for cell in sheet[1]]
-    visible_headers = VISIBLE_HEADERS if version == TEMPLATE_VERSION else VISIBLE_HEADERS[:-1]
+    visible_headers = VISIBLE_HEADERS[:-1] if version == "1" else VISIBLE_HEADERS
+    if supplement:
+        visible_headers = (*VISIBLE_HEADERS[:7], SUPPLEMENT_HEADER, IMAGE_HEADER)
     required = (*visible_headers, *HIDDEN_HEADERS)
     missing = [name for name in required if name not in headers]
     if missing:
@@ -255,7 +273,7 @@ def _parse_workbook(book: WorkbookType, archive: ZipFile) -> ParsedWorkbook:
         defect_id = _cell_text(cells[index["defectId"] - 1])
         attempt_id = _cell_text(cells[index["attemptId"] - 1])
         digest = _cell_text(cells[index["digest"] - 1])
-        feedback = _cell_text(cells[index[FEEDBACK_HEADER] - 1]).strip()
+        feedback = _cell_text(cells[index[SUPPLEMENT_HEADER if supplement else FEEDBACK_HEADER] - 1]).strip()
         image_text = _cell_text(cells[column - 1]).strip() if IMAGE_HEADER in index else ""
         link = links.get(f"{get_column_letter(column)}{row_no}")
         if link and image_text and "\n" not in image_text and not image_text.lower().startswith(("http://", "https://")):
@@ -339,7 +357,7 @@ def _collect_rows(root: Path) -> list[dict[str, str]]:
             "result": "续跑失败，待重试" if retry else _result_text(current, snapshot_note),
             "analysis": retry.get("reason") or _analysis_text(current, snapshot_note),
             "needInfo": _need_info(current),
-            "previousFeedback": previous.get(defect_id, ""),
+            "previousFeedback": previous.get(defect_id, getattr(ticket, "preAnalysisSupplement", None) or ""),
             "currentFeedback": retry.get("text", ""),
             "images": "\n".join(retry.get("images", [])),
             "attemptId": attempt_id,

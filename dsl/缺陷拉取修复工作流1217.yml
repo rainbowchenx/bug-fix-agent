@@ -1,5 +1,5 @@
 app:
-  description: 拉取缺陷 → 初筛 → 缺陷修复；反馈续跑跳过拉取与初筛
+  description: 拉取缺陷 → 初筛 → 可选 Excel 补充 → 缺陷修复；反馈续跑跳过拉取与初筛
   icon: None
   icon_background: ''
   icon_type: emoji
@@ -156,12 +156,77 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: local-agent
-        targetType: end
-      id: 1012-source-1014-target
+        targetType: if-else
+      id: 1012-source-1030-target
       selected: false
       source: '1012'
-      sourceHandle: source
+      sourceHandle: 'source'
+      target: '1030'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: end
+      id: 1030-false-1014-target
+      selected: false
+      source: '1030'
+      sourceHandle: 'false'
       target: '1014'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: human-input
+      id: 1030-true-1031-target
+      selected: false
+      source: '1030'
+      sourceHandle: 'true'
+      target: '1031'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: human-input
+        targetType: code
+      id: 1031-proceed-1032-target
+      selected: false
+      source: '1031'
+      sourceHandle: 'proceed'
+      target: '1032'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: local-agent
+      id: 1032-source-1033-target
+      selected: false
+      source: '1032'
+      sourceHandle: 'source'
+      target: '1033'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: local-agent
+        targetType: end
+      id: 1033-source-1034-target
+      selected: false
+      source: '1033'
+      sourceHandle: 'source'
+      target: '1034'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -212,10 +277,11 @@ workflow:
         type: start
         variables:
         - default: run
-          hint: 基础设置。首次运行=拉取并分析；反馈续跑=按反馈表继续原批次
+          hint: run 首次运行；continue 补充表校验失败或等待超时后重新继续；resume 分析后反馈续跑
           label: 基础设置 / 模式
           options:
           - run
+          - continue
           - resume
           placeholder: ''
           required: true
@@ -241,6 +307,14 @@ workflow:
           required: false
           type: checkbox
           variable: apply_fix
+        - default: ''
+          hint: 拉取并初筛完成后暂停，填写本地 Excel 并保存，点击继续后开始分析全部选中票
+          label: 首次运行 / 分析前补充缺陷信息
+          options: []
+          placeholder: ''
+          required: false
+          type: checkbox
+          variable: supplement_before_analysis
         - default: ''
           hint: 首次运行必填；反馈续跑可留空
           label: 首次运行 / 缺陷单项目编号
@@ -303,8 +377,8 @@ workflow:
           type: select
           variable: defectStatus
         - default: ''
-          hint: 仅反馈续跑需要。填写本机已保存的反馈表路径。表内 H 列写文字，I 列粘贴截图或填写图片路径、直链，每票最多 3 张
-          label: 反馈续跑 / 缺陷反馈表
+          hint: resume 填分析后的反馈表路径。continue 填待补充批次编号，平台读取原地保存的补充表，仓型和授权须与首跑一致
+          label: 重试 / 补充批次编号或反馈表路径
           options: []
           placeholder: E:/work/缺陷反馈表.xlsx
           required: false
@@ -408,6 +482,7 @@ workflow:
               cartography_profile: str = "",
               feedback_file: str = "",
               repair_skill: str = "",
+              supplement_before_analysis: bool = False,
           ) -> dict:
               """按 mode 组装 graph.py 认的参数 JSON。
 
@@ -509,6 +584,14 @@ workflow:
                   "repair_skill": norm_path(repair_skill),
               }
               params["apply_fix"] = flag(apply_fix)
+              if choose == "continue":
+                  token = text(feedback_file)
+                  if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+                      raise ValueError("请填写等待提示中的 32 位补充批次编号")
+                  params["supplement_id"] = token
+                  params["supplement_before_analysis"] = True
+              elif flag(supplement_before_analysis):
+                  params["supplement_before_analysis"] = True
               params = {k: v for k, v in params.items() if v not in ("", None, [])}
               return {
                   "result": json.dumps(params, ensure_ascii=False),
@@ -545,6 +628,9 @@ workflow:
           - apply_fix
           value_type: boolean
           variable: apply_fix
+        - value_selector: ['1001', supplement_before_analysis]
+          value_type: boolean
+          variable: supplement_before_analysis
         - value_selector:
           - '1001'
           - cartography_profile
@@ -642,7 +728,7 @@ workflow:
         input_files: []
         selected: false
         structured_output_enabled: false
-        title: 缺陷修复（首轮）
+        title: 首轮分析或生成补充表
         type: local-agent
       height: 108
       id: '1012'
@@ -665,7 +751,7 @@ workflow:
         input_files: []
         selected: false
         structured_output_enabled: false
-        title: 缺陷修复（续跑）
+        title: 缺陷修复（补充重试 / 反馈续跑）
         type: local-agent
       height: 108
       id: '1013'
@@ -698,10 +784,10 @@ workflow:
       height: 140
       id: '1014'
       position:
-        x: 2454
+        x: 2730
         y: 303.76666666666665
       positionAbsolute:
-        x: 2454
+        x: 2730
         y: 303.76666666666665
       selected: false
       sourcePosition: right
@@ -783,6 +869,154 @@ workflow:
       positionAbsolute:
         x: 515
         y: 230
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 等待分析前补充？
+        type: if-else
+        cases:
+        - case_id: 'true'
+          id: 'true'
+          logical_operator: and
+          conditions:
+          - comparison_operator: start with
+            id: d38b5ebf-242d-4754-8c93-cf074f5443da
+            value: 待补充批次
+            varType: string
+            variable_selector: ['1012', summary]
+        selected: false
+      height: 124
+      id: '1030'
+      position:
+        x: 2420
+        y: 285
+      positionAbsolute:
+        x: 2420
+        y: 285
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 补充缺陷信息
+        type: human-input
+        delivery_methods:
+        - id: 86fb9693-293b-4213-81d3-571b981dfbbc
+          type: webapp
+          enabled: true
+        form_content: |
+          ### 分析前补充缺陷信息
+
+          {{#1012.summary#}}
+
+          在原表黄色 H 列填写业务背景、复现步骤或预期，I 列可补充图片。请原地保存并关闭文件，再点击「继续」。留空的缺陷也会分析。
+        inputs: []
+        user_actions:
+        - id: proceed
+          title: 继续
+          button_style: primary
+        timeout: 3
+        timeout_unit: day
+        selected: false
+      height: 170
+      id: '1031'
+      position:
+        x: 2730
+        y: 45
+      positionAbsolute:
+        x: 2730
+        y: 45
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 关联原始批次
+        type: code
+        code_language: python3
+        code: |
+          import json
+          import re
+
+          def main(original: str, summary: str) -> dict:
+              params = json.loads(original)
+              match = re.match(r"待补充批次 ([0-9a-f]{32})(?:\s|$)", summary.strip())
+              if not match or params.get("supplement_before_analysis") is not True:
+                  raise ValueError("无法关联待补充的原始批次")
+              params["supplement_id"] = match.group(1)
+              return {"result": json.dumps(params, ensure_ascii=False)}
+        outputs:
+          result:
+            children: null
+            type: string
+        variables:
+        - value_selector: ['1002', result]
+          value_type: string
+          variable: original
+        - value_selector: ['1012', summary]
+          value_type: string
+          variable: summary
+        selected: false
+      height: 64
+      id: '1032'
+      position:
+        x: 3040
+        y: 45
+      positionAbsolute:
+        x: 3040
+        y: 45
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 缺陷修复（补充后首轮）
+        type: local-agent
+        agent_id: 4f2f6f89-fdbe-4615-b434-ecfee5877f1a
+        agent_name: 【框架】缺陷分析修复agent-1124
+        context: '{{#1032.result#}}'
+        goal: 缺陷分析修复
+        input_files: []
+        structured_output_enabled: false
+        selected: false
+      height: 108
+      id: '1033'
+      position:
+        x: 3350
+        y: 45
+      positionAbsolute:
+        x: 3350
+        y: 45
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 结束（补充后首轮）
+        type: end
+        outputs:
+        - value_selector: ['1033', summary]
+          value_type: string
+          variable: summary
+        - value_selector: ['1033', output_files]
+          value_type: array[object]
+          variable: output_files
+        selected: false
+      height: 140
+      id: '1034'
+      position:
+        x: 3660
+        y: 45
+      positionAbsolute:
+        x: 3660
+        y: 45
       selected: false
       sourcePosition: right
       targetPosition: left

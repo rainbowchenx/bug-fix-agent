@@ -104,7 +104,7 @@ def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: I
     if revision and (revision.questionAnswers or revision.feedbackText.strip() or revision.observed
                      or revision.expected or revision.steps or revision.attachments):
         return []
-    fields = (ticket.title, ticket.observed, ticket.expected, ticket.steps,
+    fields = (ticket.title, ticket.observed, ticket.expected, ticket.steps, ticket.preAnalysisSupplement,
               ticket.sourceDocument.description if ticket.sourceDocument else None)
     placeholders = {"", "-", "--", "无", "暂无", "待补充", "问题待补充", "n/a", "null"}
     if not ticket.attachmentRefs and all((value or "").strip().casefold() in placeholders for value in fields):

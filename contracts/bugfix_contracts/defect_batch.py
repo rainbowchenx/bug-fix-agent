@@ -97,6 +97,7 @@ class BatchTicket(BaseModel):
     observed: Optional[str] = None
     expected: Optional[str] = None
     steps: Optional[str] = None
+    preAnalysisSupplement: Optional[str] = None
     status: Optional[str] = None
     severity: Optional[str] = None
     revisionId: Optional[str] = None

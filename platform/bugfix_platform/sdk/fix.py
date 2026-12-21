@@ -626,9 +626,11 @@ def _parse_semantic_review(texts: list[str], line_refs: dict[str, str] | None = 
 
 
 def _ticket_goal(ticket: BatchTicket) -> str:
+    supplement = f"Additional user context before analysis: {ticket.preAnalysisSupplement}\n" if ticket.preAnalysisSupplement else ""
     return (
         f"defectId: {ticket.defectId}\ntitle: {ticket.title}\n"
         f"observed: {ticket.observed or ''}\nsteps: {ticket.steps or ''}\n"
+        f"{supplement}"
         f"expected ({ticket.inputQuality.expectedRelevance}): {ticket.expected or ''}\n"
         f"acceptance target: {acceptance_target(ticket)}\n{acceptance_guidance(ticket)}"
     )

@@ -38,6 +38,7 @@ work_dir             否          业务代码根；缺省用 runner 的 cwd。e
                                   可传多个指定 Git 仓路径数组
 cartography_profile  否          强烈建议给；缺省 unknown 会明显降质
 fix_branch           否          本次调查和修复的基线分支，仅首跑指定
+supplement_before_analysis 否    首跑先生成缺陷补充表并等待继续
 ticket_ids           否          可选票号数组，留空时首跑全部，续跑按新反馈选择
 apply_fix            否          默认关（只出方案不改码）
 artifact_dir         否          产物目录；缺省 <work_dir>/.bugfix-runs/<时间戳>
@@ -124,6 +125,8 @@ _RUN_KEYS = _COMMON_KEYS | frozenset(
         "posture",
         "cartography_profile",
         "fix_branch",
+        "supplement_before_analysis",
+        "supplement_id",
         "ticket_ids",
     }
 )
@@ -505,7 +508,13 @@ def _validate(params: dict[str, Any]) -> None:
         if ids:
             params["ticket_ids"] = ids
         db = params.get("defect_batch")
-        if not isinstance(db, str) or not db or not Path(db).is_file():
+        if "supplement_id" in params and (
+            params.get("supplement_before_analysis") is not True
+            or not isinstance(params["supplement_id"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", params["supplement_id"])
+        ):
+            problems.append("继续需要原补充批次的 supplement_id 和补充开关")
+        if not isinstance(db, str) or not db or ("supplement_id" not in params and not Path(db).is_file()):
             problems.append("defect_batch 必须指向已有的 defect-batch JSON")
         if isinstance(wd, str) and not Path(wd).is_dir():
             problems.append(f"work_dir 不是目录：{wd}")
@@ -521,7 +530,7 @@ def _validate(params: dict[str, Any]) -> None:
         problems.append(f"参数文件里有无法识别的字段（拼错了？）：{sorted(unknown)}")
     if "trace_mode" in params and params["trace_mode"] not in ("off", "summary", "detailed"):
         problems.append("trace_mode 必须是 off、summary 或 detailed")
-    for key in ("project_integrations", "apply_fix"):
+    for key in ("project_integrations", "apply_fix", "supplement_before_analysis"):
         if key in params and not isinstance(params[key], bool):
             problems.append(f"{key} 必须是布尔值")
     if "agent3_max_turns" in params:
@@ -733,6 +742,22 @@ def run_workflow(state: NexasState) -> dict[str, Any]:
     except Exception as err:  # noqa: BLE001
         return _failure(f"参数校验失败（{params_origin}）：\n{err}")
 
+    if params.get("supplement_before_analysis"):
+        from bugfix_platform.sdk.fix import apply_fix_from_env
+
+        # Bind the effective authorization even when the caller relies on the environment.
+        params["apply_fix"] = apply_fix_from_env(params.get("apply_fix"))
+    if params.get("supplement_before_analysis") and not params.get("supplement_id"):
+        from bugfix_platform.workflow.supplement import prepare_supplement
+
+        try:
+            token, book = prepare_supplement(Path(_work_dir_root(params)).resolve(), params)
+            _publish_files([(book, book.name)])
+            summary = f"待补充批次 {token}\n请打开本地文件，填写后保存并关闭：\n{book}"
+            return {"ok": True, "summary": summary, "result": summary}
+        except Exception as err:
+            return _failure(f"生成缺陷补充表失败：{err}")
+
     try:
         problems = _preflight_workspace(params)
     except Exception as err:  # noqa: BLE001 — 检查自身出错要看得见，不能静默放行
@@ -870,11 +895,17 @@ def _execute(params: dict[str, Any]):
         )
 
     work_dir = _work_dir_root(params)
-    root = _resolve_artifact_dir(params, for_resume=False)
+    if params.get("supplement_id"):
+        from bugfix_platform.workflow.supplement import consume_supplement
+
+        root, batch = consume_supplement(Path(work_dir).resolve(), params)
+    else:
+        root = _resolve_artifact_dir(params, for_resume=False)
+        batch = params["defect_batch"]
     result = run_three_agent_workflow(
         work_dir=params.get("work_dir") or _default_work_dir(),
         product_line=params.get("product_line"),
-        defect_batch=params["defect_batch"],
+        defect_batch=batch,
         posture=params.get("posture"),
         apply_fix=params.get("apply_fix"),
         cartography_profile=params.get("cartography_profile"),
@@ -937,20 +968,24 @@ def _publish_outputs(result: Any) -> None:
 
     报告同时走两条：下游要读，人也要下载。
     """
-    located = _nexas_shim()
-    if located is None:
-        return
-    shim, data_dir = located
     artifact_dir = getattr(result, "artifact_dir", None)
     if not artifact_dir:
         return
     root = Path(artifact_dir)
     if not root.is_dir():
         return
+    _publish_files(_publish_sources(root))
+
+
+def _publish_files(sources: list[tuple[Path, str]]) -> None:
+    located = _nexas_shim()
+    if located is None:
+        return
+    shim, data_dir = located
 
     outputs = Path(data_dir) / "outputs"
     published: list[str] = []
-    for source, name in _publish_sources(root):
+    for source, name in sources:
         try:
             outputs.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, outputs / name)

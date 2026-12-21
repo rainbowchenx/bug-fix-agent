@@ -1030,6 +1030,7 @@ def _build_prompt(
                 "defectId": t.defectId,
                 "sourceDocument": t.sourceDocument.model_dump() if t.sourceDocument else None,
                 "observed": t.observed, "expected": t.expected, "steps": t.steps,
+                **({"preAnalysisSupplement": t.preAnalysisSupplement} if t.preAnalysisSupplement else {}),
                 "title": t.title,
                 "pool": t.pool,
                 "inputQuality": t.inputQuality.model_dump(),

@@ -137,7 +137,9 @@ def test_dsl_inputs_and_end_nodes():
 
     path = next((GRAPH.parents[2] / "dsl").glob("*.yml"))
     nodes = {n["id"]: n["data"] for n in yaml.safe_load(path.read_text(encoding="utf-8"))["workflow"]["graph"]["nodes"]}
-    assert len(nodes["1001"]["variables"]) == 11
+    fields = {v["variable"]: v for v in nodes["1001"]["variables"]}
+    assert fields["supplement_before_analysis"]["type"] == "checkbox"
+    assert not fields["supplement_before_analysis"]["default"]
     for end, agent in [("1014", "1012"), ("1015", "1013")]:
         assert {v["variable"]: v["value_selector"] for v in nodes[end]["outputs"]} == {
             key: [agent, key] for key in ("summary", "output_files")
@@ -151,8 +153,26 @@ def test_dsl_inputs_and_end_nodes():
         work = "D:/app/web;D:/app/ui" if profile == "electron_node" else "D:/app"
         first = json.loads(env["main"](work_dir=work, cartography_profile=profile)["result"])
         assert first["apply_fix"] is False
+        assert not first.get("supplement_before_analysis")
         assert first["cartography_profile"] == profile
         resume = env["main"](mode="resume", work_dir=work, feedback_file="D:/反馈.xlsx")
         assert json.loads(resume["result"]) == {
             "action": "resume", "work_dir": first["work_dir"], "feedback_file": "D:/反馈.xlsx", "apply_fix": False,
         }
+    initial = env["main"](work_dir="D:/app", supplement_before_analysis=True)["result"]
+    assert json.loads(initial)["supplement_before_analysis"] is True
+    retry = env["main"](mode="continue", work_dir="D:/app", feedback_file="a" * 32)
+    assert json.loads(retry["result"]) == {**json.loads(initial), "supplement_id": "a" * 32}
+    assert nodes["1031"]["type"] == "human-input"
+    assert nodes["1031"]["user_actions"][0]["title"] == "继续"
+    exec(nodes["1032"]["code"], env)
+    result = env["main"](initial, "待补充批次 " + "a" * 32 + "\n本地路径")
+    assert json.loads(result["result"]) == {**json.loads(initial), "supplement_id": "a" * 32}
+    edges = yaml.safe_load(path.read_text(encoding="utf-8"))["workflow"]["graph"]["edges"]
+    routes = {(e["source"], e["sourceHandle"]): e["target"] for e in edges}
+    assert routes["1012", "source"] == "1030"
+    assert routes["1030", "false"] == "1014"
+    assert routes["1030", "true"] == "1031"
+    assert routes["1031", nodes["1031"]["user_actions"][0]["id"]] == "1032"
+    assert routes["1032", "source"] == "1033"
+    assert routes["1033", "source"] == "1034"
