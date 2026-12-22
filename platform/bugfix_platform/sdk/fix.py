@@ -59,6 +59,7 @@ class FixRequest:
     analysis_session_id: str | None = None
     review_diff: Callable[[], str] | None = None
     allow_independent_review: bool = True
+    read_only_libraries: list[dict] = field(default_factory=list)
     project_guidance: str = ""
 
 
@@ -178,7 +179,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     texts: list[str] = []
     usage = RepairUsage()
     progress = RepairProgress(usage, engineering_retry=bool(req.analysis.get("engineeringRetry")),
-                              libraries=req.analysis.get("readOnlyLibraries"))
+                              libraries=req.read_only_libraries)
 
     trace = open_recorder(
         req.artifact_dir,
@@ -889,7 +890,7 @@ def _build_fix_prompt(req: FixRequest) -> str:
             "logic flaw, reassess that path. Review the full final diff against every target.\n"
         )
     task += (
-        "Never edit node_modules, library bundles or component-libraries.json. Fix only proven local "
+        "Never edit node_modules or library bundles. Fix only proven local "
         "misuse. If the library itself is faulty, stop without a patch and report the evidence. "
         "Do not mask it with CSS overrides, upgrades or workarounds.\n"
     )

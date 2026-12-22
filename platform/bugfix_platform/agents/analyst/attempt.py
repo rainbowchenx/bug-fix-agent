@@ -220,6 +220,7 @@ def _with_local_attachments(ticket: BatchTicket, source: Path, work_dir: Path) -
 def _repair_targets(
     entry: dict[str, Any], analyzed_root: Path, source: Path, repos: tuple[Path, ...],
     evidence_paths: tuple[Path, ...] = (),
+    libraries: LibraryEvidence | None = None,
 ) -> tuple[Path, ...]:
     """Resolve workspace targets before mounting repos. Never break ties by candidate order."""
     candidates: dict[Path, set[Path]] = {}
@@ -253,7 +254,13 @@ def _repair_targets(
             base = (root / owner).resolve()
             if not base.is_relative_to(root) or not (root / path).resolve().is_relative_to(base):
                 raise ValueError(f"Repair target is outside the selected repository: {path}")
+        if libraries and libraries.protected(path):
+            if proposed:
+                raise ValueError("组件库产物只读，禁止修改")
+            continue  # A cited implementation is not an implied edit target.
         targets[path] = None
+    if paths and not targets:
+        raise ValueError("仅定位到只读组件库产物，缺少可修改的业务文件")
     return tuple(targets)
 
 
@@ -761,9 +768,7 @@ def _run_matched_ticket(
         )
         try:
             target_root = analyzed if inputs.batch and inputs.batch.fix_branch else source
-            targets = _repair_targets(entry, analyzed, target_root, repo_paths, evidence_paths)
-            if any(libraries.protected(p) for p in targets):
-                raise ValueError("组件库产物只读，禁止修改")
+            targets = _repair_targets(entry, analyzed, target_root, repo_paths, evidence_paths, libraries)
             if targets and (entry.get("proposedFix") or {}).get("targetFiles"):
                 entry["proposedFix"] = {**entry["proposedFix"], "targetFiles": [p.as_posix() for p in targets]}
             # A failed optional lead must not block an independent repair. Retry only
@@ -1274,8 +1279,6 @@ def _run_fix_loop(
         wt = Path(state["wt"])
         state["n"] += 1
         analysis = dict(entry)
-        if libraries and libraries.libraries:
-            analysis["readOnlyLibraries"] = libraries.libraries
         retry = state.pop("engineeringRetry", None)
         if retry:
             analysis["engineeringRetry"] = retry
@@ -1362,6 +1365,7 @@ def _run_fix_loop(
             return {"diff": "\n".join(diffs), "patchSet": collected}
 
         request = FixRequest(
+            read_only_libraries=libraries.libraries if libraries else [],
             allow_independent_review=not getattr(repair_usage, "independentReviews", 0),
             review_diff=lambda: collect_edit()["diff"],
             work_dir=work_dir,

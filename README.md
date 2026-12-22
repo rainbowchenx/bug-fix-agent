@@ -345,7 +345,7 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 
 一次启动即可无人值守运行。示例中的 `--apply-fix` 授权 Agent-3 在隔离分支改码。省略它会保留只分析模式。运行期间无需回答问题或选择技术方案。
 
-**内部组件库可选配置**。填写 [component-libraries.json](platform/bugfix_platform/component-libraries.json) 后重新打包，或在解压后的 `bugfix_platform/component-libraries.json` 中填写。业务工作区根目录下的 `.bugfix/component-libraries.json` 可单独覆盖平台名单。确认属于组件库的缺陷会标记为「组件库问题，待转交」，由业务人员转交维护团队。参见[配置示例与归因边界](docs/component-libraries.md)。
+**内部组件库归因**使用平台统一维护的 [component-libraries.json](platform/bugfix_platform/component-libraries.json)。业务仓无需配置，也无需固定组件库版本。确认属于组件库的缺陷会标记为「组件库问题，待转交」，由业务人员转交维护团队。参见[名单维护与归因边界](docs/component-libraries.md)。
 
 - **信息不足时只停当前票。** Agent-2 结合票面、附件和项目规则判断能否确定修复目标。缺少关键事实就记录缺口及影响，Agent-3 保留为 `needs_ticket_info`，其余票继续。仅缺少某个可选字段时仍可使用现有证据。后续补充事实可单独续跑。
 - **目标明确时直接改码。** Agent-3 选定一个符合项目约定的最小修复方案，通过证据和源码一致性检查后直接执行。每票分析和每次改码会话各有 1800 秒时限，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。分析的补查、重试、收尾和格式纠错共享截止时间。

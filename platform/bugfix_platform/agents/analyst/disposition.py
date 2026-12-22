@@ -64,14 +64,15 @@ def disposition_gap(entry: dict, ctx: TaskContext, ticket: BatchTicket, root: Pa
                               for c in conclusions):
         return "缺少经过当前源码验证的明确结论"
     cited = {ref for c in conclusions for ref in c.get("evidenceRefs") or []}
-    locations = set()
+    cited_locations = {}
     for ev in ctx.evidence:
         if (ev.evidenceId not in cited or ev.validity != "valid" or ev.category != "code_observation"
                 or not ev.path or ev.source not in {"read", "codegraph", "agent2"}):
             continue
         repo = ev.repoId or "."
         if (root / repo / ev.path).resolve().is_relative_to(root.resolve()):
-            locations.add((repo, ev.path))
+            cited_locations[ev.evidenceId] = (repo, ev.path)
+    locations = set(cited_locations.values())
     # Data can support a claim, but it cannot by itself establish how the application uses it.
     rules = {(repo, path) for repo, path in locations if Path(path).suffix.lower() in _RULE_SUFFIXES}
     code = {(repo, path) for repo, path in locations - rules
@@ -79,9 +80,22 @@ def disposition_gap(entry: dict, ctx: TaskContext, ticket: BatchTicket, root: Pa
     if not code:
         return "未引用可核验的本地实现或调用边界"
     if outcome == "outside_workspace" and blocker.get("kind") == "component_library":
-        if not libraries or not any(not libraries.protected(Path(repo) / path) for repo, path in code):
+        if not libraries:
+            return "缺少组件库调查记录"
+        callers = []
+        for i, candidate in enumerate((entry.get("localization") or {}).get("candidates") or [], 1):
+            location = (candidate.get("repoPath") or ".", candidate.get("path"))
+            if location not in code:
+                continue
+            file = Path(*location)
+            eid = candidate.get("evidenceId") if candidate.get("snippetSource") == "verified_agent2" else (
+                f"read-{ticket.defectId}-{i}"
+            )
+            if cited_locations.get(eid) == location and not libraries.protected(file) and candidate.get("snippet"):
+                callers.append((file, candidate["snippet"]))
+        if not callers:
             return "需引用组件库之外的业务调用位置"
-        return libraries.validate(blocker)
+        return libraries.validate(blocker, callers)
     if outcome == "outside_workspace" and blocker.get("kind") != "outside_workspace":
         return "未明确当前工作区与外部组件的职责边界"
     if outcome != "no_change_needed":

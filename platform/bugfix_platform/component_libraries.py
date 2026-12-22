@@ -34,12 +34,9 @@ def _manifest(root: Path, path: Path) -> dict:
     return data
 
 
-def _load(source: Path) -> list[dict]:
-    config = source / ".bugfix" / DEFAULT_CONFIG.name
+def _load() -> list[dict]:
     try:
-        if not config.exists():
-            config = DEFAULT_CONFIG
-        raw = json.loads(_text(source if config != DEFAULT_CONFIG else config.parent, config, 65536))
+        raw = json.loads(_text(DEFAULT_CONFIG.parent.resolve(), DEFAULT_CONFIG, 65536))
         items = raw["libraries"]
         if not isinstance(items, list):
             raise ValueError
@@ -82,14 +79,24 @@ def _expected_version(root: Path, folder: Path, package: str) -> str:
         if parent == root:
             break
     manifest = _manifest(root, folder / "package.json")
-    return manifest.get("dependencies", {}).get(package) or manifest.get("devDependencies", {}).get(package, "")
+    spec = manifest.get("dependencies", {}).get(package) or manifest.get("devDependencies", {}).get(package, "")
+    return spec if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", spec) else ""
+
+
+def _version_info(root: Path, folder: Path, package: str, installed: str) -> dict:
+    # Lockfiles describe the checkout, not which releases users are allowed to install.
+    try:
+        expected = _expected_version(root, folder, package)
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError, RuntimeError):
+        expected = None
+    if not isinstance(expected, str) or not expected:
+        return {"versionStatus": "unknown"}
+    return {"versionStatus": "match" if expected == installed else "mismatch", "checkoutVersion": expected}
 
 
 def enforce_library_boundary(entry: dict) -> None:
     blocker = entry.get("blockers")
-    if isinstance(blocker, dict) and (blocker.get("kind") == "component_library"
-                                     or blocker.get("libraryRef") or blocker.get("libraryQuote")):
-        blocker["kind"] = "component_library"
+    if isinstance(blocker, dict) and blocker.get("kind") == "component_library":
         entry.update(outcome="outside_workspace", proposedFix=None, patch=None)
 
 
@@ -101,8 +108,7 @@ def _asset(path: Path, libraries: list[dict]) -> dict | None:
 
 
 def protected_path(path: Path, libraries: list[dict]) -> bool:
-    return ("node_modules" in path.as_posix().casefold().split("/")
-            or path.name.casefold() == DEFAULT_CONFIG.name or bool(_asset(path, libraries)))
+    return "node_modules" in path.as_posix().casefold().split("/") or bool(_asset(path, libraries))
 
 
 class LibraryEvidence:
@@ -110,8 +116,14 @@ class LibraryEvidence:
         self.source = source.resolve()
         self.checkout = checkout.resolve()
         self.repos = repos
-        self.libraries = _load(self.source)
+        self.libraries = _load()
         self.reads: dict[str, dict] = {}
+
+    def hints(self) -> str:
+        return " | ".join(
+            ", ".join([*(lib["packages"] or [lib["name"]]), *lib["componentPrefixes"], *lib["umdGlobals"]])
+            for lib in self.libraries
+        )
 
     def protected(self, path: Path) -> bool:
         return protected_path(path, self.libraries)
@@ -143,14 +155,15 @@ class LibraryEvidence:
                 if manifest.get("name") != package or not isinstance(version, str) or not version:
                     raise ValueError
                 info = {"name": library["name"], "format": "npm", "package": package, "version": version}
+                info.update(_version_info(self.checkout, self.checkout / folder, package, version))
                 if relative == Path(package) / "package.json":
                     return info, json.dumps({k: manifest.get(k) for k in ("main", "module", "style", "exports")})
-                if version != _expected_version(self.checkout, self.checkout / folder, package):
-                    raise ValueError
                 return info, _text(base, self.source / path, 16 * 1024 * 1024)
         raise ValueError
 
     def read(self, path: str, find: str = "") -> dict:
+        if path == "" and isinstance(find, str):
+            return {"hints": [lib for lib in self.libraries if find.casefold() in str(lib).casefold()]}
         try:
             file = _relative(path)
             if file.suffix.lower() not in _SOURCE and file.name != "package.json":
@@ -167,9 +180,26 @@ class LibraryEvidence:
                 result["libraryRef"] = ref
             return result
         except (OSError, ValueError, AttributeError, TypeError, RecursionError, RuntimeError):
-            return {"error": "Unavailable library file or unverified version. Do not infer ownership."}
+            return {"error": "Unavailable library file. Do not infer ownership."}
 
-    def validate(self, blocker: dict) -> str:
+    def _linked(self, read: dict, callers: list[tuple[Path, str]]) -> bool:
+        path = Path(read["path"])
+        if read["format"] == "npm":
+            folder = Path(*path.parts[:path.parts.index("node_modules")])
+            pattern = re.compile(
+                r"""(?:\bfrom\s*|\b(?:import|require|require\.resolve)\s*\(?\s*)['"`]"""
+                + re.escape(read["package"]) + r"""(?=['"`/])"""
+            )
+            return any(file.is_relative_to(folder) and pattern.search(text) for file, text in callers)
+        lib = _asset(path, self.libraries)
+        # A JS registration can establish the origin of a sibling stylesheet.
+        # Dots delimit JS properties (window.HuiIntl.Select), but belong to asset filenames.
+        markers = [r"(?<![\w$])" + re.escape(name) + r"(?![\w$])" for name in lib["umdGlobals"]]
+        for asset in lib["umdFiles"]:
+            markers.append(r"(?<![\w.-])" + re.escape(asset.removeprefix("src/")) + r"(?![\w.-])")
+        return any(re.search(marker, text) for _, text in callers for marker in markers)
+
+    def validate(self, blocker: dict, callers: list[tuple[Path, str]]) -> str:
         ref = blocker.get("libraryRef")
         read = self.reads.get(ref) if isinstance(ref, str) else None
         quote = blocker.get("libraryQuote")
@@ -182,7 +212,13 @@ class LibraryEvidence:
                 return "组件库实现已改变，需重新核实"
         except (OSError, ValueError, AttributeError, TypeError, RecursionError, RuntimeError):
             return "当前无法核实组件库实现或版本"
+        if read.get("versionStatus") == "mismatch":
+            return (f"{read['package']} 已安装 {read['version']}，分析分支声明 {read['checkoutVersion']}，"
+                    "当前实现仅供排查，需核实故障环境实际加载的版本")
+        if not self._linked(read, callers):
+            return "需在结论中引用可核验的业务导入、注册或加载代码，将实际调用与该组件库关联"
         package = f" {read['package']}@{read['version']}" if "package" in read else ""
-        label = f"{read['name']} ({read['format']}{package}) · {read['path']}"
+        note = "，分析分支版本未核实" if read.get("versionStatus") == "unknown" else ""
+        label = f"{read['name']} ({read['format']}{package}{note}) · {read['path']}"
         blocker["detail"] = f"{label}\n{blocker['detail']}"
         return ""
