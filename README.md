@@ -345,6 +345,8 @@ bugfix-platform run --defect-batch ./batch.json --work-dir ./repos \
 
 一次启动即可无人值守运行。示例中的 `--apply-fix` 授权 Agent-3 在隔离分支改码。省略它会保留只分析模式。运行期间无需回答问题或选择技术方案。
 
+**内部组件库可选配置**。填写 [component-libraries.json](platform/bugfix_platform/component-libraries.json) 后重新打包，或在解压后的 `bugfix_platform/component-libraries.json` 中填写。业务工作区根目录下的 `.bugfix/component-libraries.json` 可单独覆盖平台名单。确认属于组件库的缺陷会标记为「组件库问题，待转交」，由业务人员转交维护团队。参见[配置示例与归因边界](docs/component-libraries.md)。
+
 - **信息不足时只停当前票。** Agent-2 结合票面、附件和项目规则判断能否确定修复目标。缺少关键事实就记录缺口及影响，Agent-3 保留为 `needs_ticket_info`，其余票继续。仅缺少某个可选字段时仍可使用现有证据。后续补充事实可单独续跑。
 - **目标明确时直接改码。** Agent-3 选定一个符合项目约定的最小修复方案，通过证据和源码一致性检查后直接执行。每票分析和每次改码会话各有 1800 秒时限，可分别用 `BUGFIX_ANALYZE_TIMEOUT_SECONDS` 和 `BUGFIX_FIX_TIMEOUT_SECONDS` 调整。分析的补查、重试、收尾和格式纠错共享截止时间。
 - **验证使用业务仓现有环境。** 业务侧负责提前装好依赖，保证命令可执行。平台发现仓根和声明的 workspace 子包，按改动范围运行[适用检查](docs/contracts/v0.1/code-knowledge.md#verifycommands)。可在业务仓提供一次性 `test:bugfix` 脚本，例如 `vitest run`。平台不会为验证安装依赖或启动应用。授权改码且允许 Shell 时，平台可用 Python 或 Node.js 脚本验证局部行为。改前和改后使用同一脚本，新增或变化的测试只记录改后结果。缺少环境时保留原因，原有工程门禁仍生效。仅在可信业务环境运行，Git 工作树隔离无法限制脚本的系统访问。

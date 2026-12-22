@@ -63,6 +63,8 @@ def _status(item: dict) -> tuple[int, str]:
     if outcome == "no_change_needed":
         return 2, _LABELS.get(reason, _LABELS[outcome])
     if outcome == "outside_workspace":
+        if reason == "component_library":
+            return 2, "组件库问题，待转交"
         return 2, _LABELS[outcome]
     if reason in {"duplicate", "excluded", "hard_reject", "security"}:
         return 3, _LABELS[reason]
@@ -114,6 +116,8 @@ def _details(item: dict, index: int, root: Path | None) -> str:
         field("反馈图片", f"累计 {len(images)} 张，本轮记录到读取 {read} 张")
     error = item.get("deliveryError")
     field("未交付原因", _ERRORS.get(error, error))
+    if blockers.get("kind") == "component_library":
+        field("组件库实现原文", blockers.get("libraryQuote"))
     if blockers.get("detail") and blockers["detail"] != error:
         field("判断依据" if group in {2, 3} else "当前情况", blockers["detail"])
     if group != 3:
@@ -233,6 +237,8 @@ def render_analysis_markdown(report: AnalysisReport, *, root: Path | None = None
 
 def _next_step(item: dict) -> str:
     outcome = item.get("outcome")
+    if (item.get("blockers") or {}).get("kind") == "component_library":
+        return "请将调用位置、组件实现和复现条件转交组件库维护团队"
     if item.get("repairShas") and not item.get("deliveryError"):
         return "请按验收建议做业务确认，确认前不要合并到业务主分支"
     if outcome in {"needs_ticket_info", "needs_design_input"}:
@@ -264,7 +270,8 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
     sections = ["\n".join(head)]
     attention = [
         item for item in tickets
-        if _status(item)[0] == 1 or item.get("outcome") in {
+        if _status(item)[0] == 1 or (item.get("blockers") or {}).get("kind") == "component_library"
+        or item.get("outcome") in {
             "needs_ticket_info", "needs_design_input", "other_blocked", "needs_test_env",
         }
     ]

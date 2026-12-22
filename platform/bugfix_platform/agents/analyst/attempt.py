@@ -21,6 +21,7 @@ from bugfix_platform.agents.analyst.batch_worktree import BatchJoinError, BatchS
 from bugfix_platform.agents.analyst.commit_message import normalize_commit_message
 from bugfix_platform.agents.analyst.context import build_task_context
 from bugfix_platform.agents.analyst.disposition import NO_EDIT, disposition_gap
+from bugfix_platform.component_libraries import LibraryEvidence, enforce_library_boundary
 from bugfix_platform.agents.analyst.evidence import placeholder_warning, validate_edit_decision
 from bugfix_platform.agents.analyst.feedback import classify_patch_state
 from bugfix_platform.agents.analyst.loop import assertion_removal_warning, retry_diagnostics, run_ticket, semantic_review
@@ -294,6 +295,7 @@ def _run_matched_ticket(
     source_root = Path(inputs.source_dir or inputs.work_dir)
     match_by_id, code_knowledge = inputs.matches, inputs.knowledge
     repo_paths = tuple(Path(repo.path) for repo in code_knowledge.repoRoots) or (Path("."),)
+    libraries = LibraryEvidence(source_root, Path(work_dir), repo_paths)
     runner, injected = inputs.runner, inputs.injected
     want_fix, fixer, fix_skills = inputs.want_fix, inputs.fixer, inputs.fix_skills
     mounted = inputs.batch.repos if inputs.batch and inputs.batch.root == Path(work_dir) else ()
@@ -423,6 +425,7 @@ def _run_matched_ticket(
         analyze_max_turns = turn_budget.remaining
         request = AnalyzeRequest(
             work_dir=work_dir,
+            library_evidence=libraries,
             max_turns=min(8, analyze_max_turns) if ticket.pool == "needs_info" else analyze_max_turns,
             turn_budget=turn_budget,
             ticket=_with_local_attachments(ticket, source_root, Path(work_dir)),
@@ -473,6 +476,7 @@ def _run_matched_ticket(
                 entry["blockers"] = {"kind": "other_blocked", "detail": result.detail or "补查未完成"}
                 break
             entry = {"defectId": ticket.defectId, "ticket": slice_ticket(ticket), **routed, **result.payload}
+            enforce_library_boundary(entry)
             if prior_format:
                 latest = result.format_repair_usage or {}
                 entry["formatRepairUsage"] = {
@@ -496,7 +500,7 @@ def _run_matched_ticket(
             # Bind a copy so candidate aliases are resolved only once in the final record.
             candidate = deepcopy(entry)
             checked, _ = _bind_current(candidate, drifted_flag=False)
-            gap = disposition_gap(candidate, checked, ticket, Path(work_dir))
+            gap = disposition_gap(candidate, checked, ticket, Path(work_dir), libraries)
             if not gap:
                 break
             request = replace(
@@ -574,6 +578,7 @@ def _run_matched_ticket(
             close = runner(
                 AnalyzeRequest(
                     work_dir=work_dir,
+                    library_evidence=libraries,
                     max_turns=2,
                     turn_budget=turn_budget,
                     ticket=ticket,
@@ -687,6 +692,7 @@ def _run_matched_ticket(
                 "analysisIncomplete": bool(conv.analysisIncomplete or conv.needsClosingPass),
             }
         )
+    enforce_library_boundary(entry)
     if entry.get("outcome") in NO_EDIT:
         entry.update(patch=None, proposedFix=None)
         if (checkout.join_error or drifted or budget_stopped or turn_budget.cost_exhausted
@@ -697,7 +703,7 @@ def _run_matched_ticket(
             entry["analysisStatus"] = "incomplete"
             fallback = "other_blocked"
         else:
-            gap = disposition_gap(entry, ctx, ticket, Path(work_dir))
+            gap = disposition_gap(entry, ctx, ticket, Path(work_dir), libraries)
             fallback = "unlocalized"
         if gap:
             entry.update(outcome=fallback, blockers={"kind": fallback, "detail": gap}, confidence="low")
@@ -714,6 +720,8 @@ def _run_matched_ticket(
                      blockers={"kind": "needs_ticket_info", "detail": gap, "missingInfo": [gap]})
     decision = _decision_from_entry(entry, ctx)
     gate_errors = validate_edit_decision(ctx, decision)
+    if any(libraries.protected(Path(p)) for p in (entry.get("proposedFix") or {}).get("targetFiles") or []):
+        gate_errors = [*gate_errors, "组件库产物只读，禁止修改"]
     if drifted:
         gate_errors = list(gate_errors) + ["source changed after analyze"]
     if warning := placeholder_warning(decision):
@@ -754,6 +762,8 @@ def _run_matched_ticket(
         try:
             target_root = analyzed if inputs.batch and inputs.batch.fix_branch else source
             targets = _repair_targets(entry, analyzed, target_root, repo_paths, evidence_paths)
+            if any(libraries.protected(p) for p in targets):
+                raise ValueError("组件库产物只读，禁止修改")
             if targets and (entry.get("proposedFix") or {}).get("targetFiles"):
                 entry["proposedFix"] = {**entry["proposedFix"], "targetFiles": [p.as_posix() for p in targets]}
             # A failed optional lead must not block an independent repair. Retry only
@@ -833,6 +843,7 @@ def _run_matched_ticket(
                     turn_budget=turn_budget, parent_attempt_id=parent_attempt,
                     previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
                     targets=targets, source_dir=str(source), knowledge=code_knowledge, probe_cache=inputs.probe_cache,
+                    libraries=libraries,
                     project_guidance=inputs.project_guidance,
                 )
                 snapshot = edit_snapshot
@@ -1197,6 +1208,7 @@ def _run_fix_loop(
     knowledge: CodeKnowledge | None = None,
     probe_cache: dict | None = None,
     project_guidance: str = "",
+    libraries: LibraryEvidence | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
     repair_usage: SdkUsage | None = None
@@ -1262,6 +1274,8 @@ def _run_fix_loop(
         wt = Path(state["wt"])
         state["n"] += 1
         analysis = dict(entry)
+        if libraries and libraries.libraries:
+            analysis["readOnlyLibraries"] = libraries.libraries
         retry = state.pop("engineeringRetry", None)
         if retry:
             analysis["engineeringRetry"] = retry
@@ -1390,6 +1404,11 @@ def _run_fix_loop(
         return collected
 
     def review(_diff: str, _ctx: TaskContext, _decision: EditDecision) -> dict[str, str]:
+        if libraries and last_collected and any(
+            libraries.protected(Path(item.repoId) / path)
+            for item in last_collected.patches for path in (item.path, item.fromPath) if path
+        ):
+            return {"status": "not_executed", "text": "补丁涉及只读组件库产物，禁止交付"}
         if not last_payload.get("_ok"):
             return {"status": "not_executed", "text": str(last_payload.get("_detail") or "SDK fix failed")}
         if batch and targets:

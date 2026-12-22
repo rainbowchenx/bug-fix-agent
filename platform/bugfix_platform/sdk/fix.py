@@ -177,7 +177,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     system_prompt += project_guidance_addon(req.project_guidance)
     texts: list[str] = []
     usage = RepairUsage()
-    progress = RepairProgress(usage, engineering_retry=bool(req.analysis.get("engineeringRetry")))
+    progress = RepairProgress(usage, engineering_retry=bool(req.analysis.get("engineeringRetry")),
+                              libraries=req.analysis.get("readOnlyLibraries"))
 
     trace = open_recorder(
         req.artifact_dir,
@@ -887,6 +888,11 @@ def _build_fix_prompt(req: FixRequest) -> str:
             "errors inspect directly related declarations as needed. If a diagnostic exposes a "
             "logic flaw, reassess that path. Review the full final diff against every target.\n"
         )
+    task += (
+        "Never edit node_modules, library bundles or component-libraries.json. Fix only proven local "
+        "misuse. If the library itself is faulty, stop without a patch and report the evidence. "
+        "Do not mask it with CSS overrides, upgrades or workarounds.\n"
+    )
     check = (analysis.get("suggestedVerify") or {}).get("behavior") or {}
     if (analysis.get("localCheckOptions") or analysis.get("temporaryProbePath")) and (
         t.intent == "logic" or check.get("triggerStatus") == "needs_probe"

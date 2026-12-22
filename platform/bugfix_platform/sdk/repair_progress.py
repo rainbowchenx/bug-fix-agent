@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 from bugfix_contracts.analysis_report import RepairUsage
+from bugfix_platform.component_libraries import protected_path
 from bugfix_platform.sdk.shell import is_shell_tool, shell_command
 
 
@@ -32,8 +34,9 @@ def _investigation(event: dict) -> str | None:
 
 
 class RepairProgress:
-    def __init__(self, usage: RepairUsage, *, engineering_retry: bool = False):
+    def __init__(self, usage: RepairUsage, *, engineering_retry: bool = False, libraries: list[dict] | None = None):
         self.usage = usage
+        self.libraries = libraries or []
         self.engineering_retry = engineering_retry
         self.streak = 0
         self.history = 0
@@ -53,6 +56,13 @@ class RepairProgress:
         }
 
     async def before(self, event: dict, _id: str | None, _context: Any) -> dict:
+        if event.get("tool_name") in {"Edit", "Write", "MultiEdit"}:
+            path = (event.get("tool_input") or {}).get("file_path")
+            if isinstance(path, str) and protected_path(Path(path), self.libraries):
+                return {"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "组件库产物及配置只读，请报告归属证据，禁止改写。",
+                }}
         key = _investigation(event)
         if key and key in self.repeated:
             self.usage.duplicateInvestigationsBlocked += 1

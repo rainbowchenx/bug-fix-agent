@@ -8,6 +8,7 @@ from pathlib import Path
 
 from bugfix_contracts.defect_batch import BatchTicket
 from bugfix_contracts.repair import TaskContext
+from bugfix_platform.component_libraries import LibraryEvidence
 
 # The two legacy outcomes must not become shortcuts around the same checks.
 NO_EDIT = {"outside_workspace", "no_change_needed", "not_code", "config_or_dependency"}
@@ -40,7 +41,8 @@ def _has_fix_commit(root: Path, detail: str, locations: set[tuple[str, str]]) ->
     return False
 
 
-def disposition_gap(entry: dict, ctx: TaskContext, ticket: BatchTicket, root: Path) -> str:
+def disposition_gap(entry: dict, ctx: TaskContext, ticket: BatchTicket, root: Path,
+                    libraries: LibraryEvidence | None = None) -> str:
     """Check evidence bindings. A real quotation alone cannot establish causality."""
     outcome = entry.get("outcome")
     if outcome not in NO_EDIT:
@@ -76,6 +78,10 @@ def disposition_gap(entry: dict, ctx: TaskContext, ticket: BatchTicket, root: Pa
             if Path(path).suffix and Path(path).suffix.lower() not in _DATA_SUFFIXES}
     if not code:
         return "未引用可核验的本地实现或调用边界"
+    if outcome == "outside_workspace" and blocker.get("kind") == "component_library":
+        if not libraries or not any(not libraries.protected(Path(repo) / path) for repo, path in code):
+            return "需引用组件库之外的业务调用位置"
+        return libraries.validate(blocker)
     if outcome == "outside_workspace" and blocker.get("kind") != "outside_workspace":
         return "未明确当前工作区与外部组件的职责边界"
     if outcome != "no_change_needed":

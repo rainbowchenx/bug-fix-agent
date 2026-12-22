@@ -36,6 +36,8 @@ TicketOutcome = Literal[
 class TicketBlockers(BaseModel):
     kind: str = Field(min_length=1)
     detail: str = ""
+    libraryRef: Optional[str] = None
+    libraryQuote: Optional[str] = None
     missingInfo: Optional[list[str]] = None
     envNeeds: Optional[list[str]] = None
 

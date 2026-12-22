@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from bugfix_platform.component_libraries import LibraryEvidence
     from bugfix_platform.sdk.analyze_tools import AnalysisTools
 
 from pydantic import ValidationError
@@ -141,6 +142,7 @@ def prompt_investigation(packet: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 def evidence_server(
     name: str, references: dict[str, dict[str, Any]], tools: AnalysisTools, *, deferred: bool,
+    library_evidence: LibraryEvidence | None = None,
 ) -> Any:
     from claude_agent_sdk import create_sdk_mcp_server, tool
 
@@ -175,6 +177,15 @@ def evidence_server(
 
     enabled = [get] if deferred else []
     enabled.append(ranges)
+    if library_evidence and library_evidence.libraries:
+        @tool("library", "Read a configured npm or UMD source excerpt by path and literal search text.",
+              {"path": str, "find": str})
+        async def library(args: dict[str, Any]) -> dict[str, Any]:
+            result = library_evidence.read(args.get("path"), args.get("find", ""))
+            return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                    "is_error": "error" in result}
+
+        enabled.append(library)
     return create_sdk_mcp_server(name=name, tools=enabled)
 
 
