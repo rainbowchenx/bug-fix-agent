@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from bugfix_contracts.repair import VerificationRun
 from bugfix_platform.agents.analyst import run_analyst
 from bugfix_platform.agents.analyst.behavior import run_behavior_check
@@ -433,6 +435,53 @@ def test_missing_business_fact_stops_without_retry(tmp_path, monkeypatch):
     assert len(calls) == 1 and not ticket.repairShas
     assert ticket.outcome == "needs_ticket_info"
     assert "需确认单位" in ticket.blockers.detail
+
+
+@pytest.mark.parametrize("with_probe", [False, True])
+def test_same_partial_patch_needs_new_verified_behavior(tmp_path, monkeypatch, with_probe):
+    calls = []
+
+    def review(req, number):
+        if number == 1:
+            return {"targetCoverage": "partial", "semanticReview": "normal control not established"}
+        assert "coverageRetry" in req.analysis
+        if with_probe:
+            path = next(p for p in req.analysis["localCheckOptions"] if p.endswith(".py"))
+            (Path(req.worktree_path) / path).write_text(
+                SCRIPT.replace("Path(__file__).resolve().parents[1]", "Path.cwd()"), encoding="utf-8",
+            )
+        return {"targetCoverage": "covered"}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=FIXED, requests=calls, review=review, behavior={})
+    assert len(calls) == 2
+    if with_probe:
+        assert ticket.repairShas and ticket.suggestedVerify.behavior["result"] == "passed"
+    else:
+        assert not ticket.repairShas and ticket.diagnosticPatch
+        assert "同一补丁" in ticket.deliveryError
+
+
+@pytest.mark.parametrize("second", ["missing", "ready", "ambiguous"])
+def test_required_outcomes_are_frozen_across_edits(tmp_path, monkeypatch, second):
+    calls = []
+
+    def review(req, number):
+        assert req.analysis["acceptanceTargets"] == {"T1": "milliseconds", "T2": "zero input"}
+        results = [{"id": "T1", "status": "covered", "evidence": "return milliseconds"}]
+        if number == 1 or second != "missing":
+            status = "partial" if number == 1 else "missing_info" if second == "ambiguous" else "covered"
+            results.append({"id": "T2", "status": status, "evidence": "zero input contract"})
+        return {"targetCoverage": "covered", "targetResults": results}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=[WRONG, FIXED], requests=calls, review=review,
+                         behavior={"requiredOutcomes": ["milliseconds", "zero input"]})
+    assert bool(ticket.repairShas) == (second == "ready")
+    if second == "ready":
+        assert [item["target"] for item in ticket.suggestedVerify.targetResults] == ["milliseconds", "zero input"]
+    if second == "ambiguous":
+        assert len(calls) == 2 and ticket.outcome == "needs_ticket_info"
+    if second == "missing":
+        assert "T2" in ticket.deliveryError
 
 
 def test_lost_environment_cannot_clear_a_confirmed_failure(tmp_path, monkeypatch):

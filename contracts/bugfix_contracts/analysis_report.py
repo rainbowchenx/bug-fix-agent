@@ -118,6 +118,7 @@ class SuggestedVerify(BaseModel):
     executed: bool = False
     commands: list[dict[str, Any]] = Field(default_factory=list)
     behavior: dict[str, Any] = Field(default_factory=dict)
+    targetResults: list[dict[str, str]] = Field(default_factory=list)
     guidance: dict[str, Any] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
@@ -125,6 +126,8 @@ class SuggestedVerify(BaseModel):
         payload = handler(self)
         if not payload.get("behavior"):
             payload.pop("behavior", None)
+        if not payload.get("targetResults"):
+            payload.pop("targetResults", None)
         if not payload.get("guidance"):
             payload.pop("guidance", None)
         return payload
@@ -201,6 +204,10 @@ class SdkUsage(BaseModel):
 
 
 class RepairUsage(SdkUsage):
+    independentReviews: int = 0
+    investigationCalls: int = 0
+    investigationReminders: int = 0
+    duplicateInvestigationsBlocked: int = 0
     readCalls: int = 0
     grepGlobCalls: int = 0
     shellCalls: int = 0

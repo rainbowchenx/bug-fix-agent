@@ -242,7 +242,7 @@ def _behavior_plan(value: Any) -> dict[str, Any]:
     plan = {key: value[key] for key in (
         "trigger", "inputs", "action", "expected", "control", "observables", "method", "unavailableReason"
     ) if isinstance(value.get(key), str)}
-    for key in ("command", "scenarios"):
+    for key in ("command", "scenarios", "requiredOutcomes"):
         items = value.get(key)
         if isinstance(items, list) and all(isinstance(item, str) for item in items):
             plan[key] = items
@@ -937,6 +937,7 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
                 "method": {"type": "string"},
                 "command": {"type": "array", "items": {"type": "string"}},
                 "scenarios": {"type": "array", "items": {"type": "string"}},
+                "requiredOutcomes": {"type": "array", "items": {"type": "string"}},
                 "unavailableReason": {"type": "string"},
             },
         },
@@ -1345,6 +1346,9 @@ Document clues are not source evidence and cannot expand edit authorization.
 Summarize the trigger, causal link and outcome once. Reuse evidence IDs rather than
 repeating the same source or reasoning in notes, claims and steps. Skip broad history,
 alternative implementations and unrelated callers once the decisive path is established.
+In suggestedVerify.behavior.requiredOutcomes list each mandatory user-visible outcome
+separately, including confirmed requirements. Exclude setup, incidental symptoms and
+optional follow-ups. If scope ambiguity changes the repair, ask a blocking question.
 In suggestedVerify.behavior record trigger, inputs, action, expected, control, observables,
 method and, when a local check is cheap, a command that runs an existing test or a real
 function. Include one normal or boundary control alongside the failing case. Prefer a

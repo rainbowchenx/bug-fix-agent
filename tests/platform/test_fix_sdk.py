@@ -455,6 +455,87 @@ def test_fix_prompt_prioritizes_actionable_changes_without_losing_prior_feedback
     assert "onFailure()" in prompt and "analysisUsage" in analysis
 
 
+@pytest.mark.parametrize("case", ["pass", "missing", "bad_line", "failed", "substantive", "missing_info", "disabled"])
+def test_runtime_only_independent_review(tmp_path, monkeypatch, case):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "stub")
+    calls = []
+
+    async def query(*, prompt, options):
+        calls.append(options)
+        report = dict(targetQuote="show error toast", targetCoverage="covered")
+        if case == "missing" and len(calls) == 1:
+            yield SimpleNamespace(session_id="s", is_error=False, result="Edit complete", num_turns=1)
+            return
+        if len(calls) == 1:
+            report.update(semanticReviewStatus="not_executed", semanticReviewExecuted=False,
+                          semanticReview="Toast shown on failure. Browser tests unavailable.",
+                          changedLine="toast();", commitMessage="fix: toast",
+                          reviewBlocker="substantive" if case == "substantive" else "runtime_only")
+            if case == "missing_info":
+                report["targetCoverage"] = "missing_info"
+        else:
+            assert "resume" not in options and options["tools"] == []
+            assert options["strict_mcp_config"] and not options.get("plugins")
+            assert "[A1] +toast();" in prompt
+            if case != "missing":
+                assert "Browser tests unavailable" in prompt
+            assert "specific source evidence" in prompt
+            report.update(semanticReviewStatus="failed" if case == "failed" else "passed",
+                          semanticReviewExecuted=True, semanticReview="Reviewed success and error paths",
+                          changedLineRef="A8" if case == "bad_line" else "A1")
+        yield SimpleNamespace(session_id="s", is_error=False, result=json.dumps(report), num_turns=1)
+
+    _install_fake_sdk(monkeypatch, dict, query, SimpleNamespace)
+    result = run_claude_fix(FixRequest(
+        work_dir=str(tmp_path), worktree_path=str(tmp_path), ticket=_ticket(),
+        analysis={"localization": {"notes": "specific source evidence"}}, allow_independent_review=case != "disabled",
+        review_diff=lambda: "@@ -1 +1 @@\n-silent();\n+toast();",
+    ))
+    assert result.ok
+    assert len(calls) == 1 + int(case in ("pass", "missing", "bad_line", "failed"))
+    assert result.usage.independentReviews == len(calls) - 1
+    if case != "missing":
+        assert result.payload["commitMessage"] == "fix: toast"
+    expected = {"pass": "passed", "missing": "passed", "failed": "failed"}
+    assert result.payload["semanticReviewStatus"] == expected.get(case, "not_executed")
+
+
+def test_fix_progress_limits_only_repeated_investigations():
+    import anyio
+    from bugfix_contracts.analysis_report import RepairUsage
+    from bugfix_platform.sdk.repair_progress import RepairProgress
+
+    usage = RepairUsage()
+    progress = RepairProgress(usage)
+
+    async def exercise():
+        for i in range(20):
+            event = dict(tool_name="Bash", tool_input={"command": f"git show HEAD~{i}"}, tool_response=str(i))
+            assert not await progress.before(event, None, None)
+            result = await progress.after(event, None, None)
+            if i in (4, 9, 19):
+                assert result["hookSpecificOutput"]["additionalContext"]
+        assert usage.investigationReminders == 3
+        await progress.after(event, None, None)
+        assert (await progress.before(event, None, None))["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert usage.duplicateInvestigationsBlocked == 1
+        for _ in range(80):
+            edit = {"tool_name": "Edit"}
+            assert not await progress.before(edit, None, None)
+            await progress.after(edit, None, None)
+        assert not await progress.before(event, None, None)
+        assert usage.investigationCalls == 21
+        read = dict(tool_name="Read", tool_input={"file_path": "a.js"})
+        for text in ("first", "changed"):
+            await progress.after({**read, "tool_response": text}, None, None)
+        assert not await progress.before(read, None, None)
+        await progress.after({**read, "tool_response": "changed"}, None, None)
+        assert (await progress.before(read, None, None))["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert not await progress.before(dict(tool_name="Read", tool_input={"file_path": "a.js", "offset": 2}), None, None)
+
+    anyio.run(exercise)
+
+
 def test_edit_prompt_compacts_only_identical_context_and_checks_deciding_facts():
     from bugfix_platform.sdk.fix import _build_fix_prompt, _FIX_SYSTEM_PROMPT
 

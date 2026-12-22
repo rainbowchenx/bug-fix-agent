@@ -85,6 +85,18 @@ SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`�
 | `partial` | 只修到关联问题或遗漏核心结果，按复核失败返修。与工程校验和行为失败共用三次改码上限 |
 | `missing_info` | 缺少决定修复方向的业务事实，停止本票并记录 `needs_ticket_info`，已有改动只保留作诊断 |
 
+分析可在 `suggestedVerify.behavior.requiredOutcomes` 中列出必需的用户可见结果。平台在本轮首次改码前去重并分配 T1、T2 等编号。每次返修都使用同一份清单，复核回执按编号提供状态和证据，最终回执保存在 `suggestedVerify.targetResults`。总评不能覆盖缺项、重复编号、未解决目标或缺失的业务事实。没有清单的旧分析沿用原文目标和总评。
+
+同一份补丁从 `partial` 改判为 `covered` 时，平台要求新增的同脚本对照验证，冻结基线断言失败且候选通过。基线结果由平台写入 `suggestedVerify.behavior.baselineResult`。仅修改说明、仅候选通过或复用已运行的验证均不能解除阻断。
+
+已有实际补丁但缺少审查判断，或明确标记 `reviewBlocker=runtime_only` 且目标已覆盖时，每票本轮最多发起一次独立复审。新会话无工具权限，依据冻结的完整差异、缺陷和分析证据审查。必须明确执行并通过审查，引用真实改动及验收原文，之后仍需通过原有工程检查。实质性异议、明确失败或缺少业务事实不进入该复审。
+
+## 修复阶段调查
+
+连续调查 10 次或历史查询达到 5 次时，提示优先复用分析证据。连续调查到 20 次后每 10 次提醒一次，连续 4 次空结果或重复结果也会提示收敛。两次相同的简单查询得到相同结果后，第三次会被拦截。编辑、测试等可能改变工作区的操作会清除重复记录。复合 Shell 命令只用于提醒。正常改码没有新增固定轮次上限。
+
+`repairUsage` 新增 `investigationCalls`、`investigationReminders`、`duplicateInvestigationsBlocked` 和 `independentReviews`，分别记录调查调用、收敛提醒、重复查询拦截及独立复审次数。
+
 ## 局部行为与项目规范
 
 Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，已注入的规范可以直接引用。实际读取按工具回执统计，不能据此推断模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。

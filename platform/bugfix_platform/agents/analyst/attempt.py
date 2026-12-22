@@ -60,6 +60,7 @@ from bugfix_platform.sdk.analyze_evidence import (
 )
 from bugfix_platform.sdk.cartography import profile_reading_playbook
 from bugfix_platform.sdk.codegraph import CodeGraphStatus, ensure_codegraph
+from bugfix_platform.sdk.acceptance import required_targets, target_verdict
 from bugfix_platform.sdk.fix import FixRequest, FixResult, FixRunner, target_review_gap
 from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill
@@ -1194,6 +1195,8 @@ def _run_fix_loop(
     platform_runs: dict[str, list[VerificationRun]] = {}
     observations: dict[str, dict[str, str]] = {}
     behavior = (entry.get("suggestedVerify") or {}).get("behavior") or {}
+    frozen_targets = required_targets(behavior)
+    partial_digests: set[str] = set()
     temporary_paths = probe_paths(attempt_id) if batch else {}
     scripts: dict[str, bytes] = {}
     failed_check: tuple[Path, bytes | None] | None = None
@@ -1245,6 +1248,13 @@ def _run_fix_loop(
         state["n"] += 1
         analysis = dict(entry)
         analysis["currentTarget"] = context.currentTarget
+        if frozen_targets:
+            analysis["acceptanceTargets"] = dict(frozen_targets)
+        if partial_digests:
+            analysis["coverageRetry"] = (
+                "Keep every original outcome. If the patch is unchanged, explain how a new "
+                "baseline-failing, candidate-passing behavior check resolves each prior gap."
+            )
         command = behavior.get("command") or []
         if temporary_paths and not scripts and not platform_runs:
             if len(command) >= 2 and command[1] in temporary_paths:
@@ -1314,6 +1324,7 @@ def _run_fix_loop(
             return {"diff": "\n".join(diffs), "patchSet": collected}
 
         request = FixRequest(
+            allow_independent_review=not getattr(repair_usage, "independentReviews", 0),
             review_diff=lambda: collect_edit()["diff"],
             work_dir=work_dir,
             ticket=ticket,
@@ -1398,9 +1409,17 @@ def _run_fix_loop(
             status = "not_executed"
             if reason not in text:
                 text = f"{reason}: {text}" if text else reason
-        coverage = last_payload.get("targetCoverage")
+        coverage, reason = target_verdict(frozen_targets, last_payload)
+        if coverage:
+            last_payload["targetCoverage"] = coverage
+        if reason:
+            text = f"{reason}。{text}"
+            last_payload["semanticReview"] = text
+        digest = _patchset_digest(last_collected)
         if coverage == "missing_info":
             return {"status": "not_executed", "text": text}
+        if coverage == "partial" and digest:
+            partial_digests.add(digest)
         if coverage == "partial" and status == "passed":
             return {"status": "failed", "text": "Core acceptance target not covered. " + text}
         if status == "passed" and last_edit_has_patch:
@@ -1416,6 +1435,7 @@ def _run_fix_loop(
                 platform_runs_for(last_collected)
                 return {"status": "not_executed", "text": gap}
             # 只有新增问题（failed）才让模型重修；检查跑不起来（blocked）不是补丁的错。
+            already_checked = digest in platform_runs
             platform = platform_runs_for(last_collected)
             if failed_check and any(run.coverage == "behavior" and run.result in {"blocked", "not_applicable"}
                                     for run in platform):
@@ -1424,6 +1444,12 @@ def _run_fix_loop(
             failed = [run for run in platform if run.blocking and run.result == "failed"]
             if failed:
                 return {"status": "failed", "text": "verification failed:\n" + retry_diagnostics(failed)}
+            if digest in partial_digests:
+                observed = observations.get(digest, {})
+                if (coverage != "covered" or already_checked or observed.get("result") != "passed"
+                        or observed.get("baselineResult") != "failed"):
+                    last_payload["_target_gap"] = "同一补丁此前仅部分覆盖验收目标，缺少新增的改前失败、改后通过证据"
+                    return {"status": "not_executed", "text": last_payload["_target_gap"]}
         return {"status": status, "text": text}
 
     attempt = run_ticket(
@@ -1533,6 +1559,14 @@ def _run_fix_loop(
                     "targetFiles": [],
                 }
     coverage = last_payload.get("targetCoverage")
+    if frozen_targets and isinstance(last_payload.get("targetResults"), list):
+        entry.setdefault("suggestedVerify", {})["targetResults"] = [
+            {"id": item["id"], "target": frozen_targets[item["id"]],
+             "status": item["status"], "evidence": item["evidence"]}
+            for item in last_payload["targetResults"]
+            if isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("id", "status", "evidence"))
+            and item["id"] in frozen_targets
+        ]
     if coverage in ("partial", "missing_info") and not entry.get("repairShas"):
         reason = str(last_payload.get("semanticReview") or "").strip()
         if coverage == "missing_info":

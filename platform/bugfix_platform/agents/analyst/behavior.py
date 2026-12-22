@@ -146,6 +146,7 @@ def run_behavior_check(
                     stack.enter_context(linked_dependencies(root, source, folders))
             if before:
                 previous = _run(before, baseline)
+                observed["baselineResult"] = previous[0]
                 observed["before"] = _observation(*previous)
             else:
                 previous = None
