@@ -1,11 +1,96 @@
 {
   "libraries": [
     {
-      "name": "",
-      "packages": [],
+      "name": "HUI 桌面组件库（hui-intl）",
+      "packages": ["hui-intl"],
+      "componentPrefixes": ["el-"],
+      "umdGlobals": ["HuiIntl", "HUIINTLLocale"],
+      "umdFiles": [
+        "src/Common/libs/hui-intl/index.umd.cjs",
+        "src/Common/libs/hui-intl/index.css",
+        "src/Common/libs/hui-intl-vue3/index.umd.cjs",
+        "src/Common/libs/hui-intl-vue3/index.css",
+        "src/common/vue/assets/pc/css/hui.css"
+      ]
+    },
+    {
+      "name": "HUI 组件库 v2（hui）",
+      "packages": ["hui"],
       "componentPrefixes": [],
       "umdGlobals": [],
       "umdFiles": []
+    },
+    {
+      "name": "HUI AI 组件库（hui-intl-x）",
+      "packages": ["hui-intl-x"],
+      "componentPrefixes": [],
+      "umdGlobals": [],
+      "umdFiles": [
+        "src/Common/libs/hui-intl-x/index.js",
+        "src/Common/libs/hui-intl-x/style.css",
+        "src/Common/libs/hui-intl-x/hui-intl-x-gradient.css"
+      ]
+    },
+    {
+      "name": "HUI 移动端组件库（hui-mobile）",
+      "packages": ["hui-mobile"],
+      "componentPrefixes": ["hm-"],
+      "umdGlobals": ["HuiMobile"],
+      "umdFiles": [
+        "src/Common/mobile/libs/hui-mobile/hui-mobile.min.js",
+        "src/Common/mobile/libs/hui-mobile/hui-mobile.min.css"
+      ]
+    },
+    {
+      "name": "HUI 图表组件库（hui-charts）",
+      "packages": ["hui-charts"],
+      "componentPrefixes": [],
+      "umdGlobals": ["HuiCharts"],
+      "umdFiles": [
+        "src/Common/libs/hui-charts/HuiCharts.umd.min.js",
+        "src/Common/libs/hui-charts/HuiCharts.css"
+      ]
+    },
+    {
+      "name": "HC-UI 公共组件库（@hc-ui/common）",
+      "packages": ["@hc-ui/common"],
+      "componentPrefixes": [],
+      "umdGlobals": ["HCUI", "HCUI_Common"],
+      "umdFiles": [
+        "src/Common/libs/hc-ui/Common/index.js",
+        "src/Common/libs/hc-ui/Common/index.css",
+        "src/Common/libs/hc-ui/Common/hc-ui.min.js",
+        "src/Common/libs/hc-ui/index.css"
+      ]
+    },
+    {
+      "name": "HC-UI 平台组件库（@hc-ui/platform）",
+      "packages": ["@hc-ui/platform"],
+      "componentPrefixes": [],
+      "umdGlobals": ["HCUI_Platform", "HCUI_Platform_Common"],
+      "umdFiles": [
+        "src/Common/libs/hc-ui/PlatformWeb/index.js",
+        "src/Common/libs/hc-ui/PlatformWeb/index.css",
+        "src/Common/libs/hc-ui/PlatformWeb/hc-ui-platform.min.js",
+        "src/Common/libs/hc-ui/PlatformWeb/BI/hc-ui-platform-bi.min.js",
+        "src/Common/libs/hc-ui/PlatformWeb/FocSign/hc-ui-platform-focsign.min.js"
+      ]
+    },
+    {
+      "name": "HC-UI 设备组件库（@hc-ui/device）",
+      "packages": ["@hc-ui/device"],
+      "componentPrefixes": [],
+      "umdGlobals": [],
+      "umdFiles": []
+    },
+    {
+      "name": "HC-UI 工具库（hc-ui-utils）",
+      "packages": [],
+      "componentPrefixes": [],
+      "umdGlobals": [],
+      "umdFiles": [
+        "src/Common/libs/hc-ui/Utils/hc-ui-utils.min.js"
+      ]
     }
   ]
 }
