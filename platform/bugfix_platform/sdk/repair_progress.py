@@ -32,8 +32,9 @@ def _investigation(event: dict) -> str | None:
 
 
 class RepairProgress:
-    def __init__(self, usage: RepairUsage):
+    def __init__(self, usage: RepairUsage, *, engineering_retry: bool = False):
         self.usage = usage
+        self.engineering_retry = engineering_retry
         self.streak = 0
         self.history = 0
         self.seen: dict[str, bytes] = {}
@@ -89,7 +90,10 @@ class RepairProgress:
             self.seen[key] = digest
         self.stale = self.stale + 1 if not response or digest in self.outputs else 0
         self.outputs.add(digest)
-        if (self.streak >= 20 and self.streak % 10 == 0) or self.stale == 4:
+        if self.engineering_retry and self.streak == 4:
+            note = ("Focus on the reported diagnostics in the current patch. The platform "
+                    "reruns its checks. Expand scope only if the error changes the repair.")
+        elif (self.streak >= 20 and self.streak % 10 == 0) or self.stale == 4:
             note = ("Stop broad investigation. State the specific counterexample or missing fact "
                     "preventing the edit. Continue only for new decisive evidence. If a business "
                     "fact determines the fix, return missing_info instead of guessing.")

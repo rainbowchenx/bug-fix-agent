@@ -117,9 +117,11 @@ def test_unsafe_behavior_command_is_not_executed(tmp_path: Path):
 
 
 def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior: dict | None, requests=None,
-             probe=None, require_test=False, review=None):
+             probe=None, require_test=False, review=None, checks=None):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
     _pass_platform_checks(monkeypatch)
+    if checks:
+        monkeypatch.setattr("bugfix_platform.agents.analyst.attempt.platform_checks", checks)
     source = _prepare(tmp_path)
     if require_test:
         from tests.platform.test_batch_worktree import git
@@ -319,10 +321,81 @@ def test_closed_shell_and_untrusted_launcher_are_never_executed(tmp_path, monkey
 def test_analysis_cannot_supply_observed_behavior():
     from bugfix_platform.sdk.analyze import _normalize_payload, recover_analysis_fields
 
-    payload = {"suggestedVerify": {"behavior": {**_behavior_payload(), "result": "passed",
+    plan = dict(_behavior_payload(), triggerStatus="needs_probe", triggerEvidence="two paths")
+    payload = {"suggestedVerify": {"behavior": {**plan, "result": "passed", "baselineResult": "failed",
                                                "before": "fake", "after": "fake"}}}
     for normalize in (_normalize_payload, recover_analysis_fields):
-        assert normalize(payload)["suggestedVerify"]["behavior"] == _behavior_payload()
+        assert normalize(payload)["suggestedVerify"]["behavior"] == plan
+
+
+def test_decisive_missing_trigger_blocks_even_if_model_proposes_patch(tmp_path, monkeypatch):
+    calls = []
+    ticket, _ = _deliver(tmp_path, monkeypatch, patched=FIXED, requests=calls, behavior={
+        "triggerStatus": "missing_info", "triggerEvidence": "请确认实际入口路由，两个入口调用不同组件",
+    })
+    assert not calls and not ticket.repairShas
+    assert ticket.outcome == "needs_ticket_info" and "入口路由" in ticket.blockers.detail
+
+
+@pytest.mark.parametrize("mode", ["absent", "unreproduced", "confirmed"])
+def test_discriminating_check_needs_real_baseline_failure(tmp_path, monkeypatch, mode):
+    plan = {"triggerStatus": "needs_probe", "triggerEvidence": "区分存储单位与显示错误"}
+    if mode == "confirmed":
+        plan.update(_behavior_payload())
+    if mode == "unreproduced":
+        plan["command"] = ["python", "@probe.py"]
+    calls = []
+    ticket, art = _deliver(tmp_path, monkeypatch, patched=FIXED, behavior=plan, requests=calls,
+                           probe="assert True" if mode == "unreproduced" else None)
+    assert len(calls) == 1 and bool(ticket.repairShas) == (mode == "confirmed")
+    if mode != "confirmed":
+        assert ticket.diagnosticPatch and "区分可能的根因" in ticket.deliveryError
+    assert "区分存储单位" in (art / "analysis-report.md").read_text(encoding="utf-8")
+
+
+def test_lint_retry_can_add_a_missing_probe_without_replacing_an_executed_test(tmp_path, monkeypatch):
+    calls = []
+    log = tmp_path / "lint.log"
+    log.write_text("src/timeline.py:1:2 no-unused-vars")
+
+    def checks(*args, **kwargs):
+        first = len(calls) == 1
+        return [VerificationRun(command=["lint"], result="failed" if first else "passed",
+                                coverage="lint", exitCode=int(first), logRef=str(log))]
+
+    def review(req, number):
+        if number == 1:
+            return {"unavailableReason": "没有浏览器"}
+        assert req.analysis["engineeringRetry"] == {
+            "failedChecks": ["lint"], "changedFiles": ["src/timeline.py"], "behaviorResult": "not_applicable",
+        }
+        assert "no-unused-vars" in req.analysis["retryFeedback"][-1]
+        path = next(p for p in req.analysis["localCheckOptions"] if p.endswith(".py"))
+        (Path(req.worktree_path) / path).write_text(
+            SCRIPT.replace("Path(__file__).resolve().parents[1]", "Path.cwd()"), encoding="utf-8",
+        )
+        return {}
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, requests=calls, checks=checks, review=review,
+                         patched=[FIXED + "# first\n", FIXED], behavior={"triggerStatus": "needs_probe"})
+    assert len(calls) == 2 and ticket.repairShas
+    assert ticket.suggestedVerify.behavior["baselineResult"] == "failed"
+    assert ticket.suggestedVerify.behavior["result"] == "passed"
+    assert "probe.py" not in Path(ticket.patch.path).read_text(encoding="utf-8")
+
+
+def test_mixed_behavior_and_lint_failure_preserves_full_repair_scope(tmp_path, monkeypatch):
+    calls = []
+
+    def checks(*args, **kwargs):
+        return [VerificationRun(command=["lint"], coverage="lint", result="failed", exitCode=1)]
+
+    ticket, _ = _deliver(tmp_path, monkeypatch, requests=calls, checks=checks, patched=WRONG, behavior=None)
+    assert len(calls) == 3 and not ticket.repairShas
+    for request in calls[1:]:
+        assert "engineeringRetry" not in request.analysis
+        assert "localCheckOptions" not in request.analysis and "temporaryProbePath" not in request.analysis
+        assert "behavior" in request.analysis["retryFeedback"][-1]
 
 
 def test_node_probe_uses_hoisted_dependencies_and_preserves_control(tmp_path):

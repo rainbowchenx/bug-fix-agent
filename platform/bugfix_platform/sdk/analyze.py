@@ -235,13 +235,19 @@ def _blocked_analyze(req: AnalyzeRequest, detail: str) -> AnalyzeResult:
     )
 
 
+_TRIGGER_STATES = ("supported", "needs_probe", "missing_info")
+
+
 def _behavior_plan(value: Any) -> dict[str, Any]:
     """Only accept proposed inputs, never observations supplied by the model."""
     if not isinstance(value, dict):
         return {}
     plan = {key: value[key] for key in (
-        "trigger", "inputs", "action", "expected", "control", "observables", "method", "unavailableReason"
+        "trigger", "inputs", "action", "expected", "control", "observables", "method", "unavailableReason",
+        "triggerEvidence",
     ) if isinstance(value.get(key), str)}
+    if value.get("triggerStatus") in _TRIGGER_STATES:
+        plan["triggerStatus"] = value["triggerStatus"]
     for key in ("command", "scenarios", "requiredOutcomes"):
         items = value.get(key)
         if isinstance(items, list) and all(isinstance(item, str) for item in items):
@@ -929,6 +935,8 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
             "type": "object",
             "properties": {
                 "trigger": {"type": "string"},
+                "triggerStatus": {"type": "string", "enum": list(_TRIGGER_STATES)},
+                "triggerEvidence": {"type": "string"},
                 "inputs": {"type": "string"},
                 "action": {"type": "string"},
                 "expected": {"type": "string"},
@@ -1283,9 +1291,14 @@ missing or contradictory, stop this ticket without further exploration. Return n
 (or needs_design_input for a business conflict), blockers.detail naming the missing fact
 and its impact, and rootCause with a brief gap summary and empty claims. Do not invent a
 root cause, candidate or fix to satisfy a quota. List gaps as statements, not a questionnaire.
-For nontrivial repairs trace the reported action to the first point where the actual behavior
-diverges. Distinguish request values from response, persistence and display. Check the strongest
-counterexample using existing evidence first. A change to a label cannot fix wrong stored data.
+For nontrivial repairs record suggestedVerify.behavior.triggerStatus and triggerEvidence.
+Trace the reported action to the first divergence using cited source and ticket facts.
+Distinguish request, response, persistence and display. Explain the strongest competing
+cause only if it would change the edit. Use supported for a grounded path. Use needs_probe
+when a local test of the actual code can distinguish competing causes before delivery.
+Describe the discriminating input and normal control. If the deciding fact is external
+(e.g. which route ran), use missing_info and needs_ticket_info with the precise question.
+An injected timeout can prove a failure mode but cannot establish that a timeout occurred.
 If relevant, put the decisive source link and behavior to preserve in the existing fix steps.
 For obvious local defects, stop once the local cause and remedy are clear.
 When supported, choose one recommended minimal fix. Do not present alternatives. Return the
@@ -1347,7 +1360,8 @@ Summarize the trigger, causal link and outcome once. Reuse evidence IDs rather t
 repeating the same source or reasoning in notes, claims and steps. Skip broad history,
 alternative implementations and unrelated callers once the decisive path is established.
 In suggestedVerify.behavior.requiredOutcomes list each mandatory user-visible outcome
-separately, including confirmed requirements. Exclude setup, incidental symptoms and
+separately, including confirmed requirements. Keep the original symptom even when a
+suspected cause suggests a narrower test. Exclude setup, incidental symptoms and
 optional follow-ups. If scope ambiguity changes the repair, ask a blocking question.
 In suggestedVerify.behavior record trigger, inputs, action, expected, control, observables,
 method and, when a local check is cheap, a command that runs an existing test or a real

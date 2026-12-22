@@ -623,7 +623,16 @@ def _run_matched_ticket(
                 if key in close.payload:
                     entry[key] = close.payload[key]
             if isinstance(close.payload.get("suggestedVerify"), dict):
-                entry["suggestedVerify"] = {**(entry.get("suggestedVerify") or {}), **close.payload["suggestedVerify"]}
+                prior = entry.get("suggestedVerify") or {}
+                updated = {**prior, **close.payload["suggestedVerify"]}
+                # A shorter closing response must not silently drop a deciding gap.
+                earlier = prior.get("behavior") or {}
+                if earlier.get("triggerStatus") and not (updated.get("behavior") or {}).get("triggerStatus"):
+                    updated["behavior"] = {
+                        **(updated.get("behavior") or {}),
+                        **{k: earlier[k] for k in ("triggerStatus", "triggerEvidence") if k in earlier},
+                    }
+                entry["suggestedVerify"] = updated
             if close_root:
                 merged_root = dict(entry.get("rootCause") or {})
                 for key in ("summary", "ruledOut", "claims", "questions"):
@@ -698,6 +707,11 @@ def _run_matched_ticket(
                 if claim["role"] == "conclusion":
                     claim["status"] = "unverified"
     entry = _attach_guidance_usage(entry, inputs.guidance_documents, tool_history)
+    plan = (entry.get("suggestedVerify") or {}).get("behavior") or {}
+    if plan.get("triggerStatus") == "missing_info" and entry.get("outcome") in ("plan_only", "patch_ready"):
+        gap = str(plan.get("triggerEvidence") or "").strip() or "请补充实际触发入口及失败时的可观察结果，当前无法区分修复路径。"
+        entry.update(outcome="needs_ticket_info", patch=None, proposedFix=None,
+                     blockers={"kind": "needs_ticket_info", "detail": gap, "missingInfo": [gap]})
     decision = _decision_from_entry(entry, ctx)
     gate_errors = validate_edit_decision(ctx, decision)
     if drifted:
@@ -1196,6 +1210,7 @@ def _run_fix_loop(
     observations: dict[str, dict[str, str]] = {}
     behavior = (entry.get("suggestedVerify") or {}).get("behavior") or {}
     frozen_targets = required_targets(behavior)
+    needs_probe = behavior.get("triggerStatus") == "needs_probe"
     partial_digests: set[str] = set()
     temporary_paths = probe_paths(attempt_id) if batch else {}
     scripts: dict[str, bytes] = {}
@@ -1247,6 +1262,9 @@ def _run_fix_loop(
         wt = Path(state["wt"])
         state["n"] += 1
         analysis = dict(entry)
+        retry = state.pop("engineeringRetry", None)
+        if retry:
+            analysis["engineeringRetry"] = retry
         analysis["currentTarget"] = context.currentTarget
         if frozen_targets:
             analysis["acceptanceTargets"] = dict(frozen_targets)
@@ -1256,8 +1274,14 @@ def _run_fix_loop(
                 "baseline-failing, candidate-passing behavior check resolves each prior gap."
             )
         command = behavior.get("command") or []
-        if temporary_paths and not scripts and not platform_runs:
-            if len(command) >= 2 and command[1] in temporary_paths:
+        # Engineering retries may supply a missing probe, never replace a test already run.
+        probe_requested = len(command) >= 2 and command[1] in temporary_paths
+        can_select_check = bool(
+            temporary_paths and not scripts and not failed_check
+            and (not platform_runs or (retry and (not command or probe_requested)))
+        )
+        if can_select_check:
+            if probe_requested:
                 analysis["temporaryProbePath"] = temporary_paths[command[1]]
             elif not command:
                 analysis["localCheckOptions"] = list(temporary_paths.values())
@@ -1293,7 +1317,7 @@ def _run_fix_loop(
                 if temporary.is_symlink():
                     temporary.unlink()
                 elif temporary.is_file():
-                    if not scripts and not platform_runs:
+                    if can_select_check and not scripts:
                         scripts[name] = temporary.read_bytes()
                     temporary.unlink()
             archive_root = Path(out_dir) if out_dir else wt / ".bugfix"
@@ -1359,7 +1383,7 @@ def _run_fix_loop(
         if result.usage is not None:
             repair_usage = result.usage if repair_usage is None else repair_usage.plus(result.usage)
         collected = collect_edit()
-        if temporary_paths and not platform_runs:
+        if can_select_check:
             behavior = select_check(behavior, last_payload, scripts)
             if behavior:
                 entry.setdefault("suggestedVerify", {})["behavior"] = behavior
@@ -1443,13 +1467,22 @@ def _run_fix_loop(
                 return {"status": "not_executed", "text": last_payload["_target_gap"]}
             failed = [run for run in platform if run.blocking and run.result == "failed"]
             if failed:
+                kinds = {run.coverage for run in failed}
+                if kinds <= {"syntax", "lint", "compile"}:
+                    state["engineeringRetry"] = {
+                        "failedChecks": sorted(kinds),
+                        "changedFiles": [item.path for item in last_collected.patches],
+                        "behaviorResult": observations.get(digest, {}).get("result", "not_run"),
+                    }
                 return {"status": "failed", "text": "verification failed:\n" + retry_diagnostics(failed)}
-            if digest in partial_digests:
-                observed = observations.get(digest, {})
-                if (coverage != "covered" or already_checked or observed.get("result") != "passed"
-                        or observed.get("baselineResult") != "failed"):
-                    last_payload["_target_gap"] = "同一补丁此前仅部分覆盖验收目标，缺少新增的改前失败、改后通过证据"
-                    return {"status": "not_executed", "text": last_payload["_target_gap"]}
+            observed = observations.get(digest, {})
+            reproduced = observed.get("result") == "passed" and observed.get("baselineResult") == "failed"
+            if digest in partial_digests and (coverage != "covered" or already_checked or not reproduced):
+                last_payload["_target_gap"] = "同一补丁此前仅部分覆盖验收目标，缺少新增的改前失败、改后通过证据"
+            elif needs_probe and not reproduced:
+                last_payload["_target_gap"] = "仍需区分可能的根因，局部验证未证明改前失败、改后通过"
+            if last_payload.get("_target_gap"):
+                return {"status": "not_executed", "text": last_payload["_target_gap"]}
         return {"status": status, "text": text}
 
     attempt = run_ticket(

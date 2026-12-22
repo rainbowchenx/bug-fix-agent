@@ -170,6 +170,8 @@ def _details(item: dict, index: int, root: Path | None) -> str:
             lines.append(f"| {_plain(name)} | {status_text} | {command} |")
     behavior = verify.get("behavior") or {}
     if behavior:
+        if behavior.get("triggerEvidence"):
+            field("触发路径与依据", behavior["triggerEvidence"])
         bits = [
             behavior.get("method") and f"方式 {behavior.get('method')}",
             behavior.get("trigger") and f"触发 {behavior.get('trigger')}",

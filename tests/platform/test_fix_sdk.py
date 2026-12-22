@@ -438,6 +438,17 @@ def test_explicit_unresolved_review_is_not_retried_as_bad_format(tmp_path, monke
     assert len(calls) == 1
 
 
+def test_engineering_retry_uses_existing_diagnostics_and_retains_probe_goal():
+    from bugfix_platform.sdk.fix import _build_fix_prompt
+
+    prompt = _build_fix_prompt(FixRequest(work_dir=".", worktree_path=".", ticket=_ticket(), analysis={
+        "engineeringRetry": {"failedChecks": ["lint"]}, "retryFeedback": ["no-empty-function"],
+        "localCheckOptions": ["probe.cjs"], "suggestedVerify": {"behavior": {"triggerStatus": "needs_probe"}},
+    }))
+    assert "Correct the existing patch" in prompt and "Skip npx" in prompt
+    assert "no-empty-function" in prompt and "late completion" in prompt and "fail before" in prompt
+
+
 def test_fix_prompt_prioritizes_actionable_changes_without_losing_prior_feedback():
     from bugfix_platform.sdk.fix import _build_fix_prompt
 

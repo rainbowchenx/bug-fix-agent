@@ -272,6 +272,7 @@ def test_failed_check_is_fed_back_and_the_corrected_edit_is_delivered(tmp_path: 
     assert len(requests) == 2
     feedback = " ".join(requests[1].analysis.get("retryFeedback") or [])
     assert "syntax" in feedback and "src/a.js" in feedback, feedback
+    assert requests[1].analysis["engineeringRetry"]["failedChecks"] == ["syntax"]
     assert ticket.outcome == "patch_ready" and ticket.repairShas
     assert ticket.verifyStatus == "passed"
 

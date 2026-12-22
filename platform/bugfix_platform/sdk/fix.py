@@ -177,7 +177,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     system_prompt += project_guidance_addon(req.project_guidance)
     texts: list[str] = []
     usage = RepairUsage()
-    progress = RepairProgress(usage)
+    progress = RepairProgress(usage, engineering_retry=bool(req.analysis.get("engineeringRetry")))
 
     trace = open_recorder(
         req.artifact_dir,
@@ -499,7 +499,10 @@ meaning of the result. Do not mask an operation failure by changing its presenta
 Even for questions labeled verification or follow_up, test whether the opposite answer
 would change the patch. Before treating a failure as success, rule out timeouts and partial
 results using the caller and project rules. If a missing fact changes the repair, check it first.
-If still undecidable, stop with not_executed and name the fact. Do not edit further.
+If still undecidable, stop with missing_info and not_executed and name the fact. Do not edit further.
+Check triggerEvidence against the actual caller. A hypothetical timeout, rejection or
+specific route is a test scenario, not evidence that the user encountered it. Do not
+substitute that narrower case for the reported symptom in the final review.
 Leave optional runtime checks as follow-up when the code already supports the repair.
 Verify the reported trigger and expected behavior against the diff, including a negative
 case. Use an existing focused test when authorized. Report the test and result when run,
@@ -858,7 +861,8 @@ def _build_fix_prompt(req: FixRequest) -> str:
     omit = {"analysisUsage", "formatRepairUsage", "repairUsage", "sdkTurnBudgetUsed", "phaseSeconds"}
     if req.analysis.get("currentTarget") == acceptance_target(t):
         omit.add("currentTarget")
-    priority = ("acceptanceTargets", "coverageRetry", "retryFeedback", "proposedFix", "verifiedReferences", "rootCause")
+    priority = ("engineeringRetry", "retryFeedback", "acceptanceTargets", "coverageRetry",
+                "proposedFix", "verifiedReferences", "rootCause")
     analysis = {k: req.analysis[k] for k in priority if k in req.analysis}
     analysis.update((k, v) for k, v in req.analysis.items() if k not in omit)
     _locate_current_lines(analysis, Path(req.worktree_path).resolve())
@@ -873,8 +877,31 @@ def _build_fix_prompt(req: FixRequest) -> str:
     if isinstance(root, dict) and isinstance(questions := root.get("questions"), list):
         if root.get("openQuestions") == [q.get("reason") for q in questions if isinstance(q, dict)]:
             analysis["rootCause"] = {key: value for key, value in root.items() if key != "openQuestions"}
+    task = "Apply the proposed fix for this ticket in the current worktree.\n"
+    if analysis.get("engineeringRetry"):
+        task = (
+            "Correct the existing patch in place. Start at the latest retryFeedback locations. "
+            "Only platform engineering checks failed. Keep the business behavior and previously "
+            "verified tests intact. The platform reruns checks with its own dependency setup. "
+            "Skip npx, local/global lint retries, dependency searches and history. For compile "
+            "errors inspect directly related declarations as needed. If a diagnostic exposes a "
+            "logic flaw, reassess that path. Review the full final diff against every target.\n"
+        )
+    check = (analysis.get("suggestedVerify") or {}).get("behavior") or {}
+    if (analysis.get("localCheckOptions") or analysis.get("temporaryProbePath")) and (
+        t.intent == "logic" or check.get("triggerStatus") == "needs_probe"
+    ):
+        task += (
+            "Exercise the real changed function with a focused test or temporary probe. "
+            "For async flows stub only external calls, test success and the relevant rejection "
+            "or pending case, and assert the observable effect including late completion. "
+            "A missing browser or linter alone does not prevent a local check. If infeasible, "
+            "give unavailableReason naming the local dependency or boundary that prevents it.\n"
+        )
+    if check.get("triggerStatus") == "needs_probe":
+        task += "Delivery requires the same discriminating test to fail before and pass after.\n"
     return (
-        "Apply the proposed fix for this ticket in the current worktree.\n\n"
+        f"{task}\n"
         f"{_ticket_goal(t)}\n"
         "Start with retry feedback and current target lines. Reuse verified evidence. "
         "Trace further only for changed code, a deciding gap or a counterexample. "

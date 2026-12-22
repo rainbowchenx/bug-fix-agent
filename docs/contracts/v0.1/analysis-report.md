@@ -93,11 +93,23 @@ SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`�
 
 ## 修复阶段调查
 
+若仅有阻断性的语法、Lint 或编译检查失败，下一轮通过 `engineeringRetry` 提供失败类型、改动文件和行为检查状态。返修先处理 `retryFeedback` 中的具体诊断，连续调查 4 次即提示聚焦。平台按新补丁重新执行检查。行为断言或项目测试同时失败时仍按完整修复流程处理。尚未提供脚本时，工程返修可以补充首次局部验证，已执行的测试不能替换。
+
 连续调查 10 次或历史查询达到 5 次时，提示优先复用分析证据。连续调查到 20 次后每 10 次提醒一次，连续 4 次空结果或重复结果也会提示收敛。两次相同的简单查询得到相同结果后，第三次会被拦截。编辑、测试等可能改变工作区的操作会清除重复记录。复合 Shell 命令只用于提醒。正常改码没有新增固定轮次上限。
 
 `repairUsage` 新增 `investigationCalls`、`investigationReminders`、`duplicateInvestigationsBlocked` 和 `independentReviews`，分别记录调查调用、收敛提醒、重复查询拦截及独立复审次数。
 
 ## 局部行为与项目规范
+
+非简单缺陷可在 `suggestedVerify.behavior` 中记录 `triggerEvidence`，说明用户操作如何到达故障位置、哪些证据能区分会改变修复方向的其他原因。Markdown 报告展示该依据。`triggerStatus` 可取以下值，旧报告缺省时沿用原交付条件。
+
+| 判断 | 对改码和交付的影响 |
+|---|---|
+| `supported` | 已有证据支持该触发路径，继续原有复核及验证 |
+| `needs_probe` | 可以用局部实验区分根因。要求同一脚本改前断言失败、改后通过，否则保留诊断补丁 |
+| `missing_info` | 需要外部事实区分修复方向。即使已有修改方案也暂停改码，以 `triggerEvidence` 说明需要补充的事实 |
+
+模拟超时可验证异常路径的行为，不能证明现场发生过超时。不能用假定的触发条件替换用户报告的原始症状。
 
 Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，已注入的规范可以直接引用。实际读取按工具回执统计，不能据此推断模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。
 
