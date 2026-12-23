@@ -1,29 +1,18 @@
 ---
 name: vue-debug
-description: Use for Vue/Vite UI bugs — reactivity, lifecycle, router, and template errors.
-profiles: node-web
+description: 排查 Vue 2/3 页面白屏、视图不更新、切换后数据错乱、重复请求、组件事件或双向绑定失效。
+metadata:
+  profiles: node-web
 ---
 
-# Vue Debug
+# 沿 Vue 数据流定位异常
 
-- Check template null access, `v-if` vs `v-show`, and async setup timing.
-- Inspect composables and Pinia/Vuex stores for shared state races.
-- Prefer fixing the data flow over silencing template errors.
-- For Vite apps, consider HMR-only issues vs true runtime bugs.
+先确认实际运行的子包、Vue 和编译器版本，以及当前路由挂载的组件。沿触发事件、状态写入、派生值、模板或子组件输出定位首次偏差。只检查与现象有关的分支。
 
-## 适用
-Vue/Vite 页面崩溃、渲染空白、响应式不更新。
+- **页面报错或白屏**　从首个业务栈帧核对首次渲染、加载中、空结果和请求失败时的数据形状。区分允许为空与上游漏赋值。增加渲染条件前确认不会隐藏错误、丢失输入或改变子组件生命周期。
+- **状态已变但视图未变**　追踪模板实际读取的对象与写入对象是否相同，检查局部副本、计算属性依赖和侦听源。Vue 2 留意新增属性和数组下标赋值。Vue 3 区分普通对象解构与编译器处理的 props 解构，3.5 起同一 `<script setup>` 内的 `defineProps` 解构读取可保持响应性。再看传给侦听器的是值还是响应式来源。
+- **父子组件不同步**　按项目版本和组件声明核对绑定属性、事件名、参数及父级回写。检查包装层是否漏转事件、局部状态是否仅初始化一次。内部组件库按平台归属规则取证，确认库内问题后转交。
+- **切换或返回后异常**　区分路由复用、缓存激活和重新挂载。检查初始化与立即执行的侦听器是否重复请求，订阅是否重复注册或过早清理。只有依赖更新后 DOM 的操作才考虑渲染时序。
+- **快速操作才出错**　列出请求发起、响应和写入顺序，同时检查数据、错误和加载标记的归属。沿用项目已有的取消或过期判断机制，避免固定延时、强制刷新和无依据的深度监听。
 
-## 不适用
-纯 Node 库、Electron 主进程崩溃。
-
-## 步骤
-1. 从页面路由或组件名定位 SFC。
-2. 检查 `v-if` 空值与 async setup。
-3. 只改数据流，不关模板告警。
-
-## 反例
-用 `v-show` 掩盖空引用，而不是修数据。
-
-## 案例
-登录页 `user.name` 在 user 未加载时抛错：在模板加 `v-if="user"`，而不是 `user!.name`。
+例如从 A 切换到 B 后显示旧详情，先核对 B 请求是否发出。若未发出，查参数变化和复用路径。若 B 先完成且 A 随后覆盖，检查过期响应的所有写入点，包括异常处理和 `finally`。验证时对照正常切换与乱序返回，未实际复现时注明依据和剩余风险。

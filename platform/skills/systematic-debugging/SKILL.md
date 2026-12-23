@@ -1,34 +1,22 @@
 ---
 name: systematic-debugging
-description: Use when investigating failures — reproduce, isolate, hypothesize, verify before coding. Enforces IRON LAW (no fix without evidenced root cause).
+description: 当报错点和根因可能不同、缺陷跨模块、偶发或修复后仍复现时，追踪首次异常并验证根因假设。
 ---
 
-# Systematic Debugging
+# 从症状定位根因
 
-Every change must trace to an evidenced root cause. Use the current phase's output contract. In Agent-3 analysis, use `needs_ticket_info` for a decisive missing ticket fact and `unlocalized` when investigation cannot establish the cause.
+沿用当前阶段的权限、工具和输出格式。分析阶段只收集证据。已有可靠根因时直接核对当前分支和修复范围。
 
-## Process
+1. 从缺陷原文、截图或日志提取触发操作、实际结果、期望结果。多个验收目标分别保留，区分用户观察和推断。截图可以证明显示异常，无法单独证明数据来源。
+2. 从实际入口追到异常点。沿调用链逆查关键值、状态或事件，找出最后一次正常和首次偏离预期的位置。记录能复核的文件、符号和原文，核对异常分支在本次操作下确实可达。
+3. 优先比较同仓正常路径或同一操作的成功分支。提出能解释症状的假设，选一个能区分可能原因的检查。证据冲突时换假设，避免在同一位置叠加兜底。静态推导和实际复现分开说明。
+4. 根因成立后，在负责该行为的位置做最小修复。Agent 3 分析的 `proposedFix.targetFiles` 只列拟修改文件。修复时逐项说明改动如何恢复用户可见结果，再检查一个原本正常的场景。
 
-1. Reproduce or gather the strongest failure signal (stack, log, failing test).
-2. Narrow scope to the smallest suspect module (repo → package → file → symbol).
-3. Map to a failure mode: `race_condition` | `nil_propagation` | `state_corruption` | `integration_failure` | `configuration_drift` | `stale_cache` | `logic_error` | `api_contract_mismatch` | `other`.
-4. Form **one** explicit hypothesis; gather evidence with reads/searches before editing.
-5. **3-strike:** if the same hypothesis fails three checks, stop and re-investigate (do not pile symptom patches).
-6. In Agent-3 analysis, name only the intended edits in `proposedFix.targetFiles`.
-7. Prefer evidence over speculation.
+## 何时收手
 
-## BugFix light path
+- 一旦发现会改变修复方向的关键信息缺失，停止推断并说明需要确认的事实。Agent 3 分析时，缺少复现信息用 `needs_ticket_info`，需要产品裁决用 `needs_design_input`，代码证据不足以定位用 `unlocalized`。保留已核实的线索，根因不明时不改代码。
+- 栈进入依赖时先核对业务传参、事件和样式覆盖。确认属于内部组件库后按平台规则转交，勿改依赖产物或添加绕过逻辑。
 
-This is defect repair, not greenfield delivery: skip PRD/architecture theater; localize → root cause → minimal solution → verify.
+## 示例
 
-## 适用
-analyze 阶段形成假设之前。
-
-## 不适用
-已经有失败测试且根因已写明时，不要再扩范围。
-
-## 反例
-堆三个互不相关的防御性 if。
-
-## 案例
-栈在 `login.ts:formatUser`，证据是 `user` 为 undefined：假设为调用方未等待加载，而不是重写登录模块。
+列表删除后刷新又出现。对比删除请求的记录 ID、返回结果和刷新数据。若请求使用排序前的行号选错记录，修正选取逻辑，并核对排序与未排序两条路径。仅在界面过滤掉该行会掩盖误删。
