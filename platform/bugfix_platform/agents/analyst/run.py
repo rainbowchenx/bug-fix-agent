@@ -107,7 +107,7 @@ def run_analyst(
         work_dir, code_knowledge.repoRoots, agent3_mcp_tools,
         full_access=project_integrations, source_dir=source_dir,
     )
-    inherited = project_mcp.inherited_skills(work_dir)
+    inherited = project_mcp.inherited_skills(work_dir, overlays_only=True)
     documents = find_claude_documents(work_dir, code_knowledge.repoRoots)
     project_guidance = render_claude_guidance(documents, code_knowledge.repoRoots)
     repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
@@ -117,6 +117,7 @@ def run_analyst(
     match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
     injected = discover_analyze_skills(
         work_dir,
+        native=project_mcp.full_access,
         inherited=inherited,
         repo_roots=code_knowledge.repoRoots,
         extra_dirs=extra_skill_dirs,
@@ -129,6 +130,7 @@ def run_analyst(
         fix_skills = tuple(
             discover_fix_skills(
                 work_dir,
+                native=project_mcp.full_access,
                 inherited=inherited,
                 repo_roots=code_knowledge.repoRoots,
                 extra_dirs=extra_skill_dirs,
@@ -220,7 +222,8 @@ def run_analyst(
             by_outcome[tr["outcome"]] = by_outcome.get(tr["outcome"], 0) + 1
 
         batch = inputs.batch
-        skill_details = skill_discovery(work_dir, code_knowledge.repoRoots, injected, skill_reads)
+        skill_details = skill_discovery(work_dir, code_knowledge.repoRoots, injected, skill_reads,
+                                        native=project_mcp.full_access)
         if repair_skill is not None:
             skill_details.append({
                 "source": "user_repair", "name": repair_skill.name,
@@ -240,6 +243,7 @@ def run_analyst(
         report = {
             "runtimeProfile": profile,
             "skillDiscovery": skill_details,
+            "skillUsage": list(project_mcp.skill_events),
             "schemaVersion": ANALYSIS_REPORT_SCHEMA_VERSION,
             "productLine": defect_batch.productLine,
             "workDir": source_dir,

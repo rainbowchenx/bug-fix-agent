@@ -36,7 +36,7 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
     git(work, "branch", "release/B")
     project_skill = work / ".claude" / "skills" / "preview" / "SKILL.md"
     project_skill.parent.mkdir(parents=True)
-    project_skill.write_text("---\nname: preview\nprofiles: bugfix\n---\nProject preview convention.", encoding="utf-8")
+    project_skill.write_text("---\nname: preview\ndescription: Diagnose preview problems\n---\nProject preview convention.", encoding="utf-8")
     repair_skill = tmp_path / "user-skill" / "SKILL.md"
     repair_skill.parent.mkdir()
     repair_skill.write_text("---\nname: preview\nprofiles: unrelated\n---\nUser requires a retry guard.", encoding="utf-8")
@@ -59,7 +59,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
             assert str(work) not in options.add_dirs
             staging, = [Path(d) for d in options.add_dirs if (Path(d) / ".claude/skills/preview/SKILL.md").exists()]
             skill_roots.append(staging)
-            assert "Project preview convention." in system
+            assert "Project preview convention." in (staging / ".claude/skills/preview/SKILL.md").read_text()
+            assert "Project preview convention." not in system
             assert "docs" in options.mcp_servers
         if "Agent-3 fix editor" in system:
             phases.append("fix")
@@ -95,7 +96,8 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
                 }]},
             }
         if resumed:
-            assert "Project preview convention." in system
+            assert "Project preview convention." not in system
+            assert any((Path(p["path"]) / ".claude-plugin/plugin.json").is_file() for p in options.plugins)
             assert "## Required user repair Skill" in system
             if feedback_format == "named":
                 assert "'work:preview'" in system
@@ -114,6 +116,10 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
             assert options.strict_mcp_config is (integrations is False)
             assert ("docs" in options.mcp_servers) is (integrations is not False)
             assert "User requires a retry guard." not in system
+        if resumed:
+            from types import SimpleNamespace
+            yield SimpleNamespace(content=[{"id": "preview-call", "name": "Skill", "input": {"skill": "preview"}}])
+            yield SimpleNamespace(content=[{"tool_use_id": "preview-call", "is_error": False}])
         yield ResultMessage(
             subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
             num_turns=1, session_id="session", result=json.dumps(payload), structured_output=payload,
@@ -205,6 +211,9 @@ def test_nexas_resumes_ticket_and_injects_separate_repair_skill(
     assert "analysisUsage:" not in markdown and "缺陷处理清单" in markdown
     assert usage["turns"] == 1
     assert any(item.get("source") == "user_repair" for item in report["skillDiscovery"])
+    assert [(event["name"], event["phase"], event["status"]) for event in report["skillUsage"]] == [
+        ("preview", "analysis", "succeeded"), ("preview", "repair", "succeeded"),
+    ]
     attempt_id = json.loads(latest.read_text(encoding="utf-8"))["attemptId"]
     attempt = json.loads((latest.parent / "attempts" / attempt_id / "attempt.json").read_text(encoding="utf-8"))
     assert attempt["parentAttemptId"] == parent

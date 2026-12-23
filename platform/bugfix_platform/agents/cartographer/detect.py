@@ -342,6 +342,7 @@ def read_conventions(
     repo_roots: list[RepoRoot],
     *,
     documents: Sequence[tuple[str, str]] | None = None,
+    native_skills: bool = False,
 ) -> dict:
     root = Path(work_dir)
     from_claude: list[str] = []  # 契约保留字段；不再填 CLAUDE.md 截取
@@ -388,7 +389,7 @@ def read_conventions(
                 framework_id = "trellis"
 
         skills_dir = abs_path / ".claude" / "skills"
-        if skills_dir.is_dir():
+        if not native_skills and skills_dir.is_dir():
             for name in skills_dir.iterdir():
                 bound_skills.append(name.name)
                 entries.append(

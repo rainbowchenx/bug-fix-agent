@@ -407,6 +407,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     model = model_from_env(req.model)
     if req.injected_skills:
         system_prompt = _SYSTEM_PROMPT + analyze_skills_addon(req.injected_skills)
+    elif req.project_mcp.full_access:
+        system_prompt = _SYSTEM_PROMPT
     else:
         system_prompt = _SYSTEM_PROMPT + skills_system_addon(
             (
@@ -539,6 +541,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         req.artifact_dir,
         f"agent3-{req.ticket.defectId}",
         tag="[agent3]",
+        skill_events=req.project_mcp.skill_events,
     )
     responses: list[dict[str, Any]] = []
     saved_responses = 0

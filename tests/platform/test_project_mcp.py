@@ -12,6 +12,7 @@ from bugfix_platform.sdk.analyze import run_claude_analyze
 from bugfix_platform.sdk.codegraph import CodeGraphStatus
 from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
 from bugfix_platform.sdk.project_mcp import installed_plugins, load_project_mcp
+from bugfix_platform.sdk.skills import package_skills_root
 from bugfix_platform.workflow.run import run_three_agent_workflow
 from tests.platform.sdk_prompt import prompt_text
 from tests.platform.test_repair_entry import _batch, _knowledge
@@ -176,7 +177,8 @@ def test_full_integrations_load_all_repo_servers_and_installed_plugins(tmp_path,
     options = project.sdk_options(str(isolated))
     assert options["strict_mcp_config"] is False
     assert options["setting_sources"] == ["user", "project", "local"]
-    assert options["plugins"] == [{"type": "local", "path": str(project_plugin)}]
+    assert options["plugins"] == [{"type": "local", "path": str(project_plugin)},
+                                  {"type": "local", "path": str(package_skills_root())}]
     assert options["add_dirs"] == [str(isolated / "nested")]
     assert {"docs", "extra"} < set(options["mcp_servers"])
     alias, = set(options["mcp_servers"]) - {"docs", "extra"}
@@ -217,8 +219,13 @@ def test_agent2_sdk_receives_full_integrations(tmp_path, monkeypatch):
 
     async def query(*, prompt, options):
         assert str(source) not in options.add_dirs
+        assert "Skill" in options.allowed_tools
+        assert "Available package skills" not in prompt_text(options.system_prompt)
+        assert {"type": "local", "path": str(package_skills_root())} in options.plugins
         assert (Path(options.add_dirs[-1]) / ".claude/skills/native/SKILL.md").read_text() == "Native skill"
         seen.append(options)
+        yield SimpleNamespace(content=[dict(name="Skill", input={"skill": "native"}, id="native-1")])
+        yield SimpleNamespace(content=[dict(tool_use_id="native-1", is_error=False)])
         yield ResultMessage(
             subtype="success", duration_ms=1, duration_api_ms=1,
             is_error=False, num_turns=1, session_id="s",
@@ -230,6 +237,8 @@ def test_agent2_sdk_receives_full_integrations(tmp_path, monkeypatch):
     req.project_mcp = project
     result = query_cartography(req)
     assert result.parsed is not None
+    assert project.skill_events[0]["name"] == "native"
+    assert project.skill_events[0]["status"] == "succeeded"
     assert seen[0].strict_mcp_config is False
     assert "mcp__docs__*" in seen[0].allowed_tools and "Bash" in seen[0].disallowed_tools
     assert seen[0].permission_mode == "default"

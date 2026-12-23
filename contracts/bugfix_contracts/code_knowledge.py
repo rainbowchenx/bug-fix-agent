@@ -259,6 +259,7 @@ def mutating_reason(command: str) -> str | None:
 class CodeKnowledge(BaseModel):
     runtimeProfile: dict[str, Any] = Field(default_factory=dict)
     skillDiscovery: list[dict[str, Any]] = Field(default_factory=list)
+    skillUsage: list[dict[str, Any]] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")
 
     schemaVersion: Literal["0.4.0"]

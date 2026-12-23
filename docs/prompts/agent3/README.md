@@ -15,7 +15,9 @@ SOP 以 `platform/skills/` 里的 `systematic-debugging` / `hierarchical-localiz
 
 位置、合并顺序、`--skills-dir` / `BUGFIX_SKILLS_DIR` / `options.skillsDirs` 见 `docs/prompts/agent2/README.md`。
 
-Agent-3 分析加载 `profiles` 含 **`analyze`** 或 **`bugfix`** 的 skill；`--apply-fix` 再加载 **`fix`**。`.bugfix/skills` 与 `--skills-dir` 未写 profiles 的也会进 Agent-3。`profiles: cartography` 只给 Agent-2。
+开启项目集成时，Claude Code 自行发现并调用普通项目、个人和插件 Skill，无需 `profiles`。原生调用及文件读取记录在 `analysis-report.skillUsage`。
+
+对于平台显式注入和关闭项目集成的兼容模式，Agent-3 分析加载 `profiles` 含 **`analyze`** 或 **`bugfix`** 的 skill；`--apply-fix` 再加载 **`fix`**。`.bugfix/skills` 与 `--skills-dir` 未写 profiles 的也会进 Agent-3。`profiles: cartography` 只给 Agent-2。
 
 命中的 skill 名写入 `analysis-report.boundSkills[]`（overlay 在前）。SDK analyze 会把 overlay 正文放进 system prompt 的 **HIGHEST PRIORITY** 段。
 
@@ -41,7 +43,7 @@ Agent-3 分析加载 `profiles` 含 **`analyze`** 或 **`bugfix`** 的 skill；`
 1. 遵守适用的项目规范。有已核验引用时先检查触发条件与修改点的因果关系，只有候选时先核对最相关的调用方，候选为空时从症状和附件寻找实际入口。后续搜索应解决会影响修复判断的问题。
 2. 不要编造路径或 outcome 枚举外的字段。
 3. applyFix=false 时有可信根因和修复计划也走 outcome=plan_only；suggestedVerify.executed 必须为 false。
-4. 交出 analysis-report.json。boundSkills 应列出本次实际用到的 analyze skill 名。
+4. 交出 analysis-report.json。boundSkills 表示平台绑定信息，实际调用以 skillUsage 为准。
 ```
 
 效果怎么判（定位 / 结局桶 / 根因人审，以及过程门禁）：[`docs/field-eval/agent3/README.md`](../../field-eval/agent3/README.md)。对已有报告打分：`python evals/eval_agent3.py --report analysis-report.json --cases cases.json`。

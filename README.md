@@ -310,7 +310,7 @@ raw-defects  ──Agent-1──►  defect-batch  ──Agent-2──►  code-
 - `--apply-fix` 要求改动后的 JS、TS、Vue 和 JSON 等文件完整通过基础语法检查。项目编译、lint 和单测若在改动前已无法执行，报告保留提醒，不阻止提交。新增问题交回模型重修，最多 3 轮。改动后才失效的检查或缺少任何有效检查时只保留诊断补丁。
 - 实仓怎么打分：[`docs/field-eval/agent3/README.md`](docs/field-eval/agent3/README.md)（`evals/eval_agent3.py`）
 
-仓特异性 skill 写法与注入位置：[`docs/prompts/agent2/`](docs/prompts/agent2/)（Agent-3 共用，见 [`docs/prompts/agent3/`](docs/prompts/agent3/)）。`profiles: bugfix` 两边都加载；overlay 压过包内置 SOP。
+Nexas 默认开启 `project_integrations`。Claude Code 自行发现和调用项目、个人及插件 Skill，项目的 `.claude/skills/<name>/SKILL.md` 无需填写 `profiles`。平台 Skill 使用 `bugfix-platform:` 命名空间。需要显式注入业务规范时，可参考 [Agent-2](docs/prompts/agent2/) 和 [Agent-3](docs/prompts/agent3/) 的说明。
 
 **匹配池（默认进入 Agent-2/3）：** `strict` | `locatable_only` | `needs_info`  
 （`hard_reject` / `security` / `excluded` 默认不分析）

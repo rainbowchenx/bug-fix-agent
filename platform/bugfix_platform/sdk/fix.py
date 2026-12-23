@@ -167,6 +167,8 @@ def run_claude_fix(req: FixRequest) -> FixResult:
     model = model_from_env(req.model)
     if req.injected_skills:
         system_prompt = _FIX_SYSTEM_PROMPT + fix_skills_addon(req.injected_skills)
+    elif req.project_mcp.full_access:
+        system_prompt = _FIX_SYSTEM_PROMPT
     else:
         system_prompt = _FIX_SYSTEM_PROMPT + skills_system_addon(
             ("hierarchical-localization", "systematic-debugging")
@@ -185,6 +187,7 @@ def run_claude_fix(req: FixRequest) -> FixResult:
         req.artifact_dir,
         f"agent3-fix-{req.ticket.defectId}",
         tag="[agent3-fix]",
+        skill_events=req.project_mcp.skill_events,
     )
 
     session: str | None = None

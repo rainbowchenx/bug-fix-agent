@@ -1,4 +1,4 @@
-"""发现并合并 Agent-2 / Agent-3 可注入的仓特异性 skill。
+"""发现并合并平台显式注入的 Skill。完整集成模式下原生插件及 .claude/skills 交给 CLI。
 
 优先级（同名后者覆盖；提示词里 overlay 永远压过包内置）::
 
@@ -83,7 +83,7 @@ def discover_cartography_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
-    *, inherited: Sequence[InjectedSkill] = (),
+    *, inherited: Sequence[InjectedSkill] = (), native: bool = False,
 ) -> list[InjectedSkill]:
     """发现 Agent-2 cartography skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -91,6 +91,7 @@ def discover_cartography_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=CARTOGRAPHY_PROFILE,
+        native=native,
         inherited=inherited,
     )
 
@@ -99,7 +100,7 @@ def discover_analyze_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
-    *, inherited: Sequence[InjectedSkill] = (),
+    *, inherited: Sequence[InjectedSkill] = (), native: bool = False,
 ) -> list[InjectedSkill]:
     """发现 Agent-3 analyze skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -107,6 +108,7 @@ def discover_analyze_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=ANALYZE_PROFILE,
+        native=native,
         inherited=inherited,
     )
 
@@ -115,7 +117,7 @@ def discover_fix_skills(
     work_dir: str | Path,
     repo_roots: Sequence[RepoRoot] | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
-    *, inherited: Sequence[InjectedSkill] = (),
+    *, inherited: Sequence[InjectedSkill] = (), native: bool = False,
 ) -> list[InjectedSkill]:
     """发现 Agent-3 ``--apply-fix`` 改码 skill（overlay 在前）。"""
     return discover_injected_skills(
@@ -123,6 +125,7 @@ def discover_fix_skills(
         repo_roots=repo_roots,
         extra_dirs=extra_dirs,
         profile=FIX_PROFILE,
+        native=native,
         inherited=inherited,
     )
 
@@ -182,6 +185,7 @@ def discover_injected_skills(
     *,
     profile: str,
     inherited: Sequence[InjectedSkill] = (),
+    native: bool = False,
 ) -> list[InjectedSkill]:
     """按 merge 顺序发现指定 profile 的 skill。
 
@@ -202,12 +206,12 @@ def discover_injected_skills(
         for skill in skills:
             by_key[(skill.repoId, skill.name)] = skill
 
-    absorb(_package_skills(match_profiles))
+    if not native:
+        absorb(_package_skills(match_profiles))
     absorb(skill for skill in inherited
-           if _matches_agent(skill, match_profiles, allow_unprofiled=skill.source == "bugfix"))
-    roots = list(repo_roots) if repo_roots else []
-    if not roots:
-        roots = [RepoRoot(path=".")]
+           if (not native or skill.source == "bugfix")
+           and _matches_agent(skill, match_profiles, allow_unprofiled=skill.source == "bugfix"))
+    roots = () if native else (repo_roots or [RepoRoot(path=".")])
     for rr in roots:
         abs_path = root if rr.path in (".", "") else root / rr.path
         repo_id = "." if rr.path in (".", "") else rr.path

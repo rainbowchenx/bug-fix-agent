@@ -24,7 +24,9 @@ SOP 以 `platform/skills/code-cartography/SKILL.md` 为准；本页说明「怎�
 
 ---
 
-## 3. 注入位置（后者覆盖同名）
+## 3. 原生发现和显式注入
+
+启用 `project_integrations` 时，Claude Code 自行发现并按需调用 `.claude/skills`、个人 Skill 和插件。项目 Skill 无需 `profiles`。平台内置 Skill 由 `bugfix-platform` 插件提供。下表前两行及其阶段过滤仅适用于关闭原生集成的兼容模式。其余显式注入位置仍按原有优先级处理。
 
 | 来源 | 路径 | 适用 |
 |---|---|---|

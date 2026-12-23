@@ -42,12 +42,12 @@ def runtime_profile(agent3_max_turns: int | None = None) -> RuntimeProfile:
     )
 
 
-def skill_discovery(work_dir: str, repo_roots, selected, read_paths=(), *, profile="analyze"):
+def skill_discovery(work_dir: str, repo_roots, selected, read_paths=(), *, profile="analyze", native=False):
     from bugfix_platform.sdk.skill_inject import _load_skill
     chosen={str(s.skill_md.resolve()) for s in selected}
     results=[]
     seen=set()
-    for rr in repo_roots or []:
+    for rr in (() if native else repo_roots or []):
         root=Path(work_dir)/rr.path/'.claude'/'skills'
         for path in sorted(root.glob('*/SKILL.md')):
             seen.add(str(path.resolve()))

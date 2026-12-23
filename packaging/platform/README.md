@@ -177,12 +177,20 @@ Agent3 按票串行运行。通过交付门槛的补丁由平台本地提交，�
 
 `project_integrations: true` 适用于首跑和续跑的 SDK 会话。它加载工作根及发现的子仓中的全部 `.mcp.json` 服务，无须逐工具列白名单，并启用 Claude Code 用户、项目与本地配置以及同账号适用的已安装插件。插件目录从 `CLAUDE_CONFIG_DIR` 或用户的 `~/.claude` 找到。同名子仓 MCP 获得独立别名。可选 MCP 或插件配置有误时，平台记录诊断并继续使用可用配置。Claude Code 自身的组织策略和服务认证仍生效。此开关会允许业务 MCP 和插件执行其自身操作，适用于信任这些配置的公司工作区。
 
+#### 原生 Skill 的发现和调用
+
+启用项目集成后，Agent-2 调查、Agent-3 分析和修复都由 Claude Code 发现并按需调用 Skill。普通项目 Skill 放在 `.claude/skills/<name>/SKILL.md`，无需 `profiles`。平台不根据缺陷关键词选择 Skill，也不把这些文件的正文预先放入提示词。原生调用限制（如 `disable-model-invocation`）由 Claude Code 处理。平台内置 Skill 以本地插件 `bugfix-platform` 提供，同名项目 Skill 可以与 `bugfix-platform:systematic-debugging` 等插件 Skill 共存。
+
+`repair_skill` 仍用于明确指定 Agent-3 应采用的业务规范。工作根 `.bugfix/skills`、显式额外目录保留原有注入方式。关闭项目集成时继续使用原有受限模式和阶段筛选。
+
+`code-knowledge.json` 和 `analysis-report.json` 的 `skillUsage` 记录本次执行观测到的工具事件。按 `phase`、`ticketIds`、`toolUseId` 核对。Agent-2 的票号表示本次调查组。 `Skill` 表示原生调用，`Read` 表示读取了名为 `SKILL.md` 的文件。状态为 `succeeded`、`failed` 或未收到返回的 `unconfirmed`。调用成功无法证明模型已采纳全部指导。空数组表示没有观察到调用或读取，不代表没有可用 Skill。`skillDiscovery` 和 `boundSkills` 主要描述平台显式绑定，不能用来统计原生调用。
+
 #### worktree 中的本地 MCP 和 Skill
 
 启用项目集成并指定 `fix_branch` 时，Agent-2 和 Agent-3 优先使用目标分支的配置。首跑和反馈续跑都从原工作目录查找缺失的本地配置，包括被 Git 忽略的文件。源仓 HEAD 或暂存区已跟踪的文件不会跨分支继承。多仓项目按工作根及对应子仓分别查找。
 
 - 目标仓没有 `.mcp.json` 时才读取对应源仓的本地文件。已有文件整份优先，即使是空服务列表。stdio 服务从 worktree 对应仓根启动，命令引用的脚本和依赖需要在该环境可用。
-- `.claude/skills/<目录>/SKILL.md` 按目录和声明名称去重。SDK 会话通过独立临时目录发现缺失的本地 Skill 和配套文件，结束后清理。平台主动注入仍遵循 profiles 和白名单。工作根的 `.bugfix/skills` 也按原有规则补充。
+- `.claude/skills/<目录>/SKILL.md` 优先使用目标分支已有的目录和同名定义。SDK 会话通过独立临时目录发现缺失的本地 Skill 和配套文件，结束后清理。工作根的 `.bugfix/skills` 也按原有规则补充。
 - 未指定修复分支时，平台照常从原目录发现 MCP 和注入规则，切换到隔离修复目录时也可发现本地原生 Skill。
 
 继承不会把配置写入修复分支，也不会复制源仓的 `.claude/settings.local.json`、插件目录或整个代码目录。只在可信项目启用，执行前请检查本地 MCP 命令和 Skill 脚本。

@@ -1,6 +1,6 @@
 ---
 name: monorepo-workspace
-description: Use when the repo has workspaces or pnpm-workspace — install and test the package that owns the defect.
+description: Identify the workspace package that owns the defect and its existing verification commands.
 ---
 
 # Monorepo Workspace
@@ -14,7 +14,7 @@ pnpm/yarn/npm workspaces，缺陷路径落在某个子包。
 ## 步骤
 1. 看 lockfile 与 `packageManager` 选 pnpm / yarn / npm。
 2. 用缺陷路径或 `package: name` 选定子包。
-3. 在该包运行 test，而不是只跑根脚本却测错包。
+3. 核实验证命令覆盖目标包。只在当前阶段允许时执行检查，不安装依赖。
 
 ## 反例
 在 pnpm 仓执行 `npm install` 生成第二份 lockfile。

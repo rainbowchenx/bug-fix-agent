@@ -1,5 +1,6 @@
 {
-  "name": "bugfix-platform-skills",
-  "version": "0.2.0",
-  "description": "Builtin skills for Agent-2 cartography and Agent-3 analyze sessions"
+  "name": "bugfix-platform",
+  "version": "0.3.0",
+  "skills": "./",
+  "description": "Repository investigation and defect repair guidance for BugfixAgent"
 }

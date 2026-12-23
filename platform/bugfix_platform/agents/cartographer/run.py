@@ -106,12 +106,14 @@ def run_cartographer(
         hints = [f"caller:{profile}", *hints]
         tech = dict(tech)
         tech["notes"] = f"profile={profile} (caller-supplied)"
-    conventions = read_conventions(work_dir, repo_roots, documents=claude_documents)
+    conventions = read_conventions(work_dir, repo_roots, documents=claude_documents,
+                                   native_skills=project_integrations)
     project = load_project_mcp(
         work_dir, repo_roots, full_access=project_integrations, source_dir=integration_source,
     )
     injected = discover_cartography_skills(
-        work_dir, repo_roots, extra_skill_dirs, inherited=project.inherited_skills(work_dir),
+        work_dir, repo_roots, extra_skill_dirs, inherited=project.inherited_skills(work_dir, overlays_only=True),
+        native=project.full_access,
     )
     bound_skills, atlas_entries = _bind_injected_skills(
         work_dir, conventions, injected
@@ -253,7 +255,9 @@ def run_cartographer(
             "agent2Seconds": round(time.monotonic() - started, 3),
         },
         "runtimeProfile": runtime_profile().model_dump(),
-        "skillDiscovery": skill_discovery(work_dir, result.knowledge.repoRoots, injected, result.skill_reads, profile="cartography"),
+        "skillDiscovery": skill_discovery(work_dir, result.knowledge.repoRoots, injected, result.skill_reads,
+                                          profile="cartography", native=project.full_access),
+        "skillUsage": list(project.skill_events),
     })
     return _with_enrich_hint(knowledge, result.source, result.detail)
 

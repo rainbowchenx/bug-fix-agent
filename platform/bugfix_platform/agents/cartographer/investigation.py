@@ -91,10 +91,21 @@ def _identity(req: CartographyRequest, *, exclude_dirs: frozenset[Path] = frozen
 
 
 def _integration_digest(req: CartographyRequest) -> str:
+    from bugfix_platform.sdk.skills import package_skills_root
+
     project = req.project_mcp
     config_root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
     files = [config_root / "settings.json", config_root / "plugins" / "installed_plugins.json"]
     files.extend(path / ".claude-plugin" / "plugin.json" for path in project.plugin_dirs)
+    package = package_skills_root()
+    files.append(package / ".claude-plugin/plugin.json")
+    files.extend(sorted(package.glob("*/SKILL.md")))
+    # Fingerprint the visible skill files without selecting them or injecting their content.
+    for directory in [config_root, *(Path(req.work_dir) / repo / ".claude"
+                                     for repo in (Path("."), *project.repo_dirs))]:
+        files.extend(sorted((directory / "skills").glob("*/SKILL.md")))
+    for repo in project.local_repos:
+        files.extend(skill.skill_md for skill in repo.skills(Path(req.work_dir).resolve(), (".claude",)))
     content = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
                for path in files]
     return hashlib.sha256(json.dumps(

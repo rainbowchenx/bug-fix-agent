@@ -17,6 +17,7 @@ from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.worktree_config import LocalRepo, native_skill_dirs
 from bugfix_platform.sdk.skill_inject import InjectedSkill
+from bugfix_platform.sdk.skills import package_skills_root
 
 _TOOL_NAME = re.compile(r"mcp__([A-Za-z0-9_-]+?)__[A-Za-z0-9_-]+")
 
@@ -33,10 +34,12 @@ class ProjectMcp:
     repo_dirs: tuple[Path, ...] = ()
     plugin_dirs: tuple[Path, ...] = ()
     local_repos: tuple[LocalRepo, ...] = ()
+    skill_events: list[dict[str, Any]] = field(default_factory=list, compare=False, repr=False)
 
-    def inherited_skills(self, work_dir: str | Path) -> list[InjectedSkill]:
+    def inherited_skills(self, work_dir: str | Path, *, overlays_only: bool = False) -> list[InjectedSkill]:
         checkout = Path(work_dir).resolve()
-        return [skill for repo in self.local_repos for skill in repo.skills(checkout)]
+        folders = (".bugfix",) if overlays_only else (".claude", ".bugfix")
+        return [skill for repo in self.local_repos for skill in repo.skills(checkout, folders)]
 
     @contextmanager
     def session_skills(self, options: Any):
@@ -83,8 +86,12 @@ class ProjectMcp:
                 permission_mode="default",
                 can_use_tool=_approve_integration_tool,
             )
-            if self.plugin_dirs:
-                options["plugins"] = [{"type": "local", "path": str(path)} for path in self.plugin_dirs]
+            plugins = list(self.plugin_dirs)
+            package = package_skills_root()
+            if (package / ".claude-plugin/plugin.json").is_file() and package not in plugins:
+                plugins.append(package)
+            if plugins:
+                options["plugins"] = [{"type": "local", "path": str(path)} for path in plugins]
             return options
 
         from claude_agent_sdk import HookMatcher

@@ -41,11 +41,11 @@ class LocalRepo:
         return (path.is_file() and path.resolve() == path and self.tracked is not None
                 and path.relative_to(self.source) not in self.tracked)
 
-    def skills(self, checkout: Path) -> Iterator[InjectedSkill]:
+    def skills(self, checkout: Path, folders: tuple[str, ...] = (".claude", ".bugfix")) -> Iterator[InjectedSkill]:
         target = checkout / self.relative
         if not target.is_dir() or target.resolve() != target or target == self.source:
             return
-        for folder in (".claude", ".bugfix"):
+        for folder in folders:
             if folder == ".bugfix" and self.relative != Path("."):
                 continue
             directory = self.source / folder / "skills"
@@ -71,8 +71,7 @@ class LocalRepo:
 @contextmanager
 def native_skill_dirs(repos: tuple[LocalRepo, ...], checkout: Path) -> Iterator[list[str]]:
     """Expose only missing Claude skills and their local resources via --add-dir."""
-    selected = [(repo, skill.skill_md.parent) for repo in repos for skill in repo.skills(checkout)
-                if skill.source == "claude_dir"]
+    selected = [(repo, skill.skill_md.parent) for repo in repos for skill in repo.skills(checkout, (".claude",))]
     if not selected:
         yield []
         return

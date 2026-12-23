@@ -342,7 +342,7 @@ def query_cartography(
     system_prompt = _MAP_SYSTEM_PROMPT if req.map_only else _SYSTEM_PROMPT
     if req.injected_skills:
         system_prompt += cartography_skills_addon(req.injected_skills)
-    else:
+    elif not req.project_mcp.full_access:
         system_prompt += skills_system_addon(
             (
                 "code-cartography",
@@ -449,6 +449,7 @@ def query_cartography(
         req.artifact_dir,
         f"agent2-{req.group_id or 'group'}",
         tag="[agent2]",
+        skill_events=req.project_mcp.skill_events,
     )
 
     def write_artifact(write: Callable[[], Any]) -> None:

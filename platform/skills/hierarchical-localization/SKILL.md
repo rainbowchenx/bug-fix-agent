@@ -9,7 +9,7 @@ description: Use to locate bug sites — repo → package → file → symbol �
 2. Map to package or feature folder.
 3. Grep for unique symbols; open 2–5 candidate files.
 4. Identify the earliest incorrect assumption, not only the crash line.
-5. Record file paths in the root-cause writeup and in `LOCALIZATION.editTargets`.
+5. Cite the relevant source in the current phase's output format. For Agent-3 analysis, separate evidence in `localization.candidates` from intended edits in `proposedFix.targetFiles`.
 
 ## 适用
 analyze，产出 localization。
@@ -21,7 +21,7 @@ analyze，产出 localization。
 仓库 → 包 → 文件 → 符号 → 行。
 
 ## 反例
-把整个 `src/` 放进 editTargets。
+把整个 `src/` 列为修改目标。
 
 ## 案例
-栈顶 `formatUser` 在 `src/login.ts`：suspectFiles 与 editTargets 都只含该文件。
+若栈顶 `formatUser` 在 `src/login.ts`，先核实调用方传入的值，再确定需要修改的文件。

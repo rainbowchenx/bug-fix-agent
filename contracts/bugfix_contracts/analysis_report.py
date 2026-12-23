@@ -323,6 +323,7 @@ class AnalysisReport(BaseModel):
 
     runtimeProfile: dict[str, Any] = Field(default_factory=dict)
     skillDiscovery: list[dict[str, Any]] = Field(default_factory=list)
+    skillUsage: list[dict[str, Any]] = Field(default_factory=list)
     batchWorktree: Optional[str] = None
     batchBranch: Optional[str] = None
     batchWorktrees: list[dict[str, Any]] = Field(default_factory=list)

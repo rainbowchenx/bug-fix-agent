@@ -5,7 +5,7 @@ description: Use when investigating failures — reproduce, isolate, hypothesize
 
 # Systematic Debugging
 
-**IRON LAW:** No code changes without a proven hypothesis. Every change must trace to evidenced root cause. If blocked, mark `needs_more_context` / `not_actionable` — do not ship symptom patches.
+Every change must trace to an evidenced root cause. Use the current phase's output contract. In Agent-3 analysis, use `needs_ticket_info` for a decisive missing ticket fact and `unlocalized` when investigation cannot establish the cause.
 
 ## Process
 
@@ -14,7 +14,7 @@ description: Use when investigating failures — reproduce, isolate, hypothesize
 3. Map to a failure mode: `race_condition` | `nil_propagation` | `state_corruption` | `integration_failure` | `configuration_drift` | `stale_cache` | `logic_error` | `api_contract_mismatch` | `other`.
 4. Form **one** explicit hypothesis; gather evidence with reads/searches before editing.
 5. **3-strike:** if the same hypothesis fails three checks, stop and re-investigate (do not pile symptom patches).
-6. Only then propose a minimal fix with `target_files` allowlist.
+6. In Agent-3 analysis, name only the intended edits in `proposedFix.targetFiles`.
 7. Prefer evidence over speculation.
 
 ## BugFix light path

@@ -190,6 +190,9 @@ class TraceRecorder:
         self._turn_thinking = 0
         self._turn_tools: list[str] = []
         self._phase = "initial"
+        self.skill_events: list[dict[str, Any]] | None = None
+        self._pending_skills: dict[str, dict[str, Any]] = {}
+        self._tickets: list[str] = []
         self._has_text = False
         self._tools: dict[str, str] = {}
         self._partials: dict[tuple[str | None, int], list[str]] = {}
@@ -265,6 +268,8 @@ class TraceRecorder:
 
     def begin(self, phase: str, prompt: str, *, tickets: list[str]) -> None:
         self._phase = phase
+        self._tickets = list(tickets)
+        self._pending_skills.clear()
         if not self.detailed:
             self._write("request", phase=phase)
             return
@@ -279,6 +284,39 @@ class TraceRecorder:
             self._write("error", text=str(error))
             self._live(f"SDK error · {_short(str(error), 240)}", milestone=True)
 
+    def _observe_skills(self, message: Any) -> None:
+        """Keep receipts even when verbose tracing is off. Never store arguments or skill bodies."""
+        blocks = getattr(message, "content", None)
+        if self.skill_events is None or not isinstance(blocks, list):
+            return
+        for block in blocks:
+            get = block.get if isinstance(block, dict) else lambda k: getattr(block, k, None)
+            result_id = get("tool_use_id")
+            if isinstance(result_id, str):
+                event = self._pending_skills.pop(result_id, None)
+                if event is not None:
+                    event["status"] = "failed" if get("is_error") else "succeeded"
+                    self._write("skill_usage", **event)
+                continue
+            tool, params, identifier = get("name"), get("input"), get("id")
+            if not isinstance(identifier, str) or not identifier or not isinstance(params, dict):
+                continue
+            if tool == "Skill":
+                name = params.get("skill")
+            elif tool == "Read" and isinstance(params.get("file_path"), str):
+                file = Path(params["file_path"].replace("\\", "/"))
+                if file.name != "SKILL.md":
+                    continue
+                name = file.parent.name
+            else:
+                continue
+            if not isinstance(name, str) or not name.strip():
+                continue
+            event = {"phase": self._phase, "ticketIds": self._tickets, "tool": tool,
+                     "name": name, "toolUseId": identifier, "status": "unconfirmed"}
+            self.skill_events.append(event)
+            self._pending_skills[identifier] = event
+
     def message(self, message: Any) -> None:
         """记录一条 SDK 消息。
 
@@ -286,7 +324,10 @@ class TraceRecorder:
         上一轮摘要、再递增轮次，最后才展开它的 content 块 —— 否则第一轮的
         思考/工具会被算到第 0 轮。
         """
-        if not self.enabled or self._closed:
+        if self._closed:
+            return
+        self._observe_skills(message)
+        if not self.enabled:
             return
         name = type(message).__name__
         parent = getattr(message, "parent_tool_use_id", None)
@@ -551,10 +592,13 @@ def open_recorder(
     name: str,
     *,
     tag: str = "",
+    skill_events: list[dict[str, Any]] | None = None,
 ) -> TraceRecorder:
     """按 ``artifact_dir/logs/`` 开一个记录器。
 
     ``artifact_dir`` 为空时仍可显示实时进度。
     """
     log_dir = (Path(artifact_dir) / "logs") if artifact_dir else None
-    return TraceRecorder(log_dir, name, tag=tag)
+    recorder = TraceRecorder(log_dir, name, tag=tag)
+    recorder.skill_events = skill_events
+    return recorder
