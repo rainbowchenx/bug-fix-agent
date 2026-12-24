@@ -307,6 +307,14 @@ workflow:
           required: false
           type: checkbox
           variable: apply_fix
+        - default: true
+          hint: 默认开启，仅用于可信项目。加载 Claude Code 的 MCP、插件和 Skill，取消勾选可关闭完整集成
+          label: 基础设置 / 启用项目集成
+          options: []
+          placeholder: ''
+          required: false
+          type: checkbox
+          variable: project_integrations
         - default: ''
           hint: 拉取并初筛完成后暂停，填写本地 Excel 并保存，点击继续后开始分析全部选中票
           label: 首次运行 / 分析前补充缺陷信息
@@ -483,6 +491,7 @@ workflow:
               feedback_file: str = "",
               repair_skill: str = "",
               supplement_before_analysis: bool = False,
+              project_integrations: bool = True,
           ) -> dict:
               """按 mode 组装 graph.py 认的参数 JSON。
 
@@ -562,6 +571,7 @@ workflow:
                       raise ValueError("反馈续跑需要提供 .xlsx 缺陷反馈表路径")
                   params = {"action": "resume", "work_dir": work_dir_value(dirs), "feedback_file": feedback}
                   params["apply_fix"] = flag(apply_fix)
+                  params["project_integrations"] = flag(project_integrations)
                   if text(repair_skill):
                       params["repair_skill"] = norm_path(repair_skill)
                   return {
@@ -584,6 +594,7 @@ workflow:
                   "repair_skill": norm_path(repair_skill),
               }
               params["apply_fix"] = flag(apply_fix)
+              params["project_integrations"] = flag(project_integrations)
               if choose == "continue":
                   token = text(feedback_file)
                   if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
@@ -628,6 +639,9 @@ workflow:
           - apply_fix
           value_type: boolean
           variable: apply_fix
+        - value_selector: ['1001', project_integrations]
+          value_type: boolean
+          variable: project_integrations
         - value_selector: ['1001', supplement_before_analysis]
           value_type: boolean
           variable: supplement_before_analysis

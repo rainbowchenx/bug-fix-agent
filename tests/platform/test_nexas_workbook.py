@@ -140,6 +140,11 @@ def test_dsl_inputs_and_end_nodes():
     fields = {v["variable"]: v for v in nodes["1001"]["variables"]}
     assert fields["supplement_before_analysis"]["type"] == "checkbox"
     assert not fields["supplement_before_analysis"]["default"]
+    assert fields["project_integrations"]["type"] == "checkbox"
+    assert fields["project_integrations"]["default"] is True
+    binding = next(v for v in nodes["1002"]["variables"] if v["variable"] == "project_integrations")
+    assert binding["value_selector"] == ["1001", "project_integrations"]
+    assert binding["value_type"] == "boolean"
     for end, agent in [("1014", "1012"), ("1015", "1013")]:
         assert {v["variable"]: v["value_selector"] for v in nodes[end]["outputs"]} == {
             key: [agent, key] for key in ("summary", "output_files")
@@ -153,11 +158,13 @@ def test_dsl_inputs_and_end_nodes():
         work = "D:/app/web;D:/app/ui" if profile == "electron_node" else "D:/app"
         first = json.loads(env["main"](work_dir=work, cartography_profile=profile)["result"])
         assert first["apply_fix"] is False
+        assert first["project_integrations"] is True
         assert not first.get("supplement_before_analysis")
         assert first["cartography_profile"] == profile
         resume = env["main"](mode="resume", work_dir=work, feedback_file="D:/反馈.xlsx")
         assert json.loads(resume["result"]) == {
             "action": "resume", "work_dir": first["work_dir"], "feedback_file": "D:/反馈.xlsx", "apply_fix": False,
+            "project_integrations": True,
         }
     initial = env["main"](work_dir="D:/app", supplement_before_analysis=True)["result"]
     assert json.loads(initial)["supplement_before_analysis"] is True
@@ -176,3 +183,24 @@ def test_dsl_inputs_and_end_nodes():
     assert routes["1031", nodes["1031"]["user_actions"][0]["id"]] == "1032"
     assert routes["1032", "source"] == "1033"
     assert routes["1033", "source"] == "1034"
+
+
+@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("false", False)])
+def test_dsl_project_integrations_independent_of_apply_fix(value, expected):
+    import yaml
+
+    path = next((GRAPH.parents[2] / "dsl").glob("*.yml"))
+    nodes = {n["id"]: n["data"] for n in yaml.safe_load(path.read_text(encoding="utf-8"))["workflow"]["graph"]["nodes"]}
+    env = {}
+    exec(nodes["1002"]["code"], env)
+    build = env["main"]
+    args = dict(work_dir="D:/app", apply_fix=True, project_integrations=value)
+    first = build(**args, supplement_before_analysis=True)["result"]
+    resume = build(**args, mode="resume", feedback_file="D:/反馈.xlsx")["result"]
+    retry = build(**args, mode="continue", feedback_file="a" * 32)["result"]
+    exec(nodes["1032"]["code"], env)
+    continued = env["main"](first, "待补充批次 " + "a" * 32)["result"]
+    for raw in (first, resume, retry, continued):
+        params = json.loads(raw)
+        assert params["project_integrations"] is expected
+        assert params["apply_fix"] is True
