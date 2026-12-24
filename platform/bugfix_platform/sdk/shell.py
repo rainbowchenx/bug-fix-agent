@@ -16,6 +16,7 @@ from typing import Any, Literal
 SHELL_TOOLS: tuple[str, ...] = ("Bash", "PowerShell", "Shell")
 # HookMatcher 的 matcher 是正则，不需要锚点。
 SHELL_TOOL_PATTERN = "Bash|PowerShell|Shell"
+GIT_HISTORY = re.compile(r"""\bgit\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)?(?:log|show|blame|reflog)\b""", re.I)
 
 ShellPhase = Literal["analysis", "repair"]
 

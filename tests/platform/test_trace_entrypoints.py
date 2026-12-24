@@ -76,4 +76,5 @@ def test_trace_presentation_through_workflow(tmp_path, monkeypatch, capsys, entr
         json.loads(line) for line in (output / "logs" / "agent3-D1.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     if mode == "detailed":
-        assert records[-1]["structuredOutput"] == payload
+        assert records[-2]["structuredOutput"] == payload
+        assert records[-1]["kind"] == "analysis_timing"

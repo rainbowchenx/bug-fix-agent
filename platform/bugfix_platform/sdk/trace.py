@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal, Optional
 
 from bugfix_contracts.analysis_report import SdkUsage
+from bugfix_platform.sdk.shell import GIT_HISTORY, is_shell_tool, shell_command
 
 # 单行摘要上限：stdout 总共 64 KB，按 20-30 轮估算，每行控在 150 字符内很安全。
 _SUMMARY_LINE_MAX = 150
@@ -267,6 +268,11 @@ class TraceRecorder:
         return {}
 
     def begin(self, phase: str, prompt: str, *, tickets: list[str]) -> None:
+        self._started = time.monotonic()
+        self._last_event = self._started
+        self._init_at = self._result_at = None
+        self._pending_tools: dict[str, bool] = {}
+        self._tool_wait = self._history_wait = 0.0
         self._phase = phase
         self._tickets = list(tickets)
         self._pending_skills.clear()
@@ -278,6 +284,28 @@ class TraceRecorder:
         self._tools.clear()
         self._write("request", prompt=prompt, tickets=tickets)
         self._live(f"{phase} [{', '.join(tickets)}]", milestone=True)
+
+    def end_analysis(self, reminders: int = 0) -> None:
+        if self._fh is None:
+            return
+        now = time.monotonic()
+        self._account_wait(now)
+        end = self._result_at or now
+        self._write(
+            "analysis_timing", phase=self._phase, tickets=self._tickets, reminders=reminders,
+            initSeconds=round(self._init_at - self._started, 3) if self._init_at else None,
+            toolSeconds=round(self._tool_wait, 3), gitHistorySeconds=round(self._history_wait, 3),
+            nonToolSeconds=round(end - self._init_at - self._tool_wait, 3) if self._init_at else None,
+            cleanupSeconds=round(now - end, 3) if self._result_at else None,
+        )
+
+    def _account_wait(self, now: float) -> None:
+        # Count overlapping requests once. History is a subset of tool time.
+        if self._pending_tools and self._init_at and not self._result_at:
+            self._tool_wait += now - self._last_event
+            if any(self._pending_tools.values()):
+                self._history_wait += now - self._last_event
+        self._last_event = now
 
     def error(self, error: Exception) -> None:
         if self.detailed:
@@ -356,6 +384,18 @@ class TraceRecorder:
     def _write(self, kind: str, **fields: Any) -> None:
         if self._fh is None:
             return
+        if self._phase.startswith("analysis") and kind in {"system", "tool_use", "tool_result", "result"}:
+            now = time.monotonic()
+            self._account_wait(now)
+            if kind == "system" and fields.get("subtype") == "init" and not self._init_at:
+                self._init_at = now
+            elif kind == "tool_use":
+                self._pending_tools[fields["toolUseId"]] = is_shell_tool(fields["name"]) and bool(
+                    GIT_HISTORY.search(shell_command(fields["input"])))
+            elif kind == "tool_result":
+                self._pending_tools.pop(fields["toolUseId"], None)
+            elif kind == "result":
+                self._result_at = now
         record = {"t": time.strftime("%H:%M:%S"), "kind": kind, **fields}
         if kind in {"request", "result"}:
             record["timestamp"] = time.time()
@@ -503,8 +543,8 @@ class TraceRecorder:
             ) if content is not None else ""
             tool_id = str(getattr(block, "tool_use_id", ""))
             ok = not bool(getattr(block, "is_error", False))
-            fields = {"content": content, "toolUseId": tool_id} if self.detailed else {"preview": _short(text, _TOOL_RESULT_PREVIEW)}
-            self._write("tool_result", turn=self._turn, ok=ok, bytes=len(text or ""), **fields)
+            fields = {"content": content} if self.detailed else {"preview": _short(text, _TOOL_RESULT_PREVIEW)}
+            self._write("tool_result", turn=self._turn, toolUseId=tool_id, ok=ok, bytes=len(text or ""), **fields)
             if self.detailed:
                 tool = self._tools.pop(tool_id, "Tool")
                 limit = 160 if self._display.nexas else 500

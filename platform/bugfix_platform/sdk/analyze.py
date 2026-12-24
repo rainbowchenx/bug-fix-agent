@@ -51,6 +51,9 @@ DISALLOWED_TOOLS = ["AskUserQuestion", "Edit", "Write", *SHELL_TOOLS, "NotebookE
 _CATALOG_ROLES = frozenset({"shell", "host", "route_table"})
 _SALVAGE_PROMPT = (
     "Stop exploring. Return the JSON analysis object now. Incomplete is OK. "
+    "Summarize only the conclusions already reached. Do not replay the investigation or "
+    "reconstruct source files. Give each causal link once, using existing evidence IDs. "
+    "Keep all acceptance targets and unresolved risks. "
     "If a technical link remains unresolved, name the exact symbol or file in rootCause.questions[].reason "
     "and cite the observed source line in localization.candidates. Never invent a gap. "
     "Call StructuredOutput directly if available, otherwise return plain JSON. Do not edit files."
@@ -364,8 +367,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         upstream_references=list(upstream.values()),
         upstream_searches=req.upstream_searches,
         prefer_codegraph=bool(req.codegraph and req.codegraph.ready),
-        shell=shell_open and not req.apply_fix,
-        shell_phase="analysis",
+        shell=shell_open,
+        shell_phase=shell_phase,
     )
     import claude_agent_sdk as sdk
     supports_tools = hasattr(sdk, "create_sdk_mcp_server") and hasattr(sdk, "tool")
@@ -635,7 +638,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         reported = None
         startup = True
         any_result = False
-        tools.begin_query(resumed_session, tool_history)
+        tools.begin_query(resumed_session, tool_history, turns=offered,
+                          locating=_needs_entry_check(req, investigation))
         if charge_budget:
             tools.usage.sdkCalls += 1
         try:
@@ -680,7 +684,10 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             raise TimeoutError(f"{phase} timeout")
         try:
             with budget.measure(phase), anyio.fail_after(remaining), project.session_skills(opts[0]):
-                await _stream(prompt_text, opts, phase)
+                try:
+                    await _stream(prompt_text, opts, phase)
+                finally:
+                    recorder.end_analysis(tools.reminders)
         except TimeoutError as err:
             raise TimeoutError(f"{phase} timeout") from err
 
@@ -812,6 +819,17 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
 
     hit_initial_limit = budget_stop
     original = next(_candidates(), None)
+    # A single JSON answer can span assistant text frames. Never combine different
+    # requests or infer missing fields. Apply the same validation and edit gates below.
+    if original is None and len(texts) > 1 and structured is None:
+        combined = "".join(texts)
+        try:
+            joined = json.loads(combined)
+        except json.JSONDecodeError:
+            joined = None
+        if isinstance(joined, dict) and joined.get("defectId") == req.ticket.defectId:
+            texts.append(combined)
+            original = next(_candidates(), None)
     if original is None and session_id and budget.can_start:
         # No complete analysis yet. Output-only salvage still spends analysis turns.
         try:
@@ -1340,6 +1358,9 @@ identify which of location, cause, minimal edit or regression protection it coul
 When all four are supported, finish now. Batch independent lookups in one turn. Recheck
 source when evidence is stale, contradictory or missing necessary context.
 Tools: Read, Glob, Grep, CodeGraph MCP when mounted, and a shell (Bash on Linux/macOS, PowerShell on Windows).
+Use native source tools for file discovery, search and reading so prior results can be reused.
+Only inspect Git history when a specific change could distinguish causes. Limit by path and
+revision range, reuse prior results, and narrow timed-out queries instead of repeating them.
 Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
 commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,
 never install packages, never reach the network, never delete or elevate.
@@ -1624,6 +1645,11 @@ def _offered_screenshots(req: AnalyzeRequest) -> list[str]:
     return ticket_screenshots(req.work_dir, req.ticket.attachmentRefs) if images_allowed() else []
 
 
+def _needs_entry_check(req: AnalyzeRequest, investigation: dict[str, Any]) -> bool:
+    return (investigation.get("investigationDisposition") == "handoff"
+            and not investigation.get("candidates") and not req.previous_attempt)
+
+
 def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None = None) -> str:
     t = req.ticket
     supplement = f"Additional user context before analysis: {t.preAnalysisSupplement}\n" if t.preAnalysisSupplement else ""
@@ -1699,7 +1725,11 @@ def _build_prompt(req: AnalyzeRequest, *, investigation: dict[str, Any] | None =
         if not paths:
             navigation["modules"] = modules[:4]
 
-    if investigation.get("verifiedReferences"):
+    if _needs_entry_check(req, investigation):
+        focus = ("First test the strongest remaining entry point against the trigger, using verifiedReferences "
+                 "and prior exclusions. Follow new local evidence normally. If this check adds no lead, "
+                 "report unlocalized or ask for the specific missing fact. Empty candidates alone prove nothing.")
+    elif investigation.get("verifiedReferences"):
         focus = ("Start from verifiedReferences. Check the decisive link from the reported action "
                  "to the proposed edit and its normal path. Widen only for a concrete gap or contradiction.")
     elif paths:

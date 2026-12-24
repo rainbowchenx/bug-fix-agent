@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from collections.abc import Sequence
 from typing import Any
@@ -13,7 +14,7 @@ from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS
 from bugfix_platform.sdk.trace import record_sdk_usage
 from bugfix_platform.sdk.graph_evidence import verified_graph_ranges
 from bugfix_platform.sdk.shell import (
-    SHELL_TOOL_PATTERN, ShellPhase, is_shell_tool, shell_command, shell_command_allowed,
+    GIT_HISTORY, SHELL_TOOL_PATTERN, ShellPhase, is_shell_tool, shell_command, shell_command_allowed,
 )
 from bugfix_platform.sdk.source_search import (
     FALLBACK_TOOLS as _FALLBACK_TOOLS, GRAPH_TOOLS as _GRAPH_TOOLS,
@@ -26,6 +27,8 @@ _DEFAULT_READ_LINES = 160
 _MAX_READ_LINES = 300
 _MAX_WINDOW_BYTES = 64 * 1024
 _TRACKED = _SEARCH_TOOLS | {"Read"}
+_ROOT_FIND = re.compile(r"""(?:^|[;&|\n])\s*find\s+['"]?/(?:['"])?(?=\s|$)""")
+_HISTORY_TIMEOUT_MS = 30_000
 
 
 class AnalysisTools:
@@ -60,7 +63,14 @@ class AnalysisTools:
     def resolve(self, path: str) -> Path:
         return (self.work_dir / path).resolve()
 
-    def begin_query(self, resume: str | None = None, history: AnalysisToolHistory | None = None) -> None:
+    def begin_query(self, resume: str | None = None, history: AnalysisToolHistory | None = None,
+                    *, turns: int = 0, locating: bool = False) -> None:
+        self._turns = turns
+        self._locating = locating
+        self._rounds = 0
+        self._after_result = True
+        self._history_requests = 0
+        self.reminders = 0
         if not resume:
             self.graph_ranges.clear()
             self._observed_files.clear()
@@ -154,6 +164,22 @@ class AnalysisTools:
             tool = payload.get("tool_name")
             tool_id = tool_id or payload.get("tool_use_id")
             decision = self.before_tool(payload, output_only=output_only, tool_id=tool_id)
+            if not output_only and self._after_result:
+                # One reminder per tool round, even when several tools run in parallel.
+                self._after_result = False
+                self._rounds += 1
+                note = ""
+                if self._turns > 3 and self._rounds == self._turns - 2:
+                    note = ("Near the turn limit. Finish the complete structured result now with verified "
+                            "evidence. Report unresolved links explicitly. Do not start a new investigation.")
+                elif self._locating and self._rounds == 4:
+                    note = ("Check whether a new source lead connects this trigger to the workspace. "
+                            "If so, follow it. Otherwise stop repeating excluded paths and report the "
+                            "decisive missing input or unresolved location.")
+                if note and decision.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+                    decision.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})["additionalContext"] = note
+            if decision.get("hookSpecificOutput", {}).get("additionalContext"):
+                self.reminders += 1
             # The SDK can report permission denials without a matching assistant frame.
             if tool_id and tool in _TRACKED:
                 params = decision.get("hookSpecificOutput", {}).get("updatedInput", payload.get("tool_input") or {})
@@ -297,9 +323,24 @@ class AnalysisTools:
                 return {}
             return _deny("Return the structured analysis using evidence already collected.")
         if self.shell and is_shell_tool(tool):
-            ok, reason = shell_command_allowed(shell_command(params), phase=self.shell_phase)
+            command = shell_command(params)
+            ok, reason = shell_command_allowed(command, phase=self.shell_phase)
             if not ok:
                 return _deny(reason)
+            if _ROOT_FIND.search(command):
+                return _deny("Scope file discovery to the relevant workspace directory with Glob.")
+            if GIT_HISTORY.search(command):
+                output: dict[str, Any] = {}
+                self._history_requests += 1
+                if self._history_requests == 2:
+                    output["additionalContext"] = ("Reuse prior history results. Only search history again "
+                                                   "if a specific revision could change the diagnosis.")
+                timeout = params.get("timeout")
+                if tool == "Bash" and (timeout is None or (
+                        isinstance(timeout, (int, float)) and timeout > _HISTORY_TIMEOUT_MS)):
+                    output["updatedInput"] = {**params, "timeout": _HISTORY_TIMEOUT_MS}
+                if output:
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **output}}
             return {}
         if tool == "Read" and isinstance(path := params.get("file_path"), str):
             resolved = self.resolve(path)
@@ -432,6 +473,8 @@ class AnalysisTools:
             self._requests.setdefault(block.id, (tool, block.input or {}))
             return
         tool_id = getattr(block, "tool_use_id", None)
+        if tool_id:
+            self._after_result = True
         if tool_id not in self._requests or tool_id in self._blocked or tool_id in self._results:
             return
         self._results[tool_id] = block

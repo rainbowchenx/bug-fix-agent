@@ -84,11 +84,13 @@ def _summarize(root: Path | zipfile.Path) -> dict:
                 "elapsedMs", "firstEditMs", "afterLastEditMs", "readCalls", "grepGlobCalls", "shellCalls", "shellEditCalls", "editCalls",
             )}
         usage = ticket.get("analysisUsage") or {}
-        for key in ("readCalls", "batchReadCalls", "batchReadRanges", "readResultLines", "readResultBytes"):
+        for key in ("readCalls", "batchReadCalls", "batchReadRanges", "readResultLines", "readResultBytes",
+                    "duplicateReadsBlocked", "duplicateSearchesBlocked"):
             if key in usage:
                 reads[key] += usage[key] or 0
 
     phases = Counter()
+    analysis_timings = []
     intervals = []
     stops = salvaged = incomplete = recoveries = 0
     costs, turns = {}, {}
@@ -100,6 +102,12 @@ def _summarize(root: Path | zipfile.Path) -> dict:
             try:
                 event = json.loads(line)
                 kind = event.get("kind")
+                if kind == "analysis_timing":
+                    analysis_timings.append({k: event.get(k) for k in (
+                        "tickets", "phase", "reminders", "initSeconds", "toolSeconds", "gitHistorySeconds",
+                        "nonToolSeconds", "cleanupSeconds",
+                    )})
+                    continue
                 if kind not in {"request", "result"}:
                     continue
                 if "timestamp" in event:
@@ -171,6 +179,7 @@ def _summarize(root: Path | zipfile.Path) -> dict:
         "agent3PersistenceSeconds": persistence,
         "agent3UnattributedSeconds": remainder,
         "ticketPhaseSeconds": {k: round(v, 3) for k, v in ticket_seconds.items()},
+        "analysisTimings": analysis_timings,
         "screenedTickets": screened if report else None,
         "notExecutedTickets": not_executed if report else None,
         "finalIncompleteTickets": incomplete_analysis if report else None,

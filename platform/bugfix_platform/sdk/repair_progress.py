@@ -10,10 +10,9 @@ from typing import Any
 
 from bugfix_contracts.analysis_report import RepairUsage
 from bugfix_platform.component_libraries import protected_path
-from bugfix_platform.sdk.shell import is_shell_tool, shell_command
+from bugfix_platform.sdk.shell import GIT_HISTORY, is_shell_tool, shell_command
 
 
-_HISTORY = re.compile(r"\bgit\s+(?:-C\s+(?:\"[^\"]+\"|'[^']+'|\S+)\s+)?(?:log|show|blame|reflog)\b")
 _SEARCH = re.compile(r"(?:^|[;&|]\s*)(?:rg|grep|findstr|Select-String|git\s+(?:grep|diff|status))\b", re.I)
 
 
@@ -22,7 +21,7 @@ def _investigation(event: dict) -> str | None:
     args = event.get("tool_input") or {}
     if is_shell_tool(name):
         command = shell_command(args).strip()
-        if not (_HISTORY.search(command) or _SEARCH.search(command)):
+        if not (GIT_HISTORY.search(command) or _SEARCH.search(command)):
             return None
         # Count compound shell queries for guidance only. A pipeline may have side effects.
         if re.search(r"[;&|<>$\x60\n]", command):
@@ -87,7 +86,7 @@ class RepairProgress:
             return {}
         self.usage.investigationCalls += 1
         self.streak += 1
-        history = is_shell_tool(event.get("tool_name")) and _HISTORY.search(shell_command(event["tool_input"]))
+        history = is_shell_tool(event.get("tool_name")) and GIT_HISTORY.search(shell_command(event["tool_input"]))
         if history:
             self.history += 1
         response = event.get("tool_response")

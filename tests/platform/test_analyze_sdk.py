@@ -620,7 +620,8 @@ def test_analyze_success_prints_final_trace_summary(tmp_path, monkeypatch, capsy
     assert result.ok
     assert capsys.readouterr().out.splitlines() == ["[agent3] turn 1"]
     trace = tmp_path / "logs" / f"agent3-{ticket.defectId}.jsonl"
-    assert json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])["kind"] == "result"
+    records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    assert [event["kind"] for event in records[-2:]] == ["result", "analysis_timing"]
 
 
 @pytest.mark.parametrize("salvage", [False, True])
@@ -657,6 +658,35 @@ def test_analyze_drains_sdk_error_before_returning_failure(tmp_path, monkeypatch
         assert "model service rejected the request" in result.detail
 
 
+@pytest.mark.parametrize("apply_fix", [False, True])
+def test_analysis_keeps_budget_and_recovers_split_answer(tmp_path, monkeypatch, apply_fix):
+    from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("BUGFIX_AGENT3_SHELL", raising=False)
+    calls = []
+    answer = json.dumps({**_sdk_routed(), "defectId": "D1"})
+
+    async def query(*, prompt, options):
+        calls.append(options.max_turns)
+        hook = next(h for h in options.hooks["PreToolUse"] if "Read" in (h.matcher or "") and "Bash" in h.matcher)
+        event = {"tool_name": "Bash", "tool_input": {"command": "git log -S symbol -- src"}}
+        decision = await hook.hooks[0](event, "git", None)
+        assert decision["hookSpecificOutput"]["updatedInput"]["timeout"] == 30_000
+        for part in (answer[:31], answer[31:]):
+            yield AssistantMessage(content=[TextBlock(text=part)], model="m")
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                            num_turns=3, session_id="s1")
+
+    monkeypatch.setattr("claude_agent_sdk.query", query)
+    result = run_claude_analyze(AnalyzeRequest(
+        work_dir=str(tmp_path), ticket=_sdk_ticket(), routed=_sdk_routed(), apply_fix=apply_fix,
+        investigation_packet={"investigationDisposition": "handoff", "candidates": [], "ruledOut": ["old"]},
+    ))
+    assert result.ok, result.detail
+    assert calls == [24]
+
+
 def test_detailed_analyze_records_salvage(tmp_path, monkeypatch, capsys):
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock
 
@@ -691,7 +721,9 @@ def test_detailed_analyze_records_salvage(tmp_path, monkeypatch, capsys):
     assert [event["phase"] for event in events if event["kind"] == "request"] == [
         "analysis", "analysis salvage",
     ]
-    assert events[-1]["structuredOutput"] == payload
+    assert events[-2]["structuredOutput"] == payload
+    assert events[-1]["kind"] == "analysis_timing"
+    assert events[-1]["cleanupSeconds"] >= 0
 
 
 def test_resume_unsupported_records_degrade_and_starts_new(tmp_path: Path, monkeypatch):

@@ -45,6 +45,36 @@ def _lines(path: Path) -> list[dict]:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln]
 
 
+def test_analysis_timing_counts_parallel_tools_once(tmp_path, monkeypatch):
+    from claude_agent_sdk import SystemMessage
+    from evals.analysis_timing import summarize_run
+
+    now = 100
+    monkeypatch.setattr("bugfix_platform.sdk.trace.time.monotonic", lambda: now)
+    rec = TraceRecorder(tmp_path, "demo")
+    rec.begin("analysis", "", tickets=["D1"])
+    now += 2
+    rec.message(SystemMessage(subtype="init", data={}))
+    now += 3
+    rec.message(AssistantMessage(model="m", content=[
+        ToolUseBlock(id="git", name="Bash", input={"command": "git log -S x"}),
+        ToolUseBlock(id="read", name="Read", input={"file_path": "example"}),
+    ]))
+    now += 4
+    rec.message(UserMessage(content=[ToolResultBlock(tool_use_id="git", content="ok")]))
+    now += 1
+    rec.message(UserMessage(content=[ToolResultBlock(tool_use_id="read", content="ok")]))
+    now += 2
+    rec.message(_result())
+    now += 1
+    rec.end_analysis()
+    rec.close()
+    assert summarize_run(tmp_path)["analysisTimings"] == [{
+        "tickets": ["D1"], "phase": "analysis", "reminders": 0, "initSeconds": 2, "toolSeconds": 5,
+        "gitHistorySeconds": 4, "nonToolSeconds": 5, "cleanupSeconds": 1,
+    }]
+
+
 def test_writes_thinking_and_tool_use(tmp_path, capsys):
     rec = TraceRecorder(tmp_path, "demo", tag="[t]")
     rec.message(AssistantMessage(

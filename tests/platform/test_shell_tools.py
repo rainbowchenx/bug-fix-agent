@@ -85,6 +85,44 @@ def test_analysis_tools_shell_gate(tmp_path):
     assert denied["permissionDecision"] == "deny"
 
 
+def test_analysis_history_preserves_security_and_shorter_timeout(tmp_path):
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+
+    tools = AnalysisTools(str(tmp_path), full_read_paths=[], shell=True)
+
+    def use(command, **extra):
+        return tools.before_tool({"tool_name": "Bash", "tool_input": {"command": command, **extra}}).get(
+            "hookSpecificOutput", {})
+
+    assert use("git log -S x && git push")["permissionDecision"] == "deny"
+    assert use("cd src && find / -name lib")["permissionDecision"] == "deny"
+    assert not use("find ./src -name module")
+    assert not use("git log -1", timeout=5000)
+    cmd = 'cd app && git -C "web ui" log -G token -- src/'
+    result = use(cmd, timeout=90000)
+    assert result["updatedInput"] == {"command": cmd, "timeout": 30000}
+    assert "permissionDecision" not in result
+    assert result["additionalContext"]
+
+
+def test_analysis_reminders_count_rounds_not_parallel_reads(tmp_path):
+    from types import SimpleNamespace
+    from bugfix_platform.sdk.analyze_tools import AnalysisTools
+
+    tools = AnalysisTools(str(tmp_path), full_read_paths=[], shell=True)
+    tools.begin_query(turns=8, locating=True)
+    hook = tools.hooks(output_only=False)[0].hooks[0]
+    reminders = []
+    for turn in range(1, 8):
+        for item in range(2):
+            event = {"tool_name": "Bash", "tool_input": {"command": "ls src"}}
+            response = asyncio.run(hook(event, f"{turn}-{item}", None))
+            if response.get("hookSpecificOutput", {}).get("additionalContext"):
+                reminders.append((turn, item))
+        tools.observe(SimpleNamespace(content=[SimpleNamespace(tool_use_id=f"{turn}-0")]))
+    assert reminders == [(4, 0), (6, 0)]
+
+
 def test_analysis_tools_without_shell_does_not_gate_shell(tmp_path):
     from bugfix_platform.sdk.analyze_tools import AnalysisTools
 
