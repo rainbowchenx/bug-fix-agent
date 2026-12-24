@@ -489,6 +489,9 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         }
         if output_only:
             kwargs.update(tools=[], allowed_tools=[])
+            # Evidence gathering is finished. Keep the full output/turn budget for the report.
+            if hasattr(ClaudeAgentOptions, "thinking"):
+                kwargs["thinking"] = {"type": "disabled"}
         else:
             kwargs.update(integrations)
         if internal_tools and not output_only:
@@ -1349,7 +1352,9 @@ Describe the discriminating input and normal control. If the deciding fact is ex
 An injected timeout can prove a failure mode but cannot establish that a timeout occurred.
 If relevant, put the decisive source link and behavior to preserve in the existing fix steps.
 For obvious local defects, stop once the local cause and remedy are clear.
-When supported, choose one recommended minimal fix. Do not present alternatives. Return the
+When supported, choose one recommended minimal fix. For each additional change identify
+which acceptance target or required project rule would fail without it. Leave speculative
+hardening and unrelated refactors out of the plan. Do not present alternatives. Return the
 concrete target files and steps for immediate execution without confirmation. In suggestedVerify
 give a short regression check tied to the reported trigger and expected outcome. Avoid repeating
 the upstream narrative or duplicating verified snippets. A quotedIn reference uses the indicated

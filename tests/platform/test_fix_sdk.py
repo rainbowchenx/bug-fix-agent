@@ -511,6 +511,26 @@ def test_runtime_only_independent_review(tmp_path, monkeypatch, case):
     assert result.payload["semanticReviewStatus"] == expected.get(case, "not_executed")
 
 
+def test_probe_guard_matches_only_allocated_worktree_paths(tmp_path):
+    import anyio
+    from bugfix_contracts.analysis_report import RepairUsage
+    from bugfix_platform.sdk.repair_progress import RepairProgress
+
+    name = ".bugfix-attempt-probe.mjs"
+    progress = RepairProgress(RepairUsage(), worktree=tmp_path, probe_paths=(name,))
+
+    def write(path):
+        event = dict(tool_name="Write", tool_input={"file_path": str(path)})
+        return anyio.run(progress.before, event, None, None)
+
+    for path in (name, tmp_path / name, "tests/probe.js", "src/main.js"):
+        assert not write(path)
+    for path in (".bugfix-probe-other.mjs", tmp_path / "src" / name):
+        result = write(path)["hookSpecificOutput"]
+        assert result["permissionDecision"] == "deny"
+        assert name in result["permissionDecisionReason"]
+
+
 def test_fix_progress_limits_only_repeated_investigations():
     import anyio
     from bugfix_contracts.analysis_report import RepairUsage

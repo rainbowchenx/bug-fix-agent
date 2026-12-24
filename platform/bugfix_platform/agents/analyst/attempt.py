@@ -1489,17 +1489,22 @@ def _run_fix_loop(
                 last_payload["_target_gap"] = "此前失败的行为测试未能重新执行，无法确认修复"
                 return {"status": "not_executed", "text": last_payload["_target_gap"]}
             failed = [run for run in platform if run.blocking and run.result == "failed"]
+            observed = observations.get(digest, {})
+            reproduced = observed.get("result") == "passed" and observed.get("baselineResult") == "failed"
             if failed:
                 kinds = {run.coverage for run in failed}
                 if kinds <= {"syntax", "lint", "compile"}:
                     state["engineeringRetry"] = {
                         "failedChecks": sorted(kinds),
                         "changedFiles": [item.path for item in last_collected.patches],
-                        "behaviorResult": observations.get(digest, {}).get("result", "not_run"),
+                        "behaviorResult": observed.get("result", "not_run"),
                     }
+                    # Only shorten context for a complete, behavior-tested patch. Never
+                    # hand off a truncated diff or reuse the earlier verification verdict.
+                    if (kinds <= {"syntax", "lint"} and reproduced and not partial_digests
+                            and 0 < len(_diff) <= 16_000):
+                        state["engineeringRetry"]["reviewedDiff"] = _diff
                 return {"status": "failed", "text": "verification failed:\n" + retry_diagnostics(failed)}
-            observed = observations.get(digest, {})
-            reproduced = observed.get("result") == "passed" and observed.get("baselineResult") == "failed"
             if digest in partial_digests and (coverage != "covered" or already_checked or not reproduced):
                 last_payload["_target_gap"] = "同一补丁此前仅部分覆盖验收目标，缺少新增的改前失败、改后通过证据"
             elif needs_probe and not reproduced:

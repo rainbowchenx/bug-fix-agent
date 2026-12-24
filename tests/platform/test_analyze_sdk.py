@@ -699,6 +699,7 @@ def test_detailed_analyze_records_salvage(tmp_path, monkeypatch, capsys):
 
     async def query(*, prompt, options):
         assert options.include_partial_messages
+        assert options.thinking == ({"type": "disabled"} if options.resume else None)
         if options.resume:
             yield AssistantMessage(content=[TextBlock(text="Reformatting the report")], model="m")
         yield ResultMessage(

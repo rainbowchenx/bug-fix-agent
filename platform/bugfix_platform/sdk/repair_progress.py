@@ -33,8 +33,11 @@ def _investigation(event: dict) -> str | None:
 
 
 class RepairProgress:
-    def __init__(self, usage: RepairUsage, *, engineering_retry: bool = False, libraries: list[dict] | None = None):
+    def __init__(self, usage: RepairUsage, *, engineering_retry: bool = False, libraries: list[dict] | None = None,
+                 worktree: Path | None = None, probe_paths: tuple[str, ...] = ()):
         self.usage = usage
+        self.worktree = worktree
+        self.probe_paths = probe_paths
         self.libraries = libraries or []
         self.engineering_retry = engineering_retry
         self.streak = 0
@@ -62,6 +65,16 @@ class RepairProgress:
                     "hookEventName": "PreToolUse", "permissionDecision": "deny",
                     "permissionDecisionReason": "组件库产物及配置只读，请报告归属证据，禁止改写。",
                 }}
+            if self.worktree and isinstance(path, str) and re.fullmatch(
+                r"\.bugfix-(?:[\w-]+-probe|probe-[\w-]+)\.(?:cjs|mjs|py)", Path(path).name
+            ):
+                target = (self.worktree / path).resolve()
+                if not any(target == self.worktree.resolve() / name for name in self.probe_paths):
+                    hint = ", ".join(self.probe_paths) or "none available, do not create a probe"
+                    return {"hookSpecificOutput": {
+                        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                        "permissionDecisionReason": f"Use only the allocated temporary probe path: {hint}",
+                    }}
         key = _investigation(event)
         if key and key in self.repeated:
             self.usage.duplicateInvestigationsBlocked += 1

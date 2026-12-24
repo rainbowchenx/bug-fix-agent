@@ -384,6 +384,32 @@ def test_lint_retry_can_add_a_missing_probe_without_replacing_an_executed_test(t
     assert "probe.py" not in Path(ticket.patch.path).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("second_ok", [True, False])
+def test_lint_retry_retains_probe_but_rechecks_changed_code(tmp_path, monkeypatch, second_ok):
+    from bugfix_platform.sdk.fix import _build_fix_prompt
+
+    calls = []
+
+    def checks(*args, **kwargs):
+        first = len(calls) == 1
+        return [VerificationRun(command=["lint"], result="failed" if first else "passed",
+                                coverage="lint", exitCode=int(first))]
+
+    ticket, _ = _deliver(
+        tmp_path, monkeypatch, requests=calls, checks=checks,
+        patched=[FIXED + "# first\n", FIXED if second_ok else REGRESSED],
+        behavior={**_behavior_payload(), "command": ["python", "@probe.py"]},
+        probe=SCRIPT.replace("Path(__file__).resolve().parents[1]", "Path.cwd()"),
+    )
+    retry = calls[1].analysis
+    assert "# first" in retry["engineeringRetry"]["reviewedDiff"]
+    assert "temporaryProbePath" not in retry and "localCheckOptions" not in retry
+    assert "reviewedDiff" in _build_fix_prompt(calls[1])
+    assert bool(ticket.repairShas) is second_ok
+    if not second_ok:
+        assert len(calls) == 3 and "engineeringRetry" not in calls[2].analysis
+
+
 def test_mixed_behavior_and_lint_failure_preserves_full_repair_scope(tmp_path, monkeypatch):
     calls = []
 
