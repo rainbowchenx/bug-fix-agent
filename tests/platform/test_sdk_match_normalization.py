@@ -14,6 +14,18 @@ from bugfix_platform.agents.cartographer.match_payload import (
 )
 
 
+@pytest.mark.parametrize("invalid", [None, "  ", 1, {"question": "why?"}, []])
+def test_invalid_question_cannot_trigger_waiting_feedback(invalid):
+    result = normalize_sdk_match(
+        {"defectId": "A", "investigationDisposition": "waiting_feedback",
+         "openQuestions": invalid, "nextChecks": "检查入口，确认参数"},
+        requested_ids={"A"}, raw_ref="ticket",
+    )
+    assert result.accepted.investigationDisposition is None
+    assert result.accepted.nextChecks == ["检查入口，确认参数"]
+    assert any(issue.reason == "missing_feedback_question" for issue in result.issues)
+
+
 def test_string_facts_coerce_to_unverified_claims():
     result = normalize_sdk_match(
         {

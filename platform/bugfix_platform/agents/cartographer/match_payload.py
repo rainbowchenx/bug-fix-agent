@@ -236,8 +236,16 @@ def normalize_sdk_match(
     for key in (key for key in optional if key != "screenshotClues"):
         if item.get(key) is None:
             _issue(issues, f"{raw_ref}.{key}", "null_field" if key in item else "missing_field", "record")
-    text_lists = {key: _string_list(item[key], f"{raw_ref}.{key}", issues)
-                  for key in list_fields if item.get(key) is not None}
+    text_lists = {}
+    for key in list_fields:
+        value = item.get(key)
+        if value is None:
+            continue
+        path = f"{raw_ref}.{key}"
+        if isinstance(value, str) and value.strip():
+            _issue(issues, path, "single_string_list", "coerce")
+            value = [value]
+        text_lists[key] = _string_list(value, path, issues)
     accepted_fields.extend(key for key, values in text_lists.items() if values or item[key] == [])
     accepted_fields.extend(key for key in ("facts", "candidates") if item.get(key) == [])
     disposition = item.get("investigationDisposition")

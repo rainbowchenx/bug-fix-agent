@@ -261,14 +261,16 @@ def test_calibration_reuses_completed_trials(tmp_path, monkeypatch):
     assert merged["verifyCommands"][0]["trial"] == "passed"
 
 
-def test_valid_gap_only_group_is_complete_without_candidates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("single_string", [False, True])
+def test_valid_gap_only_group_is_complete_without_candidates(tmp_path, monkeypatch, single_string):
     from bugfix_platform.agents.cartographer import handoff
 
     baseline = _knowledge(tmp_path)
     defect_id = baseline.defectCodeMatches[0].defectId
+    question = "缺少触发异常的操作，无法确定验收目标。"
     response = cartography.CartographyResponse(parsed={"defectCodeMatches": [{
         "defectId": defect_id, "investigationDisposition": "waiting_feedback",
-        "candidates": [], "openQuestions": ["缺少触发异常的操作，无法确定验收目标。"],
+        "candidates": [], "openQuestions": question if single_string else [question],
     }]})
     monkeypatch.setattr(handoff, "has_credentials", lambda: True)
     monkeypatch.setattr(handoff, "query_cartography", lambda *args, **kwargs: response)
@@ -277,6 +279,7 @@ def test_valid_gap_only_group_is_complete_without_candidates(tmp_path, monkeypat
     ))
     match, = result.knowledge.defectCodeMatches
     assert match.investigationDisposition == "waiting_feedback" and not match.candidates
+    assert match.openQuestions == [question]
     assert match.investigationStatus == "complete" and not result.knowledge.partial
 
 

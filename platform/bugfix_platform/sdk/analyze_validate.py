@@ -89,7 +89,7 @@ def _quality_errors(root: dict[str, Any]) -> list[ValidationErrorDetail]:
         errors.append(ValidationErrorDetail(
             path="rootCause.claims",
             actual=root.get("claims"),
-            message="claims 必须是数组。",
+            message="claims 必须是数组。缺失或为 null 时只能补 []，格式纠错不得新增结论或证据。",
         ))
     questions = root.get("questions")
     if questions is not None and not isinstance(questions, list):
@@ -228,9 +228,12 @@ def repair_weakened(
                 if problem := changes(left, right, f"{path}[{i}]"):
                     return problem
             return []
+        # Optional questions may be omitted, null or an empty array.
+        if path == "rootCause.questions" and old in (None, []) and new in (None, []):
+            return []
         if path in allowed:
             # A missing array may be made explicit, but it cannot introduce findings.
-            if path in {"rootCause.claims", "rootCause.questions"} and old is None and new == []:
+            if path == "rootCause.claims" and old is None and new == []:
                 return []
             if path.startswith("rootCause.claims[") and (
                 (path.endswith(".status") and new == "unverified")

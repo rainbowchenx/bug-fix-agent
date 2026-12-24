@@ -1001,6 +1001,7 @@ def analysis_output_schema(defect_id: str | None = None) -> dict[str, Any]:
         },
     }
     all_defs["RootCause"]["properties"].pop("openQuestions")
+    all_defs["RootCause"].setdefault("required", []).append("claims")
     properties = {k: full["properties"][k] for k in _ANALYSIS_OUTPUT_FIELDS if k in full["properties"]}
     required = ["outcome"]
     if "rootCause" in properties:
@@ -1438,6 +1439,7 @@ outcome, rootCause{summary,ruledOut,claims,questions}, proposedFix{summary,steps
 localization{candidates,notes}, blockers (null if none), confidence, suggestedVerify{steps,behavior}.
 Use JSON arrays of strings for references, e.g. ["C1","C2"]. Never use XML tags.
 The response schema is enforced by the runtime; follow it exactly and do not add fields.
+Always include rootCause.claims. Use [] if there are no claims to report.
 rootCause.claims is an array of {claimId,statement,role:fact|hypothesis|conclusion,
 status:supported|conditional|unverified|refuted,evidenceRefs,assumptions}.
 Use the exact evidenceId from verifiedReferences in evidenceRefs and newEvidenceRefs.

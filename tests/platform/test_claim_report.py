@@ -84,6 +84,31 @@ def test_schema_constrains_ruled_out_to_strings():
     assert ruled["items"] == {"type": "string"}
 
 
+def test_analysis_schema_requires_claims_even_when_questions_are_optional():
+    from bugfix_platform.sdk.analyze import analysis_output_schema
+
+    root = analysis_output_schema("D1")["$defs"]["RootCause"]
+    assert "claims" in root["required"]
+    assert root["properties"]["claims"]["type"] == "array"
+    assert "questions" not in root["required"]
+
+
+def test_missing_claims_repair_only_accepts_empty_arrays():
+    from bugfix_platform.sdk.analyze_validate import _quality_errors, repair_weakened
+
+    before = {"rootCause": {"summary": "partial"}}
+    errors = _quality_errors(before["rootCause"])
+    root = {"summary": "partial", "claims": [], "questions": []}
+    assert not repair_weakened(before, {"rootCause": root}, errors)
+    claim = {"claimId": "c", "statement": "added", "status": "supported"}
+    assert repair_weakened(before, {"rootCause": dict(root, claims=[claim])}, errors)
+    for empty in (None, []):
+        original = {"rootCause": {"summary": "partial", "questions": empty}}
+        assert not repair_weakened(original, {"rootCause": {"summary": "partial", "claims": []}}, errors)
+    before["rootCause"]["questions"] = [{"kind": "blocking", "reason": "missing input"}]
+    assert repair_weakened(before, {"rootCause": root}, errors)
+
+
 def test_schema_allows_null_questions_like_the_contract_does():
     """``questions`` 契约是 ``list | None``，schema 必须同样放行 null。
 
