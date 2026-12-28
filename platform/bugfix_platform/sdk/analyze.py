@@ -31,7 +31,6 @@ from bugfix_platform.sdk.codegraph import CODEGRAPH_MCP_TOOLS, CodeGraphStatus
 from bugfix_platform.sdk.model_env import model_from_env, sdk_options_env
 from bugfix_platform.sdk.project_mcp import ProjectMcp, optional_startup_failure
 from bugfix_platform.module_hints import module_hints
-from bugfix_platform.project_guidance import project_guidance_addon
 from bugfix_platform.workspace import checked_relative, repo_file_matches
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
@@ -98,7 +97,6 @@ class AnalyzeRequest:
     shell_checks: SkillShellChecks | None = None
     structured_output: bool = True
     """走 CLI ``--json-schema`` 强制结构。关掉可用 ``BUGFIX_ANALYZE_SCHEMA=0`` 回退。"""
-    project_guidance: str = ""
     repo_paths: tuple[Path, ...] = ()
     library_evidence: LibraryEvidence | None = None
 
@@ -427,7 +425,6 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     system_prompt += repair_skill_addon(req.repair_skill, shell=shell_open and not req.apply_fix)
     if req.project_mcp.full_access:
         system_prompt += "\nUse available project MCP tools and Claude Code plugins when relevant. Use these integrations for read-only investigation."
-    system_prompt += project_guidance_addon(req.project_guidance)
     budget = req.turn_budget or analysis_budget()
     if budget.analysis_deadline is None:
         try:

@@ -23,7 +23,7 @@
 
 ### P0-1　沿项目已有索引定位业务入口
 
-当前[项目指导加载器](../../../platform/bugfix_platform/project_guidance.py)已将各仓及嵌套目录的 `CLAUDE.md` 提供给 Agent2 和 Agent3。[仓库探测](../../../platform/bugfix_platform/agents/cartographer/detect.py)能记录部分 Trellis 目录。[模块映射](../../../platform/bugfix_platform/module_hints.py)已为两阶段提供候选。下一步重点验证模型是否实际沿索引找到对应入口。
+项目规范现由 Claude SDK 按目录和配置加载。[项目指引](../../../platform/bugfix_platform/project_guidance.py)只识别根部入口并统计可观察的引用与读取。[仓库探测](../../../platform/bugfix_platform/agents/cartographer/detect.py)能记录部分 Trellis 目录。[模块映射](../../../platform/bugfix_platform/module_hints.py)已为两阶段提供候选。下一步重点验证模型是否实际沿索引找到对应入口。
 
 - [x] **P0-1.1**　扩展 Trellis 入口发现。兼容 `.trellis/spec/src/<App>/{frontend,backend}/`、直接位于 `.trellis/spec/` 下的 frontend、backend、guides、shared 等目录及其索引。优先提供入口，避免全量注入文档。
 - [x] **P0-1.2**　让 Agent2 按票跟随 `CLAUDE.md` 中的自定义指引。例如沿“视频回放 → 中英文模块索引 → Playback 模块文档 → FocusView/useTimeline.js”查找，核对当前页面实际调用方。由模型理解自由格式 Markdown，无需固定业务目录或文档结构。

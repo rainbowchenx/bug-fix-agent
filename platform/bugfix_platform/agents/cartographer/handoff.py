@@ -123,8 +123,7 @@ def run_claude_cartography(req: CartographyRequest) -> CartographyResult:
         artifact_error = response.artifact_error
         if recorder is not None:
             try:
-                guides = [(item.path, "") for item in req.baseline.specAtlas.entries
-                          if item.kind == "guide" and req.project_guidance]
+                guides = req.baseline.specAtlas.entries
                 usage = guidance_usage(guides, response.document_reads)
                 recorder.finalize(
                     status="artifact_error" if artifact_error else status,

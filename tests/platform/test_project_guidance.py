@@ -4,13 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bugfix_contracts.code_knowledge import RepoRoot
+from bugfix_contracts.code_knowledge import RepoRoot, SpecEntry
 from bugfix_platform.agents.cartographer.detect import discover_repo_roots, read_conventions
-from bugfix_platform.project_guidance import (
-    find_claude_documents,
-    guidance_usage,
-    render_claude_guidance,
-)
+from bugfix_platform.project_guidance import guidance_usage, root_guides
 from tests.helpers import ensure_git_repo
 
 
@@ -23,58 +19,37 @@ def _repo(path: Path, files: dict[str, str]) -> Path:
     return path
 
 
-def test_agents_md_is_discovered_with_claude_md(tmp_path: Path):
+def test_root_guides_ignore_nested_sources_worktrees_and_custom_outputs(tmp_path, monkeypatch):
     repo = _repo(tmp_path / "app", {
-        "CLAUDE.md": "CLAUDE_ROOT\n",
-        "AGENTS.md": "AGENTS_ROOT\n",
-        "src/AGENTS.md": "AGENTS_NESTED\n",
-        "node_modules/pkg/AGENTS.md": "IGNORED_AGENTS\n",
+        "CLAUDE.md": "root",
+        ".claude/CLAUDE.md": "project",
+        "src/AGENTS.md": "nested",
+        ".claude/worktrees/topic/CLAUDE.md": "other checkout",
+        ".worktrees/main/AGENTS.md": "duplicate",
+        "release/win-unpacked/CLAUDE.md": "packaged",
+        "custom-output/CLAUDE.md": "artifact",
     })
-    docs = find_claude_documents(repo, [RepoRoot(path=".")])
-    names = [path for path, _text in docs]
-    assert names == ["AGENTS.md", "CLAUDE.md", "src/AGENTS.md"]
-    rendered = render_claude_guidance(docs, [RepoRoot(path=".")])
-    assert "AGENTS_ROOT" in rendered and "AGENTS_NESTED" in rendered
-    assert "IGNORED_AGENTS" not in rendered
-    assert "scope: repo" in rendered
-    assert "scope: directory" in rendered
+    original = Path.read_text
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.relative_to(repo.resolve()).as_posix())
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", record)
+    docs = root_guides(repo, [RepoRoot(path=".")])
+    assert sorted(reads) == [".claude/CLAUDE.md", "CLAUDE.md"]
+    assert dict(docs) == {".claude/CLAUDE.md": "project", "CLAUDE.md": "root"}
 
 
-def test_guidance_labels_workspace_repo_and_directory_scopes(tmp_path: Path):
+def test_root_guides_keep_workspace_and_selected_repos(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    (workspace / "CLAUDE.md").write_text("WORKSPACE_GUIDE\n", encoding="utf-8")
-    _repo(workspace / "desktop_main", {
-        "CLAUDE.md": "APP_ROOT\n",
-        "src/AGENTS.md": "APP_DIR\n",
-    })
-    _repo(workspace / "desktop_web", {"AGENTS.md": "WEB_ROOT\n"})
-    docs = find_claude_documents(
-        workspace, [RepoRoot(path="desktop_main"), RepoRoot(path="desktop_web")],
-    )
-    rendered = render_claude_guidance(
-        docs, [RepoRoot(path="desktop_main"), RepoRoot(path="desktop_web")],
-    )
-    assert "WORKSPACE_GUIDE" in rendered
-    assert "scope: workspace" in rendered
-    assert "repo root: desktop_main" in rendered and "repo root: desktop_web" in rendered
-    assert "scope: repo" in rendered and "scope: directory" in rendered
-    assert "APP_DIR" in rendered and "WEB_ROOT" in rendered
-
-
-def test_cross_repo_guidance_keeps_owner_labels(tmp_path: Path):
-    workspace = tmp_path / "ws"
-    workspace.mkdir()
-    _repo(workspace / "main", {"AGENTS.md": "MAIN_REQUIRES_UNIT_TEST\n"})
-    _repo(workspace / "web", {"AGENTS.md": "WEB_NO_NEW_TEST_FRAMEWORK\n"})
-    rendered = render_claude_guidance(
-        find_claude_documents(workspace, [RepoRoot(path="main"), RepoRoot(path="web")]),
-        [RepoRoot(path="main"), RepoRoot(path="web")],
-    )
-    main_at = rendered.index("MAIN_REQUIRES_UNIT_TEST")
-    web_at = rendered.index("WEB_NO_NEW_TEST_FRAMEWORK")
-    assert "repo root: main" in rendered[max(0, main_at - 80):main_at]
-    assert "repo root: web" in rendered[max(0, web_at - 80):web_at]
+    (workspace / "CLAUDE.md").write_text("workspace", encoding="utf-8")
+    for name in ("main", "web", "other"):
+        _repo(workspace / name, {"AGENTS.md": name})
+    docs = root_guides(workspace, [RepoRoot(path="main"), RepoRoot(path="web")])
+    assert dict(docs) == {"CLAUDE.md": "workspace", "main/AGENTS.md": "main", "web/AGENTS.md": "web"}
 
 
 def test_agents_md_is_indexed_as_guide_without_copying_body(tmp_path: Path):
@@ -87,19 +62,19 @@ def test_agents_md_is_indexed_as_guide_without_copying_body(tmp_path: Path):
 
 
 def test_guidance_usage_separates_provided_read_and_used():
-    documents = [("app/CLAUDE.md", "see docs/playback.md"), ("app/AGENTS.md", "run tests")]
+    documents = [SpecEntry(path=f"app/{name}.md", kind="guide") for name in ("CLAUDE", "AGENTS")]
     usage = guidance_usage(
         documents,
         reads=["app/CLAUDE.md", "app/src/playback.js"],
         used_text="按 app/CLAUDE.md 的回放索引定位到 playback.js",
     )
-    assert usage["provided"] == ["app/CLAUDE.md", "app/AGENTS.md"]
+    assert usage["provided"] == []
     assert usage["read"] == ["app/CLAUDE.md"]
     assert usage["used"] == ["app/CLAUDE.md"]
     assert "app/AGENTS.md" not in usage["read"]
 
 
-def test_analyst_records_provided_and_read_guidance(tmp_path: Path, monkeypatch):
+def test_analyst_records_only_observed_reads_and_citations(tmp_path: Path, monkeypatch):
     from bugfix_contracts.repair import AnalysisReadRange, AnalysisToolHistory
     from bugfix_platform.agents.analyst import run_analyst
     from bugfix_platform.sdk.analyze import AnalyzeResult
@@ -138,7 +113,7 @@ def test_analyst_records_provided_and_read_guidance(tmp_path: Path, monkeypatch)
         analyze_fn=analyze, apply_fix=False, artifact_dir=tmp_path / "art",
     )
     usage = report.tickets[0].suggestedVerify.guidance
-    assert usage["provided"] == ["CLAUDE.md"]
+    assert usage["provided"] == []
     assert usage["read"] == ["CLAUDE.md"]
     assert usage["used"] == ["CLAUDE.md"]
     text = (tmp_path / "art" / "analysis-report.md").read_text(encoding="utf-8")
@@ -147,12 +122,11 @@ def test_analyst_records_provided_and_read_guidance(tmp_path: Path, monkeypatch)
 
 def test_missing_guidance_documents_stay_empty(tmp_path: Path):
     repo = _repo(tmp_path / "app", {"src/app.js": "export {}\n"})
-    assert find_claude_documents(repo, [RepoRoot(path=".")]) == []
-    assert render_claude_guidance([]) == ""
+    assert root_guides(repo, [RepoRoot(path=".")]) == []
 
 
 def test_duplicate_guide_names_and_custom_index_reads_are_scoped():
-    docs = [(name, "") for name in ("AGENTS.md", "a/AGENTS.md", "b/AGENTS.md")]
+    docs = [SpecEntry(path=name, kind="guide") for name in ("AGENTS.md", "a/AGENTS.md", "b/AGENTS.md")]
     usage = guidance_usage(docs, ["b/AGENTS.md", "b/docs/modules.md", "b/src/app.js"],
                            "按 b/AGENTS.md 和 b/docs/modules.md 定位")
     assert usage["read"] == usage["used"] == ["b/AGENTS.md", "b/docs/modules.md"]

@@ -129,13 +129,16 @@ def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior:
         git(source, "add", "AGENTS.md")
         git(source, "commit", "-m", "rules")
     knowledge = _knowledge(source)
+    if require_test:
+        from bugfix_contracts.code_knowledge import SpecEntry
+        knowledge.specAtlas.entries.append(SpecEntry(path="AGENTS.md", kind="guide"))
     payload_behavior = _behavior_payload() if behavior is None else behavior
 
     def analyze(req):
         targets = ["src/timeline.py"]
         steps = ["fix tick"]
         if require_test:
-            assert "修复时必须补单测" in req.project_guidance
+            assert (Path(req.work_dir) / "AGENTS.md").read_text(encoding="utf-8") == "修复时必须补单测"
             targets.append("checks/test_tick.py")
             steps.append("按 AGENTS.md 补单测")
         verify = {"steps": ["复查时间轴刻度"], "executed": False}
@@ -158,7 +161,7 @@ def _deliver(tmp_path: Path, monkeypatch, *, patched: str | list[str], behavior:
         if probe and req.analysis.get("temporaryProbePath"):
             (Path(req.worktree_path) / req.analysis["temporaryProbePath"]).write_text(probe, encoding="utf-8")
         if require_test:
-            assert "修复时必须补单测" in req.project_guidance
+            assert (Path(req.worktree_path) / "AGENTS.md").read_text(encoding="utf-8") == "修复时必须补单测"
             assert req.analysis["suggestedVerify"]["guidance"]["used"] == ["AGENTS.md"]
             (Path(req.worktree_path) / "checks/test_tick.py").write_text(SCRIPT, encoding="utf-8")
         body = bodies[min(len(calls), len(bodies)) - 1]

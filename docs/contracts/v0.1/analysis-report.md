@@ -111,7 +111,7 @@ SDK 完整候选先在本地归一化引用并校验，允许 `questions=null`�
 
 模拟超时可验证异常路径的行为，不能证明现场发生过超时。不能用假定的触发条件替换用户报告的原始症状。
 
-Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，已注入的规范可以直接引用。实际读取按工具回执统计，不能据此推断模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。
+Agent2 在现有分组日志 `parse-result.json` 的 `guidance` 中记录已提供路径、成功 Read 的文档和各票引用的路径。Agent3 在 `suggestedVerify.guidance` 分别记录 `provided`、`read`、`used`。其中 `used` 表示报告中明确引用的完整相对路径，可匹配已索引的根部指引和显式读取的文档。平台取消正文注入后 provided 为空。read 仅统计成功的工具读取，无法据此判断 SDK 是否自动加载规范或模型是否遵守全部要求。改码会话的 `guidanceReview` 保存为 `review`，说明最终差异、未满足项和原因。
 
 `suggestedVerify.behavior` 的计划包含触发条件、输入、操作、期望、可观察结果和正常对照。只有平台填写 `before`、`after`、`result` 和 `detail`。分析未给出命令时，改码会话仍可通过 `behaviorCommand` 补选已有脚本，或从 `localCheckOptions` 中选一个临时文件写入。两者都不可行时可用 `unavailableReason` 说明限制。脚本须在可信环境执行，工作树提供文件隔离，不提供系统沙箱。
 

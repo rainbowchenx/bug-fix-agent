@@ -97,8 +97,6 @@ class TicketAttemptInputs:
     branch_name: str | None = None
     probe_cache: dict = field(default_factory=dict)
     persistence_seconds: float = 0.0
-    project_guidance: str = ""
-    guidance_documents: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: InputRevision | None) -> list[str]:
@@ -457,7 +455,6 @@ def _run_matched_ticket(
             previous_attempt=previous_payload,
             artifact_dir=out_dir,
             shell_checks=shell_checks,
-            project_guidance=inputs.project_guidance,
         )
         read_refs = set()
         for probe in range(2):
@@ -607,7 +604,6 @@ def _run_matched_ticket(
                     resume_session_id=analyze_session or resume_session,
                     source_digest=None if drifted else snapshot.contentDigest,
                     tool_history=None if drifted else tool_history,
-                    project_guidance=inputs.project_guidance,
                     previous_attempt={
                         **previous_payload,
                         "closingPass": True,
@@ -719,7 +715,7 @@ def _run_matched_ticket(
             for claim in root.get("claims") or []:
                 if claim["role"] == "conclusion":
                     claim["status"] = "unverified"
-    entry = _attach_guidance_usage(entry, inputs.guidance_documents, tool_history)
+    entry = _attach_guidance_usage(entry, code_knowledge, tool_history)
     plan = (entry.get("suggestedVerify") or {}).get("behavior") or {}
     if plan.get("triggerStatus") == "missing_info" and entry.get("outcome") in ("plan_only", "patch_ready"):
         gap = str(plan.get("triggerEvidence") or "").strip() or "请补充实际触发入口及失败时的可观察结果，当前无法区分修复路径。"
@@ -849,7 +845,6 @@ def _run_matched_ticket(
                     previous_attempt=previous_payload, upstream=upstream, batch=checkout.batch,
                     targets=targets, source_dir=str(source), knowledge=code_knowledge, probe_cache=inputs.probe_cache,
                     libraries=libraries,
-                    project_guidance=inputs.project_guidance,
                 )
                 snapshot = edit_snapshot
     if not edit_ready:
@@ -1212,7 +1207,6 @@ def _run_fix_loop(
     source_dir: str | None = None,
     knowledge: CodeKnowledge | None = None,
     probe_cache: dict | None = None,
-    project_guidance: str = "",
     libraries: LibraryEvidence | None = None,
 ) -> tuple[AttemptRecord, dict[str, Any]]:
     last_payload: dict[str, Any] = {}
@@ -1384,7 +1378,6 @@ def _run_fix_loop(
             shell_checks=shell_checks,
             source_dir=source_dir,
             analysis_session_id=analysis_session_id if state["n"] == 1 else None,
-            project_guidance=project_guidance,
         )
         try:
             with turn_budget.measure("repair"):
@@ -1856,7 +1849,7 @@ def _attach_checks_to_entry(entry: dict[str, Any], attempt: AttemptRecord) -> di
 
 
 def _attach_guidance_usage(
-    entry: dict[str, Any], documents: list[tuple[str, str]], tool_history: Any,
+    entry: dict[str, Any], knowledge: CodeKnowledge, tool_history: Any,
 ) -> dict[str, Any]:
     reads = [item.path for item in getattr(tool_history, "reads", []) or []]
     notes = str((entry.get("localization") or {}).get("notes") or "")
@@ -1865,8 +1858,8 @@ def _attach_guidance_usage(
         str(part) for part in (notes, proposed.get("summary"), " ".join(proposed.get("steps") or []))
     )
     verify = dict(entry.get("suggestedVerify") or {})
-    usage = guidance_usage(documents, reads, used_text)
-    if not documents and not usage["read"]:
+    usage = guidance_usage(knowledge.specAtlas.entries, reads, used_text)
+    if not usage["used"] and not usage["read"]:
         return entry
     verify["guidance"] = usage
     entry["suggestedVerify"] = verify

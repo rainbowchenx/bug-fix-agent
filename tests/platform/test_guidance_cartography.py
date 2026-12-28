@@ -5,15 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_platform.agents.cartographer import run_cartographer
 from bugfix_platform.module_hints import load_module_bindings
-from bugfix_platform.project_guidance import find_claude_documents, render_claude_guidance
 from tests.helpers import ensure_git_repo
 from tests.platform.test_cartography_architecture import _batch_with_module
 
 
-def test_custom_bilingual_index_is_injected_and_cartography_still_runs(tmp_path: Path):
+def test_custom_bilingual_index_is_indexed_without_body(tmp_path: Path):
     work = ensure_git_repo(tmp_path / "app")
     (work / "src" / "Playback").mkdir(parents=True)
     (work / "src" / "Playback" / "useTimeline.js").write_text(
@@ -40,10 +38,7 @@ def test_custom_bilingual_index_is_injected_and_cartography_still_runs(tmp_path:
     guides = {e.path.replace("\\", "/") for e in knowledge.specAtlas.entries if e.kind == "guide"}
     assert "CLAUDE.md" in guides
     assert knowledge.defectCodeMatches
-    rendered = render_claude_guidance(
-        find_claude_documents(work, [RepoRoot(path=".")]), [RepoRoot(path=".")],
-    )
-    assert "docs/modules.md" in rendered
+    assert "docs/modules.md" not in knowledge.specAtlas.model_dump_json()
     assert "src/Playback/useTimeline.js" not in json.dumps(
         knowledge.specAtlas.model_dump(), ensure_ascii=False,
     )
@@ -122,10 +117,7 @@ def test_cross_repo_conflicting_guides_stay_labeled(tmp_path: Path):
     )
     guides = {e.path.replace("\\", "/") for e in knowledge.specAtlas.entries if e.kind == "guide"}
     assert {"desktop_main/AGENTS.md", "desktop_web/AGENTS.md"} <= guides
-    rendered = render_claude_guidance(
-        find_claude_documents(workspace, knowledge.repoRoots), knowledge.repoRoots,
-    )
-    assert "repo root: desktop_main" in rendered and "repo root: desktop_web" in rendered
+    assert "MAIN: bugfix" not in knowledge.specAtlas.model_dump_json()
 
 
 def test_sdk_records_only_successful_index_reads_and_per_ticket_citations(tmp_path, monkeypatch):
@@ -141,7 +133,6 @@ def test_sdk_records_only_successful_index_reads_and_per_ticket_citations(tmp_pa
     work.mkdir()
     req = request(work, 1)
     req.artifact_dir = tmp_path / "logs"
-    req.project_guidance = "CLAUDE.md 引导至 docs/modules.md"
     req.baseline.specAtlas.entries = [SpecEntry(path="CLAUDE.md", kind="guide")]
     messages = []
     for name, body in (("docs/modules.md", "回放 Playback → docs/playback.md"),
@@ -168,7 +159,7 @@ def test_sdk_records_only_successful_index_reads_and_per_ticket_citations(tmp_pa
     result = run_claude_cartography(req)
     record, = req.artifact_dir.rglob("parse-result.json")
     guidance = json.loads(record.read_text(encoding="utf-8"))["guidance"]
-    assert guidance["provided"] == ["CLAUDE.md"]
+    assert guidance["provided"] == []
     assert guidance["read"] == guidance["usedByTicket"]["0"] == ["docs/modules.md", "docs/playback.md"]
     match, = result.knowledge.defectCodeMatches
     assert match.facts[0].reference.path == "live.js"

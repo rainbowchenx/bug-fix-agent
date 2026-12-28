@@ -48,8 +48,8 @@ trace_mode           否          off / summary / detailed
 所有路径字段都支持相对路径——相对于**参数文件所在目录**解析（内联 JSON 则按 cwd）。
 
 `cartography_profile` 为 `electron_node` 时，`work_dir` 可以是 Git 仓库路径数组；
-平台以这些仓库的公共目录为工作区根，只处理列出的仓，并读取这些仓（含子目录）中
-全部 `CLAUDE.md` 和 `AGENTS.md` 注入 Agent-2、Agent-3 和修复会话。
+平台以这些仓库的公共目录为工作区根，只处理列出的仓。项目规范由 Claude SDK 按目录和配置加载，
+平台保留仓库入口路径和 Trellis 索引，不递归注入规范正文。
 
 ## 为什么不需要 input_schema.json
 

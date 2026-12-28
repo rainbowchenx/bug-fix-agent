@@ -1,4 +1,4 @@
-"""electron_node multi-repo work_dir input and full CLAUDE.md loading."""
+"""electron_node multi-repo work_dir input and native project instructions."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_platform.agents.cartographer.detect import discover_repo_roots
 from bugfix_platform.agents.cartographer.run import run_cartographer
 from bugfix_platform.agents.analyst import run_analyst
-from bugfix_platform.project_guidance import find_claude_documents, render_claude_guidance
+from bugfix_platform.sdk.project_mcp import ProjectMcp
 from bugfix_platform.sdk.analyze import AnalyzeRequest, AnalyzeResult, run_claude_analyze
 from bugfix_platform.sdk.cartography import query_cartography
 from bugfix_platform.sdk.fix import FixRequest, run_claude_fix
@@ -87,7 +87,7 @@ def test_discover_repo_roots_uses_only_selected_repositories(tmp_path):
     assert all(isinstance(r, RepoRoot) for r in roots)
 
 
-def test_cartographer_uses_selected_repos_and_indexes_all_claude_md(tmp_path, monkeypatch):
+def test_cartographer_uses_selected_repos_and_indexes_only_root_guides(tmp_path, monkeypatch):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
     workspace = tmp_path / "audio"
     app = _repo(workspace / "desktop_main", {
@@ -111,31 +111,10 @@ def test_cartographer_uses_selected_repos_and_indexes_all_claude_md(tmp_path, mo
     )
     assert [r.path for r in knowledge.repoRoots] == ["desktop_main", "desktop_web"]
     guides = {e.path for e in knowledge.specAtlas.entries if e.kind == "guide"}
-    assert {
-        "desktop_main/CLAUDE.md", "desktop_main/src/CLAUDE.md",
-        "desktop_web/CLAUDE.md", "desktop_web/src/CLAUDE.md",
-    } <= guides
-    assert not any("unselected" in p or "node_modules" in p for p in guides)
+    assert guides == {"desktop_main/CLAUDE.md", "desktop_web/CLAUDE.md"}
 
 
-def test_claude_documents_and_guidance_include_nested_files_only_from_selected(tmp_path):
-    workspace, _app, _web, _extra = _workspace(tmp_path)
-    docs = find_claude_documents(workspace, [RepoRoot(path="desktop_main"), RepoRoot(path="desktop_web")])
-    names = [path for path, _text in docs]
-    assert names == sorted(names, key=str.casefold)
-    assert names == [
-        "desktop_main/CLAUDE.md", "desktop_main/src/CLAUDE.md",
-        "desktop_web/CLAUDE.md", "desktop_web/src/CLAUDE.md",
-    ]
-    rendered = render_claude_guidance(docs, [RepoRoot(path="desktop_main"), RepoRoot(path="desktop_web")])
-    assert "repo root: desktop_main" in rendered and "repo root: desktop_web" in rendered
-    for marker in ("APP_ROOT_GUIDE", "APP_NESTED_GUIDE", "WEB_ROOT_GUIDE", "WEB_NESTED_GUIDE"):
-        assert marker in rendered
-    assert "EXTRA_REPO_GUIDE" not in rendered
-    assert "IGNORED_NODE_MODULES_GUIDE" not in rendered
-
-
-def test_analyst_receives_all_claude_md_guidance(tmp_path, monkeypatch):
+def test_analyst_does_not_receive_project_bodies(tmp_path, monkeypatch):
     monkeypatch.setenv("BUGFIX_CODEGRAPH", "0")
     workspace, app, web, _extra = _workspace(tmp_path)
     knowledge = run_cartographer(
@@ -149,7 +128,7 @@ def test_analyst_receives_all_claude_md_guidance(tmp_path, monkeypatch):
     seen: list[str] = []
 
     def fake_analyze(request: AnalyzeRequest) -> AnalyzeResult:
-        seen.append(request.project_guidance)
+        seen.append(str(request.spec_atlas))
         return AnalyzeResult(
             ok=True,
             source="sdk",
@@ -177,12 +156,13 @@ def test_analyst_receives_all_claude_md_guidance(tmp_path, monkeypatch):
     )
     assert len(report.tickets) == 1 and len(seen) == 1
     for marker in ("APP_ROOT_GUIDE", "APP_NESTED_GUIDE", "WEB_ROOT_GUIDE", "WEB_NESTED_GUIDE"):
-        assert marker in seen[0]
+        assert marker not in seen[0]
     assert "EXTRA_REPO_GUIDE" not in seen[0]
 
 
-def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, monkeypatch):
-    guidance = "[Project CLAUDE.md instructions]\n--- CLAUDE.md: desktop_main/CLAUDE.md ---\nALL_CLAUDE_MARKER\n"
+def test_cartography_analyze_and_fix_prompts_use_native_project_settings(tmp_path, monkeypatch):
+    project = ProjectMcp(full_access=True)
+    (tmp_path / "CLAUDE.md").write_text("ALL_CLAUDE_MARKER", encoding="utf-8")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
 
@@ -192,10 +172,12 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
     work = tmp_path / "repo"
     work.mkdir()
     req = request(work, 1)
-    req.project_guidance = guidance
+    req.project_mcp = project
     captured: list[str] = []
 
     async def query(*, prompt, options):
+        assert options.cwd == str(work)
+        assert "project" in options.setting_sources
         captured.append(prompt_text(options.system_prompt))
         from claude_agent_sdk import ResultMessage
         yield ResultMessage(
@@ -205,7 +187,7 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
 
     monkeypatch.setattr("claude_agent_sdk.query", query)
     query_cartography(req)
-    assert "ALL_CLAUDE_MARKER" in captured[0]
+    assert "ALL_CLAUDE_MARKER" not in captured[0]
 
     # Analyze + fix prompts
     from tests.platform.test_analyze_sdk import _install_fake_sdk, _sdk_routed, _sdk_ticket
@@ -215,6 +197,7 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
 
     async def fake_query(*, prompt, options):
         system = prompt_text(options["system_prompt"])
+        assert "project" in options["setting_sources"]
         systems.append(system)
         payload = _sdk_routed() if "Agent-3 fix editor" not in system else {
             "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
@@ -229,14 +212,14 @@ def test_cartography_analyze_and_fix_prompts_include_project_guidance(tmp_path, 
 
     _install_fake_sdk(monkeypatch, dict, fake_query, ResultMessage)
     run_claude_analyze(AnalyzeRequest(
-        str(tmp_path), _sdk_ticket(), _sdk_routed(), project_guidance=guidance,
+        str(tmp_path), _sdk_ticket(), _sdk_routed(), project_mcp=project,
     ))
     run_claude_fix(FixRequest(
         str(tmp_path), _sdk_ticket(), _sdk_routed(), str(tmp_path),
-        project_guidance=guidance,
+        project_mcp=project,
     ))
     assert len(systems) == 2
-    assert all("ALL_CLAUDE_MARKER" in text for text in systems)
+    assert all("ALL_CLAUDE_MARKER" not in text for text in systems)
 
 
 def test_nexas_graph_inputs_accept_multi_repo_work_dir(tmp_path, monkeypatch):

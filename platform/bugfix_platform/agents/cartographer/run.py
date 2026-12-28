@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from bugfix_platform.module_hints import load_module_bindings
-from bugfix_platform.project_guidance import find_claude_documents, render_claude_guidance
 from bugfix_platform.agents.cartographer.architecture import (
     attach_spec_pointers,
     map_architecture,
@@ -93,8 +92,6 @@ def run_cartographer(
     profile: CartographyProfile = normalize_cartography_profile(cartography_profile)
     # 1) 扫描目标 workDir 结构（支持多根 monorepo / electron_node 显式多仓）。
     repo_roots = discover_repo_roots(work_dir, selected=repo_paths)
-    claude_documents = find_claude_documents(work_dir, repo_roots)
-    claude_guidance = render_claude_guidance(claude_documents, repo_roots)
     # 文件表只建一次：detect（判 TS）与 match（打分）共用，慢盘上少走一趟盘。
     files_by_root = {
         rr.path: _walk_files(Path(work_dir) / rr.path) for rr in repo_roots
@@ -106,8 +103,7 @@ def run_cartographer(
         hints = [f"caller:{profile}", *hints]
         tech = dict(tech)
         tech["notes"] = f"profile={profile} (caller-supplied)"
-    conventions = read_conventions(work_dir, repo_roots, documents=claude_documents,
-                                   native_skills=project_integrations)
+    conventions = read_conventions(work_dir, repo_roots, native_skills=project_integrations)
     project = load_project_mcp(
         work_dir, repo_roots, full_access=project_integrations, source_dir=integration_source,
     )
@@ -222,7 +218,6 @@ def run_cartographer(
             codegraph=cg_status,
             artifact_dir=persist_root,
             project_mcp=project,
-            project_guidance=claude_guidance,
         )
     import os
     if use_sdk:

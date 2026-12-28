@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 from bugfix_contracts.code_knowledge import CartographyProfile, RepoRoot, SpecEntry
-from bugfix_platform.project_guidance import find_claude_documents
+from bugfix_platform.project_guidance import root_guides
 
 _ALLOWED_PROFILES = {"electron_node", "micro_frontend", "device_web", "unknown"}
 
@@ -341,7 +341,6 @@ def read_conventions(
     work_dir: str | Path,
     repo_roots: list[RepoRoot],
     *,
-    documents: Sequence[tuple[str, str]] | None = None,
     native_skills: bool = False,
 ) -> dict:
     root = Path(work_dir)
@@ -351,7 +350,7 @@ def read_conventions(
     entries: list[SpecEntry] = []
     code_graph = False
     framework_id = "unknown"
-    docs = list(documents) if documents is not None else find_claude_documents(root, repo_roots)
+    docs = root_guides(root, repo_roots)
     covered_docs: set[str] = set()
 
     for rr in repo_roots:

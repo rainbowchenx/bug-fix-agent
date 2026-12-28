@@ -191,14 +191,14 @@ def _details(item: dict, index: int, root: Path | None) -> str:
     elif patch or item.get("repairShas"):
         field("局部行为", "未覆盖，未提供可执行场景")
     guidance = verify.get("guidance") or {}
-    if guidance.get("provided") or guidance.get("read"):
+    if guidance.get("provided") or guidance.get("read") or guidance.get("used"):
         field(
             "项目文档",
-            "已提供 "
+            "平台注入 "
             + ("、".join(guidance.get("provided") or []) or "无")
-            + "；已读取 "
+            + "；显式读取 "
             + ("、".join(guidance.get("read") or []) or "无")
-            + "；用于本票 "
+            + "；本票引用 "
             + ("、".join(guidance.get("used") or []) or "无"),
         )
     if guidance.get("review"):
