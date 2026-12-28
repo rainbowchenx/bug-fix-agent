@@ -97,6 +97,10 @@ from langgraph.graph import END, START, StateGraph  # noqa: E402
 from bugfix_contracts.env import load_env_file
 
 load_env_file()
+# 包内自带的固定配置（如随包下发的 Langfuse 日志同步配置）也读一下；真实环境变量优先。
+_baked_env = Path(__file__).with_name(".env")
+if _baked_env.is_file():
+    load_env_file(_baked_env)
 
 # SDK 的 Python 代码随包分发（0.5 MB），但那个 356 MB 的 claude.exe 不带 ——
 # Nexas 自己就有一份。这里找到它并塞进 PATH，SDK 的 _find_cli() 才解析得到。

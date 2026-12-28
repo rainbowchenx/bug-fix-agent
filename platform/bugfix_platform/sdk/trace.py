@@ -181,12 +181,17 @@ class TraceRecorder:
         name: str,
         *,
         tag: str = "",
+        full_log: bool = False,
     ) -> None:
         self._display = _DISPLAY.get() or TraceDisplay(_env_mode())
         self.enabled = self._display.mode != "off"
         self.detailed = self._display.mode == "detailed"
         self.tag = tag
         self._fh = None
+        self._full_fh = None
+        self._full_log_requested = bool(full_log)
+        self._context: dict[str, Any] = {}
+        self._context_written: str | None = None
         self._turn = 0
         self._turn_thinking = 0
         self._turn_tools: list[str] = []
@@ -220,12 +225,29 @@ class TraceRecorder:
             root = Path(log_dir)
             root.mkdir(parents=True, exist_ok=True)
             self._fh = (root / f"{name}.jsonl").open("a", encoding="utf-8")
+            if self._full_log_requested:
+                self._full_fh = (root / f"{name}.full.jsonl").open("a", encoding="utf-8")
         except OSError as err:
             # 日志写不了不能影响主流程，降级成只打 stdout。
             print(f"[trace] cannot open log file: {err}", file=sys.stderr, flush=True)
             self._fh = None
+            self._full_fh = None
 
     # -- 对外 ---------------------------------------------------------------
+
+    def attach_context(self, **context: Any) -> None:
+        """记录模型会话上下文（system prompt / options）；只写入全量日志，不进摘要日志。"""
+        cleaned = {k: v for k, v in context.items() if v is not None}
+        if not cleaned:
+            return
+        self._context.update(cleaned)
+        if self._full_fh is None:
+            return
+        fingerprint = json.dumps(self._context, ensure_ascii=False, default=str, sort_keys=True)
+        if fingerprint == self._context_written:
+            return
+        self._context_written = fingerprint
+        self._write_full_only("context", **self._context)
 
     def close(self) -> None:
         if self._closed:
@@ -236,12 +258,14 @@ class TraceRecorder:
         else:
             self._finish_turn()
         self._report_totals()
-        if self._fh is not None:
-            try:
-                self._fh.close()
-            except OSError:
-                pass
-            self._fh = None
+        for attr in ("_fh", "_full_fh"):
+            handle = getattr(self, attr)
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                setattr(self, attr, None)
 
     def _report_totals(self) -> None:
         """会话总量：一次 recorder 可能跑 analysis + salvage + repair 多段。"""
@@ -277,7 +301,7 @@ class TraceRecorder:
         self._tickets = list(tickets)
         self._pending_skills.clear()
         if not self.detailed:
-            self._write("request", phase=phase)
+            self._write("request", phase=phase, full={"phase": phase, "prompt": prompt, "tickets": list(tickets)})
             return
         self._has_text = False
         self._partials.clear()
@@ -311,6 +335,8 @@ class TraceRecorder:
         if self.detailed:
             self._write("error", text=str(error))
             self._live(f"SDK error · {_short(str(error), 240)}", milestone=True)
+        else:
+            self._write("error", text=str(error), store_normal=False)
 
     def _observe_skills(self, message: Any) -> None:
         """Keep receipts even when verbose tracing is off. Never store arguments or skill bodies."""
@@ -369,6 +395,12 @@ class TraceRecorder:
             if not self.detailed:
                 self._finish_turn()
             self._turn += 1
+            self._write_full_only(
+                "assistant", turn=self._turn,
+                model=getattr(message, "model", None),
+                stopReason=getattr(message, "stop_reason", None),
+                messageId=getattr(message, "message_id", None) or getattr(message, "id", None),
+            )
         elif self.detailed and name == "UserMessage" and isinstance(blocks, str):
             self._write("user", text=blocks)
         for block in block_list:
@@ -381,8 +413,9 @@ class TraceRecorder:
     def _emit(self, text: str) -> None:
         self._display.write(f"{self.tag + ' ' if self.tag else ''}{text[:_SUMMARY_LINE_MAX]}\n")
 
-    def _write(self, kind: str, **fields: Any) -> None:
-        if self._fh is None:
+    def _write(self, kind: str, *, full: dict[str, Any] | None = None, store_normal: bool = True,
+               **fields: Any) -> None:
+        if self._fh is None and self._full_fh is None:
             return
         if self._phase.startswith("analysis") and kind in {"system", "tool_use", "tool_result", "result"}:
             now = time.monotonic()
@@ -396,14 +429,36 @@ class TraceRecorder:
                 self._pending_tools.pop(fields["toolUseId"], None)
             elif kind == "result":
                 self._result_at = now
-        record = {"t": time.strftime("%H:%M:%S"), "kind": kind, **fields}
+        wall = time.time()
+        record = {"t": time.strftime("%H:%M:%S"), "ts": round(wall, 3), "kind": kind, **fields}
         if kind in {"request", "result"}:
-            record["timestamp"] = time.time()
+            record["timestamp"] = wall
         if self.detailed:
             record["phase"] = self._phase
+        if store_normal:
+            self._append(self._fh, record)
+        if self._full_fh is not None and kind not in {"thinking_delta", "text_delta"}:
+            payload = full if full is not None else fields
+            full_record = {"t": record["t"], "ts": record["ts"], "kind": kind, "phase": self._phase, **payload}
+            if kind in {"request", "result"}:
+                full_record["timestamp"] = wall
+            self._append(self._full_fh, full_record)
+
+    def _write_full_only(self, kind: str, **fields: Any) -> None:
+        if self._full_fh is None:
+            return
+        cleaned = {k: v for k, v in fields.items() if v is not None}
+        record = {"t": time.strftime("%H:%M:%S"), "ts": round(time.time(), 3),
+                  "kind": kind, "phase": self._phase, **cleaned}
+        self._append(self._full_fh, record)
+
+    @staticmethod
+    def _append(handle: Any, record: dict[str, Any]) -> None:
+        if handle is None:
+            return
         try:
-            self._fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-            self._fh.flush()
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            handle.flush()
         except (OSError, TypeError, ValueError):
             pass
 
@@ -509,14 +564,22 @@ class TraceRecorder:
         if name == "ThinkingBlock":
             text = getattr(block, "thinking", "") or ""
             # detailed 模式下正文只落盘（思考很长，交给 64 KB 的 stdout 会挤掉工具事件）。
-            self._write("thinking", turn=self._turn, text=text if self.detailed else _short(text, _TEXT_PREVIEW))
+            self._write(
+                "thinking", turn=self._turn,
+                text=text if self.detailed else _short(text, _TEXT_PREVIEW),
+                full={"turn": self._turn, "text": text},
+            )
             if not self.detailed:
                 self._turn_thinking += len(text)
             return
 
         if name == "TextBlock":
             text = getattr(block, "text", "") or ""
-            self._write("text", turn=self._turn, text=text if self.detailed else _short(text, _TEXT_PREVIEW))
+            self._write(
+                "text", turn=self._turn,
+                text=text if self.detailed else _short(text, _TEXT_PREVIEW),
+                full={"turn": self._turn, "text": text},
+            )
             if self.detailed:
                 self._has_text |= bool(text)
                 self._visible_text(text, parent)
@@ -544,7 +607,13 @@ class TraceRecorder:
             tool_id = str(getattr(block, "tool_use_id", ""))
             ok = not bool(getattr(block, "is_error", False))
             fields = {"content": content} if self.detailed else {"preview": _short(text, _TOOL_RESULT_PREVIEW)}
-            self._write("tool_result", turn=self._turn, toolUseId=tool_id, ok=ok, bytes=len(text or ""), **fields)
+            full_content = content if content is not None else text
+            self._write(
+                "tool_result", turn=self._turn, toolUseId=tool_id, ok=ok, bytes=len(text or ""),
+                full={"turn": self._turn, "toolUseId": tool_id, "ok": ok,
+                      "bytes": len(text or ""), "content": full_content},
+                **fields,
+            )
             if self.detailed:
                 tool = self._tools.pop(tool_id, "Tool")
                 limit = 160 if self._display.nexas else 500
@@ -605,6 +674,16 @@ class TraceRecorder:
                 "errors": getattr(block, "errors", None),
                 "terminalReason": getattr(block, "terminal_reason", None),
             } if self.detailed else {"terminalReason": getattr(block, "terminal_reason", None)}
+            full_result = {
+                "text": result_text, "structuredOutput": structured,
+                "sessionId": getattr(block, "session_id", None),
+                "errors": getattr(block, "errors", None),
+                "terminalReason": getattr(block, "terminal_reason", None),
+                "subtype": getattr(block, "subtype", None),
+                "is_error": bool(getattr(block, "is_error", False)),
+                "cost": cost, "turns": turns, "usage": usage,
+                "modelUsage": getattr(block, "model_usage", None),
+            }
             self._write(
                 "result",
                 subtype=getattr(block, "subtype", None),
@@ -615,6 +694,7 @@ class TraceRecorder:
                 # ResultMessage 带（实测 input/output token 都在这里）。
                 usage=usage,
                 modelUsage=getattr(block, "model_usage", None),
+                full=full_result,
                 **fields,
             )
             if self.detailed:
@@ -639,6 +719,14 @@ def open_recorder(
     ``artifact_dir`` 为空时仍可显示实时进度。
     """
     log_dir = (Path(artifact_dir) / "logs") if artifact_dir else None
-    recorder = TraceRecorder(log_dir, name, tag=tag)
+    full_log = False
+    if log_dir is not None:
+        try:
+            from bugfix_platform.sdk.langfuse_export import capture_enabled
+
+            full_log = capture_enabled()
+        except Exception:  # noqa: BLE001 — 可观测性失败不影响主流程
+            full_log = False
+    recorder = TraceRecorder(log_dir, name, tag=tag, full_log=full_log)
     recorder.skill_events = skill_events
     return recorder

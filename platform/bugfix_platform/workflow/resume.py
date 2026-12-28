@@ -93,7 +93,7 @@ def resume_defects(
         raise ResumeRequestError(str(exc)) from exc
     ids = [_require_file_id(x) for x in selection] if selection else None
     with store_lock(Path(root)):
-        return _resume_locked(
+        report = _resume_locked(
             Path(root), ids,
             _BatchInputs(
                 apply_fix=apply_fix, execute=execute,
@@ -104,6 +104,18 @@ def resume_defects(
                 on_round=on_round, batch=True,
             ),
         )
+    _finalize_langfuse(root)
+    return report
+
+
+def _finalize_langfuse(root: Path) -> None:
+    """续跑结束后同步日志；失败不影响返回的 report。"""
+    try:
+        from bugfix_platform.sdk.langfuse_export import finalize_run
+
+        finalize_run(root)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def resume_defect(
@@ -128,7 +140,7 @@ def resume_defect(
     if feedback_file is not None and (revision_id is not None or not (execute or apply_fix)):
         raise ResumeRequestError("feedback_file requires execution and cannot be combined with revision_id")
     with store_lock(Path(root)):
-        return _resume_locked(
+        report = _resume_locked(
             Path(root), [defect_id],
             _BatchInputs(
                 apply_fix=apply_fix, execute=execute,
@@ -141,6 +153,8 @@ def resume_defect(
             revision_id=revision_id,
             feedback_file=feedback_file,
         )
+    _finalize_langfuse(Path(root))
+    return report
 
 
 def import_run_feedback(root: Path, source: Path) -> InputRevision:

@@ -44,6 +44,12 @@ _LEAKY = (
     "BUGFIX_INVESTIGATION_MAX_GROUPS",
     "BUGFIX_INVESTIGATION_TIMEOUT_SECONDS",
     "BUGFIX_INVESTIGATION_CACHE_DIR",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_HOST",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "BUGFIX_LANGFUSE",
+    "BUGFIX_LANGFUSE_PRUNE",
 )
 
 # Nested fixture ``.git`` markers cannot be committed; re-plant once per session.

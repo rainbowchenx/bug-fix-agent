@@ -185,6 +185,17 @@ def run_three_agent_workflow(
         initial["agent3_mcp_tools"] = list(agent3_mcp_tools)
     if artifact_dir is None:
         artifact_dir = default_artifact_dir(work_dir)
+
+    def _finish(result: ThreeAgentWorkflowResult) -> ThreeAgentWorkflowResult:
+        run_dir = result.artifact_dir or str(artifact_dir)
+        try:
+            from bugfix_platform.sdk.langfuse_export import finalize_run
+
+            finalize_run(run_dir)
+        except Exception:  # noqa: BLE001 — 日志同步不影响 run 结果
+            pass
+        return result
+
     if workspace.repo_paths:
         initial["repo_paths"] = list(workspace.repo_paths)
     initial["artifact_dir"] = str(artifact_dir)
@@ -246,15 +257,15 @@ def run_three_agent_workflow(
         )
         if artifacts.defect_batch is None:
             artifacts.defect_batch = batch
-        return ThreeAgentWorkflowResult(
+        return _finish(ThreeAgentWorkflowResult(
             ok=False,
             stage=stage,
             artifacts=artifacts,
             error=str(err),
             artifact_dir=str(artifact_dir) if artifact_dir is not None else None,
-        )
+        ))
 
-    return _result_from_state(final)  # type: ignore[arg-type]
+    return _finish(_result_from_state(final))  # type: ignore[arg-type]
 
 
 def _stage_from_partial(

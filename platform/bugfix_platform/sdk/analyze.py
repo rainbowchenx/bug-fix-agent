@@ -511,6 +511,15 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
             kwargs.setdefault("hooks", {}).setdefault("PreToolUse", []).extend(hooks)
         if req.codegraph and req.codegraph.ready and not output_only and (hooks := tools.graph_hooks()):
             kwargs.setdefault("hooks", {}).setdefault("PostToolUse", []).extend(hooks)
+        services = kwargs.get("mcp_servers")
+        recorder.attach_context(
+            agent="agent3", defectId=ticket_ids[0], model=model, cwd=req.work_dir,
+            systemPrompt=system_prompt, allowedTools=list(kwargs.get("allowed_tools") or []),
+            disallowedTools=list(kwargs.get("disallowed_tools") or []),
+            mcpServers=sorted(services) if isinstance(services, dict) else [],
+            permissionMode=kwargs.get("permission_mode"), maxTurns=kwargs.get("max_turns"),
+            outputSchema=bool(native_schema),
+        )
         kwargs.update(recorder.sdk_options(ClaudeAgentOptions))
         with_transport_options(kwargs, ClaudeAgentOptions)
         resume_id = resume if resume is not None else req.resume_session_id

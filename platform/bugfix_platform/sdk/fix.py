@@ -310,6 +310,15 @@ def run_claude_fix(req: FixRequest) -> FixResult:
             options_kwargs["max_turns"] = offered
         if analysis_session:
             options_kwargs.update(resume=analysis_session, fork_session=True)
+        trace.attach_context(
+            agent="agent3-fix", defectId=req.ticket.defectId, model=model,
+            cwd=str(req.worktree_path), systemPrompt=system_prompt,
+            allowedTools=list(options_kwargs.get("allowed_tools") or []),
+            disallowedTools=list(options_kwargs.get("disallowed_tools") or []),
+            permissionMode=options_kwargs.get("permission_mode"),
+            maxTurns=options_kwargs.get("max_turns"), outputSchema=bool(native_schema),
+            shellEnabled=bool(shell),
+        )
         with_transport_options(options_kwargs, ClaudeAgentOptions)
         return ClaudeAgentOptions(**sdk_options_env(options_kwargs))
 

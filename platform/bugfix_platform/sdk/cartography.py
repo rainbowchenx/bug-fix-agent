@@ -392,6 +392,14 @@ def query_cartography(
             "can_use_tool": _can_use_cartography_tool,
             "hooks": hooks,
         }
+        trace.attach_context(
+            agent="agent2", groupId=req.group_id, mapOnly=bool(req.map_only),
+            model=model, cwd=req.work_dir, systemPrompt=system_prompt,
+            allowedTools=list(kwargs.get("allowed_tools") or []),
+            disallowedTools=list(kwargs.get("disallowed_tools") or []),
+            permissionMode=kwargs.get("permission_mode"),
+            maxTurns=kwargs.get("max_turns"), tickets=list(prompt_ids),
+        )
         kwargs.update(project.sdk_options(req.work_dir, cg))
         kwargs.update(trace.sdk_options(ClaudeAgentOptions))
         with_transport_options(kwargs, ClaudeAgentOptions)
