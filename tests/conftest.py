@@ -23,6 +23,11 @@ from pathlib import Path
 
 import pytest
 
+# 本机仓根 .env 里可能有真实 LANGFUSE_*：CLI 用例会调 load_env_file()，若默认读 CWD/.env
+# 就会在测试里真的往 Langfuse 上报。这里把默认 .env 指到一个不存在的文件；
+# tests/contracts/test_env_file.py 自己会清掉它来测默认行为。
+os.environ.setdefault("BUGFIX_ENV_FILE", str(Path(__file__).with_name("_no_such_dotenv")))
+
 _FLAGS = ("1", "true", "yes", "on")
 _KEEP_CODEGRAPH = (os.environ.get("BUGFIX_TEST_CODEGRAPH") or "").strip().lower() in _FLAGS
 
@@ -44,6 +49,12 @@ _LEAKY = (
     "BUGFIX_INVESTIGATION_MAX_GROUPS",
     "BUGFIX_INVESTIGATION_TIMEOUT_SECONDS",
     "BUGFIX_INVESTIGATION_CACHE_DIR",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_HOST",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "BUGFIX_LANGFUSE",
+    "BUGFIX_LANGFUSE_PRUNE",
 )
 
 # Nested fixture ``.git`` markers cannot be committed; re-plant once per session.

@@ -450,6 +450,16 @@ bugfix-agent-platform.zip
 | `defect-batch-prepare` skill | Agent-1 的 skill，与图无关 |
 | `docs/` `tests/` `test/` | 不参与运行 |
 
+## 运行日志同步（Langfuse）
+
+运行结束时会把日志类内容以内联属性上报内网 Langfuse，校验通过后删除本地日志文件；
+交付物（报告 / 反馈表 / 缺陷状态 / 附件）留在运行机器上，不上传任何文件。
+配置随包写进 zip 根 `.env`（构建机环境或仓根 `.env` 的 `LANGFUSE_*`），用户无需配置；
+真实环境变量优先。详见 [docs/observability/langfuse.md](../../docs/observability/langfuse.md)。
+
+- 未配置 `LANGFUSE_*` 时是 Noop，日志全部留在本地；`BUGFIX_LANGFUSE=0` 可强制关闭。
+- 手动补发 / 清理（CLI 环境）：`bugfix-platform langfuse-sync <产物目录> [--force] [--prune-logs]`。
+
 ## 注意
 
 - **不要**在 `graph.py` 或 `langgraph_app.py` 里挂 `InMemorySaver`——持久化由平台负责

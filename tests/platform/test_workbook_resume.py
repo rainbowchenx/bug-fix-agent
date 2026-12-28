@@ -86,6 +86,13 @@ def test_workbook_resume_only_runs_filled_tickets(tmp_path, monkeypatch):
     source.write_bytes((root / "defect-feedback.xlsx").read_bytes())
     _fill(source, {"D2": "切换设备后失败"})
     seen: dict[str, object] = {}
+    finalized = []
+
+    def finalize(directory):
+        assert not (directory / ".write.lock").exists()
+        finalized.append(json.loads((directory / "run-identity.json").read_text())["round"])
+
+    monkeypatch.setattr("bugfix_platform.sdk.langfuse_export.finalize_run", finalize)
 
     def fake_analyst(**kwargs):
         seen.update(kwargs)
@@ -93,6 +100,7 @@ def test_workbook_resume_only_runs_filled_tickets(tmp_path, monkeypatch):
 
     monkeypatch.setattr("bugfix_platform.agents.analyst.run.run_analyst", fake_analyst)
     result = resume_feedback_workbook(root, source, execute=True)
+    assert finalized == [2]
     assert seen["ticket_ids"] == ["D2"]
     assert result.report is not None
     assert {ticket.defectId for ticket in result.report.tickets} == {"D1", "D2", "D3"}
@@ -115,6 +123,8 @@ def test_workbook_resume_only_runs_filled_tickets(tmp_path, monkeypatch):
 
 
 def test_empty_or_repeated_workbook_does_not_call_model(tmp_path, monkeypatch):
+    synced = []
+    monkeypatch.setattr("bugfix_platform.workflow.resume._finalize_langfuse", synced.append)
     work = tmp_path / "repo"
     root = _place_run(work, "run", ["D1", "D2"], "batch-1")
     monkeypatch.setattr(
@@ -123,6 +133,7 @@ def test_empty_or_repeated_workbook_does_not_call_model(tmp_path, monkeypatch):
     )
     empty = resume_feedback_workbook(root, root / "defect-feedback.xlsx", execute=True)
     assert empty.processed == []
+    assert synced == []
     assert "没有新增" in empty.message
 
     source = tmp_path / "user-feedback.xlsx"
@@ -134,11 +145,13 @@ def test_empty_or_repeated_workbook_does_not_call_model(tmp_path, monkeypatch):
     )
     first = resume_feedback_workbook(root, source, execute=True)
     assert first.processed == ["D1"]
+    assert synced == [root]
     monkeypatch.setattr(
         "bugfix_platform.agents.analyst.run.run_analyst",
         lambda **k: pytest.fail("must not rerun consumed feedback"),
     )
     again = resume_feedback_workbook(root, source, execute=True)
+    assert synced == [root]
     assert again.processed == []
     assert again.skipped
 

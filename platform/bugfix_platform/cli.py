@@ -82,6 +82,49 @@ def _cmd_resume(
     return 0
 
 
+def _langfuse_runs(path: str) -> list[Path]:
+    target = Path(path)
+    if (target / "run-identity.json").is_file() or (target / "logs").is_dir() or (target / "analysis-report.json").is_file():
+        return [target]
+    if target.is_dir():
+        return sorted(p for p in target.iterdir() if p.is_dir() and (p / "run-identity.json").is_file())
+    return []
+
+
+def _cmd_langfuse(args: argparse.Namespace) -> int:
+    from bugfix_platform.sdk.langfuse_export import (
+        config_from_env, prune_logs, read_sync, ship_run,
+    )
+
+    runs = _langfuse_runs(args.path)
+    if not runs:
+        print(f"no run artifacts under {args.path}", file=sys.stderr)
+        return 2
+    if args.cmd == "langfuse-prune":
+        results = []
+        for run in runs:
+            status = read_sync(run).get("status")
+            if status != "synced" and not args.force:
+                results.append({"run": run.name, "status": status or "pending", "pruned": []})
+                continue
+            removed = prune_logs(run, dry_run=bool(args.dry_run), force=args.force)
+            results.append({"run": run.name, "pruned": removed})
+        print(json.dumps({"runs": results}, ensure_ascii=False, indent=2))
+        return 0
+    if config_from_env() is None:
+        print("Langfuse not configured (LANGFUSE_BASE_URL / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY)", file=sys.stderr)
+        return 2
+    results = []
+    for run in runs:
+        status = ship_run(run, force=bool(args.force))
+        if args.prune_logs and status.get("status") == "synced":
+            removed = prune_logs(run)
+            status = {**status, "prunedFiles": removed}
+        results.append({"run": run.name, **status})
+    print(json.dumps({"runs": results}, ensure_ascii=False, indent=2))
+    return 0 if all(item.get("status") in {"synced", "sent_unverified", "empty"} for item in results) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     # README 让用户 `cp .env.example .env`；不在这里读的话那个文件是摆设。
     # 已存在的环境变量优先，平台注入的值不会被仓里的 .env 覆盖。
@@ -187,6 +230,19 @@ def main(argv: list[str] | None = None) -> int:
     commit_p.add_argument("--root", required=True, help="Artifact / report root")
     commit_p.add_argument("--defect-id", required=True)
 
+    sync_p = sub.add_parser(
+        "langfuse-sync",
+        help="把运行日志同步到 Langfuse（不传文件；可选清理本地日志）",
+    )
+    sync_p.add_argument("path", help="产物目录，或包含多个运行目录的 .bugfix-runs 根")
+    sync_p.add_argument("--force", action="store_true", help="已同步过也重新发送")
+    sync_p.add_argument("--prune-logs", action="store_true", help="上传并校验通过后删除本地日志类文件")
+
+    prune_p = sub.add_parser("langfuse-prune", help="删除已同步运行的本地日志类文件（需已 synced）")
+    prune_p.add_argument("path", help="产物目录，或包含多个运行目录的 .bugfix-runs 根")
+    prune_p.add_argument("--force", action="store_true", help="未同步也强制删除（慎用）")
+    prune_p.add_argument("--dry-run", action="store_true", help="只列出待删文件")
+
     serve_p = sub.add_parser("serve", help="HTTP API (S4 FastAPI): POST/GET /v1/runs")
     serve_p.add_argument("--host", default="127.0.0.1")
     serve_p.add_argument("--port", type=int, default=8787)
@@ -221,6 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps({"defectId": args.defect_id, "commitSha": sha}))
         return 0
+
+    if args.cmd in {"langfuse-sync", "langfuse-prune"}:
+        return _cmd_langfuse(args)
 
     if args.cmd == "feedback":
         if args.create_form is not None:

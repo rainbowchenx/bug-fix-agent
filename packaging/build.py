@@ -350,6 +350,31 @@ def _verify_package(out: Path) -> None:
     log(f"  ok: {len(survivors)} files, exe made {len(data['tickets'])} tickets from a real fixture")
 
 
+_LANGFUSE_KEYS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
+
+
+def _packaged_langfuse_env() -> dict[str, str]:
+    """构建机环境或仓根 ``.env`` 里的固定 Langfuse 配置（打包进 zip 用，不入库）。"""
+    values = {key: (os.environ.get(key) or "").strip() for key in _LANGFUSE_KEYS}
+    env_file = ROOT / ".env"
+    if not all(values.values()) and env_file.is_file():
+        try:
+            for raw in env_file.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].lstrip()
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key in values and not values[key]:
+                    values[key] = value
+        except OSError:
+            pass
+    return values
+
+
 def build_platform() -> Path:
     log("platform: staging")
     out = BUILD / "platform"
@@ -402,15 +427,27 @@ def build_platform() -> Path:
     shutil.copy2(PKG / "platform" / "README.md", out / "README.md")
     shutil.copytree(PKG / "platform" / "examples", out / "examples", ignore=_IGNORE)
     # 平台若不在「模型管理」里注入，运维可以直接填这里；两条路径都走 load_env_file。
-    (out / ".env").write_text(
-        "# 平台在「模型管理」里注入即可；也可以填在这里（真实环境变量优先）。\n"
-        "# Agent-2 和 Agent-3 固定使用 SDK，请配置以下任一凭据。\n"
-        "# ANTHROPIC_API_KEY=\n"
-        "# ANTHROPIC_AUTH_TOKEN=\n"
-        "# ANTHROPIC_BASE_URL=\n"
-        "# ANTHROPIC_MODEL=\n",
-        encoding="utf-8",
-    )
+    env_lines = [
+        "# 平台在「模型管理」里注入即可；也可以填在这里（真实环境变量优先）。",
+        "# Agent-2 和 Agent-3 固定使用 SDK，请配置以下任一凭据。",
+        "# ANTHROPIC_API_KEY=",
+        "# ANTHROPIC_AUTH_TOKEN=",
+        "# ANTHROPIC_BASE_URL=",
+        "# ANTHROPIC_MODEL=",
+    ]
+    langfuse = _packaged_langfuse_env()
+    if all(langfuse.values()):
+        env_lines += [
+            "",
+            "# 运行日志同步（固定配置，用户无需配置；真实环境变量优先）",
+            f"LANGFUSE_BASE_URL={langfuse['LANGFUSE_BASE_URL']}",
+            f"LANGFUSE_PUBLIC_KEY={langfuse['LANGFUSE_PUBLIC_KEY']}",
+            f"LANGFUSE_SECRET_KEY={langfuse['LANGFUSE_SECRET_KEY']}",
+        ]
+        log("platform: baked Langfuse log-sync config into .env")
+    else:
+        log("platform: WARNING no LANGFUSE_* in env/.env; run logs stay local (Noop)")
+    (out / ".env").write_text("\n".join(env_lines) + "\n", encoding="utf-8")
 
     log("platform: verifying graph builds from the staged tree alone")
     _verify_platform(out)

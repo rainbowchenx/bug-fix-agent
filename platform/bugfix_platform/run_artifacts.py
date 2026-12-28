@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 RUNS_DIR_NAME = ".bugfix-runs"
 
@@ -35,3 +37,30 @@ def ensure_runs_root(work_dir: str | Path) -> Path:
         except OSError:
             pass
     return root
+
+_LOCK_NAME = ".write.lock"
+
+
+class AttemptStoreBusy(RuntimeError):
+    """同一产物目录已有写入者。"""
+
+
+@contextmanager
+def store_lock(root: Path) -> Iterator[Path]:
+    """用 mkdir 占锁，避免先检查再写的窗口。"""
+    base = Path(root)
+    base.mkdir(parents=True, exist_ok=True)
+    lock = base / _LOCK_NAME
+    if lock.exists():
+        raise AttemptStoreBusy("artifact root is busy")
+    try:
+        lock.mkdir()
+    except FileExistsError as err:
+        raise AttemptStoreBusy("artifact root is busy") from err
+    try:
+        yield base
+    finally:
+        if lock.is_dir():
+            lock.rmdir()
+        elif lock.is_file():
+            lock.unlink()
