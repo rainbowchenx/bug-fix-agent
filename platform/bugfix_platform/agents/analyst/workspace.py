@@ -17,10 +17,14 @@ from uuid import uuid4
 
 from bugfix_contracts.repair import PatchFile, PatchSet, WorkspaceSnapshot
 
-from bugfix_platform.workspace_fingerprint import _SKIP_COPY, _SKIP_FILES, _list_source_files, workspace_digest
+from bugfix_platform.workspace_fingerprint import (
+    _SKIP_COPY, _SKIP_FILES, _list_source_files, io_path, source_walk, workspace_digest,
+)
 
 
-def capture_workspace(repo_root: Path, *, freeze: bool = True) -> WorkspaceSnapshot:
+def capture_workspace(
+    repo_root: Path, *, freeze: bool = True, files: dict[str, bytes] | None = None,
+) -> WorkspaceSnapshot:
     """采集 HEAD、dirty 和内容摘要，可选冻结输入副本。"""
     root = Path(repo_root)
     head = (_git_out(root, "rev-parse", "HEAD") or "").strip() or None
@@ -37,7 +41,7 @@ def capture_workspace(repo_root: Path, *, freeze: bool = True) -> WorkspaceSnaps
             untracked.append(path)
         else:
             dirty.append(path)
-    digest = workspace_digest(root)
+    digest = workspace_digest(root, files=files)
     snapshot = WorkspaceSnapshot(
         repoId=str(root.resolve()),
         head=head,
@@ -62,9 +66,11 @@ def capture_workspace(repo_root: Path, *, freeze: bool = True) -> WorkspaceSnaps
 
 
 @contextmanager
-def workspace_snapshot(repo_root: Path, *, freeze: bool) -> Iterator[WorkspaceSnapshot]:
+def workspace_snapshot(
+    repo_root: Path, *, freeze: bool, files: dict[str, bytes] | None = None,
+) -> Iterator[WorkspaceSnapshot]:
     """将输入副本的生命周期限制在当前尝试。"""
-    snapshot = capture_workspace(repo_root, freeze=freeze)
+    snapshot = capture_workspace(repo_root, freeze=freeze, files=files)
     try:
         yield snapshot
     finally:
@@ -80,17 +86,17 @@ def _remove_freeze(frozen: Path) -> None:
         os.chmod(path, stat.S_IWRITE)
         remove(path)
 
-    shutil.rmtree(frozen, onerror=retry_readonly)
+    shutil.rmtree(io_path(frozen), onerror=retry_readonly)
 
 
 def prepare_workspace(snapshot: WorkspaceSnapshot, destination: Path) -> Path:
     """把已登记基线重放到隔离目录并校验，不改源仓、不回读捕获后的源目录。"""
-    if not snapshot.freezeRoot or not Path(snapshot.freezeRoot).is_dir():
+    if not snapshot.freezeRoot or not io_path(Path(snapshot.freezeRoot)).is_dir():
         raise RuntimeError("frozen snapshot missing; refuse live recopy")
     src = Path(snapshot.freezeRoot)
-    dest = Path(destination)
+    dest = io_path(Path(destination))
     if dest.exists():
-        shutil.rmtree(dest)
+        _remove_freeze(dest)
     dest.mkdir(parents=True)
     _copytree(src, dest)
     dest_digest = workspace_digest(dest)
@@ -98,10 +104,10 @@ def prepare_workspace(snapshot: WorkspaceSnapshot, destination: Path) -> Path:
         raise RuntimeError("workspace copy does not match captured baseline")
     baseline = _input_baseline_path(dest)
     if baseline.exists():
-        shutil.rmtree(baseline)
+        _remove_freeze(baseline)
     baseline.mkdir(parents=True)
     _copytree(dest, baseline)
-    return dest
+    return Path(destination)
 
 
 def collect_patch(
@@ -119,9 +125,10 @@ def collect_patch(
     """
     work = Path(worktree)
     baseline = baseline if baseline is not None else _input_baseline_path(work)
+    baseline, work = io_path(baseline), io_path(work)
     if not baseline.is_dir():
         baseline = work
-    archive_root = Path(archive_dir) if archive_dir is not None else work / ".bugfix" / "patches"
+    archive_root = Path(archive_dir) if archive_dir is not None else Path(worktree) / ".bugfix" / "patches"
     archive_root = archive_root / (namespace or uuid4().hex[:12])
     patches: list[PatchFile] = []
     if paths is None:
@@ -144,10 +151,10 @@ def collect_patch(
                 item = _file("modify", rel, after, snapshot.head, left, right, archive_root)
                 patches.append(item)
     delivery = "candidate" if patches else "none"
-    if patches and not _patches_apply(baseline, patches):
+    if patches and not _check_apply(baseline, [Path(item.archivePath) for item in patches]):
         delivery = "diagnostic"
     bundle_path, bundle_digest = _write_bundle(archive_root, patches)
-    if delivery == "candidate" and bundle_path and not _bundle_applies(baseline, Path(bundle_path)):
+    if delivery == "candidate" and bundle_path and not _check_apply(baseline, [Path(bundle_path)]):
         delivery = "diagnostic"
     return PatchSet(
         patchSetId=uuid4().hex[:12],
@@ -175,10 +182,13 @@ def _file(
 ) -> PatchFile:
     digest = hashlib.sha256(after).hexdigest()[:16]
     rel_arch = f"patches/{rel.replace('/', '__')}.diff"
+    # Flattening a valid nested path can exceed the per-component filesystem limit.
+    if len(os.fsencode(rel_arch)) > 240:
+        rel_arch = f"patches/{hashlib.sha256(rel.encode()).hexdigest()}.diff"
     dest = archive_root / rel_arch
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    io_path(dest).parent.mkdir(parents=True, exist_ok=True)
     diff = _unified_diff(left, right, rel)
-    dest.write_bytes(diff.replace("\r\n", "\n").encode("utf-8"))
+    io_path(dest).write_bytes(diff.replace("\r\n", "\n").encode("utf-8"))
     return PatchFile(
         repoId=".",
         path=rel.replace("\\", "/"),
@@ -189,7 +199,8 @@ def _file(
 
 
 def _copytree(src: Path, dest: Path) -> None:
-    for dirpath, dirnames, filenames in os.walk(src):
+    src, dest = io_path(src), io_path(dest)
+    for dirpath, dirnames, filenames in source_walk(src):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_COPY]
         rel_dir = Path(dirpath).relative_to(src)
         target_dir = dest / rel_dir
@@ -205,7 +216,7 @@ def _unified_diff(left: Path, right: Path, rel: str) -> str:
     right_arg = str(right.resolve()) if right.is_file() else os.devnull
     try:
         proc = subprocess.run(
-            ["git", "diff", "--no-index", "--", left_arg, right_arg],
+            ["git", "-c", "core.longpaths=true", "diff", "--no-index", "--", left_arg, right_arg],
             capture_output=True,
         )
         text = (proc.stdout or b"").decode("utf-8", errors="replace").replace("\r\n", "\n")
@@ -289,7 +300,7 @@ def _lines_for_diff(text: str) -> list[str]:
 def _write_bundle(archive_root: Path, patches: list[PatchFile]) -> tuple[str | None, str | None]:
     chunks: list[str] = []
     for item in patches:
-        src = Path(item.archivePath)
+        src = io_path(Path(item.archivePath))
         if not src.is_file():
             continue
         chunk = src.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
@@ -299,45 +310,25 @@ def _write_bundle(archive_root: Path, patches: list[PatchFile]) -> tuple[str | N
     if not chunks:
         return None, None
     dest = Path(archive_root) / "bundle.diff"
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    io_path(dest).parent.mkdir(parents=True, exist_ok=True)
     content = "".join(chunks).encode("utf-8")
-    dest.write_bytes(content)
+    io_path(dest).write_bytes(content)
     return str(dest), hashlib.sha256(content).hexdigest()
 
 
-def _bundle_applies(baseline: Path, bundle: Path) -> bool:
-    check = Path(tempfile.mkdtemp(prefix="bugfix-bundle-"))
-    try:
-        _copytree(baseline, check)
-        proc = subprocess.run(
-            ["git", "apply", "--check", str(bundle)],
-            cwd=check,
-            capture_output=True,
-        )
-        return proc.returncode == 0
-    except OSError:
-        return False
-    finally:
-        shutil.rmtree(check, ignore_errors=True)
-
-
-def _patches_apply(baseline: Path, patches: list[PatchFile]) -> bool:
-    if not patches:
-        return True
+def _check_apply(baseline: Path, patches: list[Path]) -> bool:
     check = Path(tempfile.mkdtemp(prefix="bugfix-apply-"))
     try:
         _copytree(baseline, check)
-        for item in patches:
-            src = Path(item.archivePath)
+        for patch in patches:
+            src = io_path(patch)
             if not src.is_file():
                 return False
             proc = subprocess.run(
-                ["git", "apply", "--check", str(src)],
+                ["git", "-c", "core.longpaths=true", "apply", "--check", "-"],
+                input=src.read_bytes(),
                 cwd=check,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
             )
             if proc.returncode != 0:
                 return False
@@ -345,13 +336,13 @@ def _patches_apply(baseline: Path, patches: list[PatchFile]) -> bool:
     except OSError:
         return False
     finally:
-        shutil.rmtree(check, ignore_errors=True)
+        _remove_freeze(check)
 
 
 def _git_out(root: Path, *args: str) -> str:
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", "-c", "core.longpaths=true", "-C", str(root), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",

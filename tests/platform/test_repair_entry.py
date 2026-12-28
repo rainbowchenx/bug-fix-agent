@@ -857,7 +857,11 @@ def test_source_change_during_analyze_blocks_edit(tmp_path: Path, monkeypatch, a
     (work / "src" / "a.ts").write_text("function handleFail() { return; }\n", encoding="utf-8")
     called = {"n": 0}
 
+    (work / "removed.ts").touch()
+
     def fake_analyze(req: AnalyzeRequest) -> AnalyzeResult:
+        (work / "removed.ts").unlink()
+        (work / "added.ts").touch()
         Path(req.work_dir, "src", "a.ts").write_text("MUTATED_DURING_ANALYZE\n", encoding="utf-8")
         return AnalyzeResult(
             ok=True,
@@ -905,7 +909,14 @@ def test_source_change_during_analyze_blocks_edit(tmp_path: Path, monkeypatch, a
         artifact_dir=tmp_path / "art",
     )
     assert called["n"] == 0
-    assert "source changed after analyze" in report.tickets[0].localization.notes
+    from bugfix_platform.agents.analyst.report import render_report
+
+    notes = report.tickets[0].localization.notes
+    assert "source changed after analyze" in notes
+    assert "修改 src/a.ts" in notes and "新增 added.ts" in notes and "删除 removed.ts" in notes
+    rendered = render_report(report.model_dump(mode="json"))
+    assert "工作区发生变化" in rendered and "可授权改码" not in rendered
+    assert "MUTATED_DURING_ANALYZE" not in rendered
     assert not list(tmp_path.glob("bugfix-freeze-*"))
 
 
@@ -2135,3 +2146,15 @@ def test_agent3_waits_for_agent2_missing_fact_and_uses_feedback(tmp_path):
     revision = InputRevision(revisionId="r1", defectId=batch.tickets[0].defectId, observed="Model X")
     run_analyst(**options, revisions={revision.defectId: revision})
     assert observed and observed[0] == "Model X"
+
+
+def test_report_only_requests_authorization_for_disabled_edits():
+    from bugfix_platform.agents.analyst.report import _next_step
+
+    plan = {"outcome": "plan_only"}
+    assert "可授权改码" in _next_step(plan, False)
+    assert "可授权改码" not in _next_step(plan, True)
+    for error in ("改码环境准备失败：copy failed", "[WinError 206] filename too long"):
+        assert "改码环境" in _next_step({**plan, "deliveryError": error}, True)
+    missing = {"outcome": "needs_ticket_info", "blockers": {"missingInfo": ["入口"]}}
+    assert "反馈表补充：入口" in _next_step(missing, True)

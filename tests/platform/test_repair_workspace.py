@@ -136,3 +136,31 @@ def test_snapshot_uses_same_exclusions_as_frozen_copy(tmp_path):
         assert (repo/'.env').read_text()=='TEST_ONLY=dummy\n'
     finally:
         shutil.rmtree(frozen,ignore_errors=True)
+
+
+def test_deep_workspace_freeze_patch_and_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace.tempfile, "tempdir", str(tmp_path))
+    repo = tmp_path / "repo"
+    rel = Path(*["深层目录" + "x" * 55] * 6, "target.ts")
+    def native(path):
+        return Path("\\\\?\\" + str(path)) if os.name == "nt" else path
+
+    source = native(repo / rel)
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"before\n")
+    try:
+        with workspace.workspace_snapshot(repo, freeze=True) as snapshot:
+            frozen = Path(snapshot.freezeRoot)
+            assert native(frozen / rel).read_bytes() == b"before\n"
+            work = prepare_workspace(snapshot, tmp_path / "work")
+            native(work / rel).write_bytes(b"after\n")
+            patch = workspace.collect_patch(snapshot, work)
+            assert patch.delivery == "candidate"
+            assert [p.path for p in patch.patches] == [rel.as_posix()]
+            assert source.read_bytes() == b"before\n"
+        assert not frozen.exists()
+        assert not list(tmp_path.glob("bugfix-*"))
+    finally:
+        import shutil
+        for root in (repo, tmp_path / "work", tmp_path / "work.input"):
+            shutil.rmtree(native(root), ignore_errors=True)

@@ -51,11 +51,18 @@ def _plain(value: Any, limit: int = 320) -> str:
     return escape(text, quote=False).replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
 
 
+def _workspace_changed(item: dict) -> bool:
+    reason = (item.get("actionability") or {}).get("reason") or ""
+    return "source changed after analyze" in reason or "source changed while freezing" in reason
+
+
 def _status(item: dict) -> tuple[int, str]:
     outcome = item.get("outcome")
     reason = (item.get("blockers") or {}).get("kind")
     if outcome == "patch_ready" and item.get("repairShas") and not item.get("deliveryError") and not item.get("diagnosticPatch"):
         return 0, _COMMITTED
+    if outcome == "plan_only" and _workspace_changed(item):
+        return 1, "工作区发生变化，已阻止改码"
     if item.get("deliveryError") or item.get("diagnosticPatch"):
         return 1, "改码未交付"
     if outcome == "patch_ready":
@@ -92,7 +99,7 @@ def _verification_label(item: dict) -> str:
     return status
 
 
-def _details(item: dict, index: int, root: Path | None) -> str:
+def _details(item: dict, index: int, root: Path | None, apply_fix: bool | None) -> str:
     group, status = _status(item)
     ticket = item.get("ticket") or {}
     did = item["defectId"]
@@ -115,6 +122,8 @@ def _details(item: dict, index: int, root: Path | None) -> str:
         read = sum(bool(entry.get("read")) for entry in images)
         field("反馈图片", f"累计 {len(images)} 张，本轮记录到读取 {read} 张")
     error = item.get("deliveryError")
+    if not error and item.get("outcome") == "plan_only" and (item.get("actionability") or {}).get("allowed") is False:
+        error = item["actionability"].get("reason")
     field("未交付原因", _ERRORS.get(error, error))
     if blockers.get("kind") == "component_library":
         field("组件库实现原文", blockers.get("libraryQuote"))
@@ -214,7 +223,7 @@ def _details(item: dict, index: int, root: Path | None) -> str:
     field("自动校验", _verification_label(item))
     field("已提交", "是" if item.get("repairShas") and not item.get("deliveryError") else "否")
     field("业务验收", "待验收" if item.get("repairShas") else "未进入验收")
-    field("下一步", _next_step(item))
+    field("下一步", _next_step(item, apply_fix))
     if item.get("attemptId"):
         path = f"defects/{did}/feedback-form.md"
         if root is None and needs_feedback_form(item):
@@ -235,7 +244,7 @@ def render_analysis_markdown(report: AnalysisReport, *, root: Path | None = None
     return render_report(report.model_dump(), root=root, limit=limit)
 
 
-def _next_step(item: dict) -> str:
+def _next_step(item: dict, apply_fix: bool | None = None) -> str:
     outcome = item.get("outcome")
     if (item.get("blockers") or {}).get("kind") == "component_library":
         return "请将调用位置、组件实现和复现条件转交组件库维护团队"
@@ -246,12 +255,19 @@ def _next_step(item: dict) -> str:
         detail = (item.get("blockers") or {}).get("detail")
         gap = "、".join(str(x) for x in missing if x) or detail or "补充发生页面、复现步骤或设计稿"
         return f"请在反馈表补充：{gap}"
+    if _workspace_changed(item):
+        return "请核对变化文件，待工作区稳定后重新分析"
+    error = item.get("deliveryError") or ""
+    if error.startswith("改码环境准备失败") or "[WinError 206]" in error:
+        return "请排查平台改码环境，解决准备失败原因后重试"
     if outcome == "needs_test_env" or item.get("verifyStatus") == "blocked":
         return "请查看受阻原因，排除环境问题后在反馈表说明是否重试"
     if outcome == "other_blocked" or item.get("deliveryError"):
         return "请查看失败原因，在反馈表补充线索或说明是否重试"
     if outcome == "plan_only":
-        return "可授权改码后续跑，或在反馈表确认方案"
+        if apply_fix is False:
+            return "可授权改码后续跑，或在反馈表确认方案"
+        return "请核对方案及未交付原因，满足改码条件后重试"
     return "如需纠正判断或补充事实，请在反馈表填写本次用户反馈"
 
 
@@ -280,7 +296,7 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
         for item in attention:
             title = _plain((item.get("ticket") or {}).get("title"), 64) or "未提供标题"
             rows.append(
-                f"| {_plain(item['defectId'])} | {title} | {_plain(_status(item)[1])} | {_plain(_next_step(item), 80)} |"
+                f"| {_plain(item['defectId'])} | {title} | {_plain(_status(item)[1])} | {_plain(_next_step(item, report.get("applyFix")), 80)} |"
             )
         sections.append("\n".join(rows))
     if tickets:
@@ -296,7 +312,7 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
         first = True
         for index, item in enumerate(tickets, 1):
             if _status(item)[0] == group:
-                sections.append((f"## {label}\n\n" if first else "") + _details(item, index, root))
+                sections.append((f"## {label}\n\n" if first else "") + _details(item, index, root, report.get("applyFix")))
                 first = False
     if worktree := report.get("batchWorktree"):
         appendix = ["## 工作区与清理", "", f"工作区 `{_plain(worktree)}`。平台保留隔离分支和工作区供检查。"]

@@ -31,6 +31,7 @@ from bugfix_platform.agents.analyst.sessions import load_latest_attempt
 from bugfix_platform.agents.analyst.behavior import probe_paths, run_behavior_check, select_check
 from bugfix_platform.agents.analyst.verify import platform_checks, preview_checks
 from bugfix_platform.project_guidance import guidance_usage
+from bugfix_platform.workspace_fingerprint import io_path
 from bugfix_platform.agents.analyst.workspace import (
     collect_patch,
     prepare_workspace,
@@ -187,8 +188,9 @@ def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[st
                 work_dir = source
     result: dict[str, Any] | None = None
     try:
-        with workspace_snapshot(work_dir, freeze=False) as snapshot:
-            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout, started, gaps)
+        source_files: dict[str, bytes] = {}
+        with workspace_snapshot(work_dir, freeze=False, files=source_files) as snapshot:
+            result = _run_matched_ticket(ticket, inputs, revision, snapshot, checkout, started, gaps, source_files)
         return result
     finally:
         delivered = result and result.get("repairShas") and result.get("outcome") == "patch_ready"
@@ -265,6 +267,7 @@ def _repair_targets(
 def _changed_checkout_input(analyzed: Path, checkout: Path, targets: tuple[Path, ...]) -> Path | None:
     if analyzed == checkout:
         return None
+    analyzed, checkout = io_path(analyzed), io_path(checkout)
     for path in targets:
         before, after = analyzed / path, checkout / path
         if before.is_file() != after.is_file():
@@ -286,6 +289,18 @@ def _skill_checks(
     return SkillShellChecks(cwd, logs)
 
 
+def _drift_reason(before: dict[str, bytes], after: dict[str, bytes]) -> str:
+    changes = []
+    for name in sorted(before.keys() | after.keys()):
+        if before.get(name) != after.get(name):
+            kind = "新增" if name not in before else "删除" if name not in after else "修改"
+            changes.append(f"{kind} {name}")
+    detail = "、".join(changes[:10])
+    if len(changes) > 10:
+        detail += f"（共 {len(changes)} 个文件）"
+    return "source changed after analyze" + (f"：{detail}" if detail else "")
+
+
 def _run_matched_ticket(
     ticket: BatchTicket,
     inputs: TicketAttemptInputs,
@@ -294,6 +309,7 @@ def _run_matched_ticket(
     checkout: TicketCheckout,
     started: float,
     gaps: list[str],
+    source_files: dict[str, bytes],
 ) -> dict[str, Any]:
     sess_map, parent_map = inputs.sessions, inputs.parents
     out_dir, locked, work_dir = inputs.out_dir, inputs.locked, snapshot.repoId
@@ -532,18 +548,18 @@ def _run_matched_ticket(
             }
         entry["blockers"] = None
 
-    drifted = bool(
-        snapshot.contentDigest
-        and workspace_digest(Path(work_dir)) != snapshot.contentDigest
-    )
-    if drifted:
+    def check_drift() -> str:
+        current: dict[str, bytes] = {}
+        if not snapshot.contentDigest or workspace_digest(Path(work_dir), files=current) == snapshot.contentDigest:
+            return ""
+        reason = _drift_reason(source_files, current)
         loc = dict(entry.get("localization") or {})
-        loc["notes"] = "; ".join(
-            x
-            for x in [loc.get("notes"), "source changed after analyze; refuse edit"]
-            if x
-        )
+        loc["notes"] = "; ".join(filter(None, [loc.get("notes"), f"{reason}; refuse edit"]))
         entry["localization"] = loc
+        return reason
+
+    drift_reason = check_drift()
+    drifted = bool(drift_reason)
     ctx, aliases = _bind_current(entry, drifted_flag=drifted)
     resolutions = []
     round_ledger: list[Any] = []
@@ -647,18 +663,8 @@ def _run_matched_ticket(
                     if close_root.get(key) is not None:
                         merged_root[key] = close_root[key]
                 entry["rootCause"] = merged_root
-            drifted = bool(
-                snapshot.contentDigest
-                and workspace_digest(Path(work_dir)) != snapshot.contentDigest
-            )
-            if drifted:
-                loc = dict(entry.get("localization") or {})
-                loc["notes"] = "; ".join(
-                    x
-                    for x in [loc.get("notes"), "source changed after analyze; refuse edit"]
-                    if x
-                )
-                entry["localization"] = loc
+            drift_reason = check_drift()
+            drifted = bool(drift_reason)
             ctx, aliases = _bind_current(entry, drifted_flag=drifted)
             proposed_close = [
                 Question.model_validate(q) for q in (close_root.get("questions") or [])
@@ -726,7 +732,7 @@ def _run_matched_ticket(
     if any(libraries.protected(Path(p)) for p in (entry.get("proposedFix") or {}).get("targetFiles") or []):
         gate_errors = [*gate_errors, "组件库产物只读，禁止修改"]
     if drifted:
-        gate_errors = list(gate_errors) + ["source changed after analyze"]
+        gate_errors = list(gate_errors) + [drift_reason]
     if warning := placeholder_warning(decision):
         loc = entry.setdefault("localization", {})
         loc["notes"] = "; ".join(filter(None, [loc.get("notes"), warning]))
@@ -817,10 +823,13 @@ def _run_matched_ticket(
         edit_root = checkout.batch.root if checkout.batch else Path(work_dir)
         with ExitStack() as snapshots:
             try:
-                edit_snapshot = snapshots.enter_context(workspace_snapshot(edit_root, freeze=True))
                 same_tree = Path(work_dir).resolve() == edit_root.resolve()
+                edit_files: dict[str, bytes] = {}
+                edit_snapshot = snapshots.enter_context(
+                    workspace_snapshot(edit_root, freeze=True, files=edit_files if same_tree else None)
+                )
                 if same_tree and edit_snapshot.contentDigest != snapshot.contentDigest:
-                    raise ValueError("source changed after analyze; automatic editing blocked")
+                    raise ValueError(_drift_reason(source_files, edit_files) + "; automatic editing blocked")
                 if not same_tree and comparison_paths:
                     changed = _changed_checkout_input(Path(work_dir), Path(edit_snapshot.freezeRoot), comparison_paths)
                     if changed is not None:
@@ -830,8 +839,8 @@ def _run_matched_ticket(
                         )
             except (OSError, ValueError, RuntimeError) as err:
                 edit_ready = False
-                entry["deliveryError"] = str(err)
-                decision = decision.model_copy(update={"allowed": False, "reason": str(err)})
+                entry["deliveryError"] = f"改码环境准备失败：{err}"
+                decision = decision.model_copy(update={"allowed": False, "reason": entry["deliveryError"]})
             else:
                 turn_budget.phase_seconds["edit setup"] = round(time.monotonic() - edit_started, 3)
                 attempt, entry = _run_fix_loop(
@@ -1353,7 +1362,7 @@ def _run_fix_loop(
                 last_collected = collected
             diffs: list[str] = []
             for item in collected.patches:
-                path = Path(item.archivePath)
+                path = io_path(Path(item.archivePath))
                 if path.is_file():
                     diffs.append(path.read_text(encoding="utf-8", errors="replace"))
             return {"diff": "\n".join(diffs), "patchSet": collected}
@@ -1540,9 +1549,9 @@ def _run_fix_loop(
         }
     )
     final_diff = "\n".join(
-        Path(item.archivePath).read_text(encoding="utf-8", errors="replace")
+        io_path(Path(item.archivePath)).read_text(encoding="utf-8", errors="replace")
         for item in (attempt.patchSet.patches if attempt.patchSet else [])
-        if item.archivePath and Path(item.archivePath).is_file()
+        if item.archivePath and io_path(Path(item.archivePath)).is_file()
     )
     review_warnings = semantic_review(final_diff, context, decision)
     loc = dict(entry.get("localization") or {})

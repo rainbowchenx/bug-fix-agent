@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from bugfix_contracts.code_knowledge import RepoRoot
 from bugfix_contracts.repair import PatchSet
-from bugfix_platform.workspace_fingerprint import _SKIP_COPY, _SKIP_FILES
+from bugfix_platform.workspace_fingerprint import _SKIP_COPY, _SKIP_FILES, io_path
 
 # Standard JS/TS verification output from c8, Jest, and Playwright.
 _TEST_OUTPUT_DIRS = frozenset({"coverage", "test-results", "playwright-report"})
@@ -513,8 +513,8 @@ class BatchWorktree:
         if set(changed) != {item.path for item in patch.patches}:
             raise RuntimeError("Git changes differ from the archived candidate")
         for item in patch.patches:
-            file = self.root / item.path
-            if file.is_symlink() or not file.resolve().is_relative_to(self.root):
+            file = io_path(self.root / item.path)
+            if file.is_symlink() or not file.resolve().is_relative_to(io_path(self.root)):
                 raise RuntimeError(f"Unsafe candidate path: {item.path}")
             if item.kind == "delete":
                 if file.exists():
@@ -562,7 +562,7 @@ class BatchWorktree:
             _git(self.root / relative, "clean", "-ffdx", "-e", ".codegraph/")
         for path in self.shell_extras():
             if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
+                shutil.rmtree(io_path(path))
             else:
                 path.unlink()
 

@@ -376,8 +376,8 @@ def test_new_batch_prefers_env_root_over_external_artifacts(tmp_path, monkeypatc
     git(electron, "init")
     git(electron, "config", "user.name", "Fixture")
     git(electron, "config", "user.email", "fixture@example.test")
-    git(electron, "add", "--all")
-    git(electron, "commit", "-m", "deep layout")
+    git(electron, "-c", "core.longpaths=true", "add", "--all")
+    git(electron, "-c", "core.longpaths=true", "commit", "-m", "deep layout")
     art = tmp_path / "out"
     before = git(source / "electron", "config", "--local", "--list")
 
