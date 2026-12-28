@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import time
@@ -17,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
+
+from bugfix_platform.run_artifacts import store_lock
 
 SYNC_FILE = "langfuse-sync.json"
 FULL_SUFFIX = ".full.jsonl"
@@ -238,6 +241,20 @@ def verify_traces(trace_ids: Sequence[str], config: LangfuseConfig) -> bool:
 
 # --- ship / prune ------------------------------------------------------------
 
+def _snapshot(run: Path, logs: Sequence[Path]) -> str:
+    """A batch directory survives resume. Bind verification to this round and its files."""
+    digest = hashlib.sha256()
+    for path in [run / "run-identity.json", run / "analysis-report.json"]:
+        if path.is_file():
+            digest.update(path.read_bytes())
+        digest.update(b"\0")
+    for path in sorted(logs):
+        digest.update(path.relative_to(run).as_posix().encode("utf-8") + b"\0")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
 def ship_run(
     run_dir: str | Path,
     *,
@@ -253,9 +270,10 @@ def ship_run(
     existing = read_sync(run)
     if cfg is None:
         return existing or {"status": "disabled"}
-    if existing.get("status") == "synced" and not force:
+    snapshot = _snapshot(run, log_files(run))
+    if not force and existing.get("status") == "synced" and existing.get("snapshot") == snapshot:
         return existing
-    spans = build_spans(run)
+    spans = build_spans(run, snapshot=snapshot)
     if not spans:
         payload = {"status": "empty", "sentAt": _now_iso()}
         _write_sync(run, payload)
@@ -279,6 +297,7 @@ def ship_run(
         verified = False
     payload = {
         "status": "synced" if verified else "sent_unverified",
+        "snapshot": snapshot,
         "batchId": run.name,
         "observations": len(spans),
         "traces": [{"traceId": tid, "name": by_trace[tid]} for tid in trace_ids],
@@ -316,29 +335,42 @@ def log_files(run_dir: str | Path) -> list[Path]:
     return found
 
 
-def prune_logs(run_dir: str | Path, *, dry_run: bool = False) -> list[str]:
-    """删除日志类文件并清理被删空的目录；返回相对 run 目录的路径列表。"""
+def prune_logs(run_dir: str | Path, *, dry_run: bool = False, force: bool = False) -> list[str]:
+    """Only remove a verified snapshot. An explicit CLI --force bypasses verification."""
     run = Path(run_dir)
-    targets = log_files(run)
+    if dry_run:
+        return [path.relative_to(run).as_posix() for path in log_files(run)]
+    with store_lock(run):
+        targets = log_files(run)
+        if not targets:
+            return []
+        status = read_sync(run)
+        if not force and (status.get("status") != "synced" or status.get("snapshot") != _snapshot(run, targets)):
+            return []
+        removed = _remove_logs(run, targets)
+        if removed and not force:
+            if len(removed) == len(targets):
+                status["snapshot"] = _snapshot(run, [])
+            _write_sync(run, {**status, "prunedFiles": removed, "prunedAt": _now_iso()})
+        return removed
+
+
+def _remove_logs(run: Path, targets: Sequence[Path]) -> list[str]:
     removed: list[str] = []
     parents: set[Path] = set()
     for path in targets:
         rel = path.relative_to(run).as_posix()
-        if dry_run:
-            removed.append(rel)
-            continue
         try:
             path.unlink()
         except OSError:
             continue
         removed.append(rel)
         parents.add(path.parent)
-    if not dry_run:
-        for directory in sorted(parents, key=lambda p: len(p.parts), reverse=True):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
+    for directory in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
     return removed
 
 
@@ -352,10 +384,8 @@ def finalize_run(run_dir: str | Path, *, force: bool = False) -> dict[str, Any] 
     try:
         status = ship_run(run, force=force)
         if status.get("status") == "synced" and _flag("BUGFIX_LANGFUSE_PRUNE", True):
-            removed = prune_logs(run)
-            if removed:
-                status = {**status, "prunedFiles": removed, "prunedAt": _now_iso()}
-                _write_sync(run, status)
+            if prune_logs(run):
+                status = read_sync(run)
         return status
     except Exception as err:  # noqa: BLE001 — 收尾失败只记录
         payload = {**read_sync(run), "status": "failed", "error": f"{type(err).__name__}: {err}"}

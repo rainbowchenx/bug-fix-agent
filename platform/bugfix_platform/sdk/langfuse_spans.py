@@ -307,8 +307,9 @@ class _Trace:
 
 
 class _RunBuilder:
-    def __init__(self, run: Path) -> None:
+    def __init__(self, run: Path, snapshot: str) -> None:
         self.run = run
+        self.snapshot = snapshot
         self.batch_id = _batch_id(run)
         self.attachments = _attachment_index(run)
         self.version = _platform_version()
@@ -346,11 +347,12 @@ class _RunBuilder:
         if existing is not None:
             return existing
         name, root_name = _TRACE_ROOTS[kind]
-        trace_id = _hex_id(f"bugfix:v1:{self.batch_id}:{kind}:{key}", 32)
+        seed = f"bugfix:v2:{self.batch_id}:{self.snapshot}:{kind}:{key}"
+        trace_id = _hex_id(seed, 32)
         trace = _Trace(
             key=full_key, kind=kind, name=name, root_name=root_name,
             trace_id=trace_id,
-            root_id=_hex_id(f"bugfix:v1:{self.batch_id}:{kind}:{key}:root", 16),
+            root_id=_hex_id(f"{seed}:root", 16),
             tags=list(tags),
         )
         self.traces[full_key] = trace
@@ -729,9 +731,9 @@ class _RunBuilder:
         return spans
 
 
-def build_spans(run_dir: str | Path) -> list[SpanSpec]:
+def build_spans(run_dir: str | Path, *, snapshot: str = "") -> list[SpanSpec]:
     """把一次 run 的日志构建成独立的 Langfuse span 列表（不触网）。"""
     run = Path(run_dir)
     if not run.is_dir():
         return []
-    return _RunBuilder(run).build()
+    return _RunBuilder(run, snapshot).build()

@@ -107,7 +107,7 @@ def _cmd_langfuse(args: argparse.Namespace) -> int:
             if status != "synced" and not args.force:
                 results.append({"run": run.name, "status": status or "pending", "pruned": []})
                 continue
-            removed = prune_logs(run, dry_run=bool(args.dry_run))
+            removed = prune_logs(run, dry_run=bool(args.dry_run), force=args.force)
             results.append({"run": run.name, "pruned": removed})
         print(json.dumps({"runs": results}, ensure_ascii=False, indent=2))
         return 0

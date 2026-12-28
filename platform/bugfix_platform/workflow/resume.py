@@ -616,7 +616,8 @@ def resume_feedback_workbook(
             on_round(round_result)
         result.skipped = list(dict.fromkeys([*result.skipped, *round_result.skipped]))
         result.message = _workbook_result_message(result, processed=True)
-        return result
+    _finalize_langfuse(root)
+    return result
 
 
 def _workbook_result_message(result: WorkbookResumeResult, *, processed: bool) -> str:

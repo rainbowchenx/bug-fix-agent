@@ -294,6 +294,83 @@ def test_ship_run_is_idempotent_and_marks_synced(tmp_path, monkeypatch):
     assert forced["status"] == "synced" and len(sent) == 2
 
 
+@pytest.mark.parametrize("prune", [True, False])
+def test_resume_syncs_new_logs_and_verifies_new_traces(tmp_path, monkeypatch, prune):
+    _set_env(monkeypatch)
+    monkeypatch.setenv("BUGFIX_LANGFUSE_PRUNE", "1" if prune else "0")
+    run, _ = _make_run(tmp_path)
+    path = run / "logs/agent3-D1.full.jsonl"
+    data = path.read_bytes()
+    sent = []
+
+    def emit(spans, cfg):
+        sent.append(spans)
+        return len(spans)
+
+    monkeypatch.setattr(lf, "emit_spans", emit)
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: True)
+    first = finalize_run(run)
+    assert first["status"] == "synced"
+    assert finalize_run(run) == first and len(sent) == 1
+
+    path.parent.mkdir(exist_ok=True)
+    with path.open("ab") as target:
+        target.write(data.replace(b"PROMPT-1", b"RESUME-1"))
+    assert prune_logs(run) == [] and path.exists()
+    old_ids = {t["traceId"] for t in first["traces"]}
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: set(ids) <= old_ids)
+    second = finalize_run(run)
+    assert len(sent) == 2 and second["status"] == "sent_unverified"
+    assert any("RESUME-1" in str(span.attributes) for span in sent[-1])
+    assert path.exists()
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: True)
+    retry = finalize_run(run)
+    assert retry["status"] == "synced" and retry["traces"] == second["traces"]
+    assert path.exists() == (not prune)
+
+
+def test_prior_sync_without_snapshot_cannot_authorize_pruning(tmp_path, monkeypatch):
+    _set_env(monkeypatch)
+    run, _ = _make_run(tmp_path)
+    lf.sync_path(run).write_text('{"status":"synced","verified":true}', encoding="utf-8")
+    assert not prune_logs(run)
+    monkeypatch.setattr(lf, "emit_spans", lambda spans, cfg: len(spans))
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: False)
+    assert finalize_run(run)["status"] == "sent_unverified"
+    assert (run / "logs/agent3-D1.full.jsonl").is_file()
+
+
+def test_resume_round_invalidates_sync_even_with_identical_logs(tmp_path, monkeypatch):
+    _set_env(monkeypatch)
+    run, _ = _make_run(tmp_path)
+    monkeypatch.setattr(lf, "emit_spans", lambda spans, cfg: len(spans))
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: True)
+    first = ship_run(run)
+    identity = run / "run-identity.json"
+    previous = json.loads(identity.read_text(encoding="utf-8"))
+    identity.write_text(json.dumps({**previous, "round": 2}), encoding="utf-8")
+    assert prune_logs(run) == []
+    second = ship_run(run)
+    assert first["traces"] != second["traces"]
+    assert second["verified"]
+
+
+def test_new_log_during_sync_prevents_cleanup(tmp_path, monkeypatch):
+    _set_env(monkeypatch)
+    run, _ = _make_run(tmp_path)
+    log = run / "logs/agent3-D1.full.jsonl"
+
+    def emit(spans, cfg):
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write('{"kind":"request","prompt":"another attempt"}\n')
+        return len(spans)
+
+    monkeypatch.setattr(lf, "emit_spans", emit)
+    monkeypatch.setattr(lf, "verify_traces", lambda ids, cfg: True)
+    finalize_run(run)
+    assert log.exists()
+
+
 def test_ship_failure_keeps_logs_and_finalize_does_not_prune(tmp_path, monkeypatch):
     _set_env(monkeypatch)
     run, _ = _make_run(tmp_path)

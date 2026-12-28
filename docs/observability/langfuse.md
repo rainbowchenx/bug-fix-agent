@@ -20,7 +20,7 @@
 - 认证：实例为 Langfuse Server 3.185.0，OTLP 端点用 **HTTP Basic（public:secret）**；
   v4 文档里的 `Bearer sk + langfuse-project-id` 在 3.185 上返回 401（已实测）。
 - 时间戳：span 显式带 `start/end`（epoch 毫秒），trace/span id 由
-  `sha256("bugfix:v1:<batchId>:<unit>:<key>")` 确定性生成，重发幂等。
+  批次、同步快照和各自的业务标识确定性生成。同一快照重试复用 ID，续跑产生的新快照使用独立的 trace ID，仍归入同一批次会话。
 - 依赖：只打包 OpenTelemetry（`opentelemetry-sdk` + `opentelemetry-exporter-otlp-proto-http`，
   `packaging/platform/wheels/` 15 个新增 wheel ≈1.9 MB），不引入 `langfuse` Python SDK。
 
@@ -54,7 +54,10 @@ thinking/text/tool 结果/result 全量），span 构建优先读 `.full.jsonl`�
 
 ## 本地文件分类
 
-同步成功（`langfuse-sync.json` 的 `status=synced`）后自动删除：
+首轮运行、按票续跑和有效 Excel 反馈续跑结束后都会执行同步。空表和重复导入不触发同步。
+`langfuse-sync.json` 中的 `snapshot` 关联运行身份（含轮次）、分析报告、日志路径和文件内容。
+清理前在批次写锁内重新核对快照。若文件发生变化或旧记录缺少快照，则保留日志，待下次同步重新验证。
+全部清理完成后记录清理后的快照，避免无变化时重复发送。校验通过且快照匹配后自动删除以下文件。
 
 - `logs/*.jsonl`（含 `.full.jsonl`）
 - `agent2/groups/*/attempts/*/{transcript.jsonl, response.json, repair-response.json, parse-result.json, manifest.json}`
@@ -66,7 +69,7 @@ thinking/text/tool 结果/result 全量），span 构建优先读 `.full.jsonl`�
 `defects/*/latest.json`、`defects/*/attempts/*/{attempt.json, analysis.json}`、
 `agent2/groups/*/latest.json`、`attachments/**`、`langfuse-sync.json`。
 
-清理默认关闭失败保护：`status` 不是 `synced` 不删；`BUGFIX_LANGFUSE_PRUNE=0` 可全局关闭自动清理。
+上传或校验失败时保留本地日志。设 `BUGFIX_LANGFUSE_PRUNE=0` 可关闭自动清理。保留历史日志时，新快照会包含仍在本地的旧日志，同批次跨轮统计时应避免重复计数。
 
 ## 命令
 
