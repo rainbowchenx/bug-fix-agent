@@ -1,8 +1,8 @@
 """Ship run logs to the self-hosted Langfuse instance over OTLP/HTTP.
 
-只上传日志内容（observation 属性的 JSON 字符串），不调用 ``/api/public/media``、
-不上传任何文件；图片类 base64 在 span 构建阶段替换成本地引用。同步成功并且校验
-通过后，``prune_logs`` 才删除本地的"日志类"文件，交付物与状态始终保留。
+日志内容（observation 属性的 JSON 字符串）与日志里出现的截图（通过 Langfuse Media
+API 上传进对象存储）会上报；其他交付物/附件文件始终保留在运行机器上。同步成功并且
+校验通过后，``prune_logs`` 才删除本地的"日志类"文件。
 """
 
 from __future__ import annotations
@@ -13,9 +13,10 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -34,14 +35,26 @@ class LangfuseConfig:
     public_key: str
     secret_key: str
     verify_timeout: float = 30.0
+    project_id: str | None = None
+    ingestion_version: str = "4"
 
     @property
     def endpoint(self) -> str:
         return self.base_url.rstrip("/") + "/api/public/otel/v1/traces"
 
+    def auth_headers(self) -> dict[str, str]:
+        """v4 REST/OTLP 认证：secret key 作 Bearer，project id 放专用 header。"""
+        headers = {"Authorization": f"Bearer {self.secret_key}"}
+        if self.project_id:
+            headers["langfuse-project-id"] = self.project_id
+        return headers
+
     def headers(self) -> dict[str, str]:
-        token = base64.b64encode(f"{self.public_key}:{self.secret_key}".encode("utf-8")).decode("ascii")
-        return {"Authorization": f"Basic {token}", "Content-Type": "application/x-protobuf"}
+        headers = self.auth_headers()
+        if self.ingestion_version:
+            headers["x-langfuse-ingestion-version"] = self.ingestion_version
+        headers["Content-Type"] = "application/x-protobuf"
+        return headers
 
 
 @dataclass
@@ -78,12 +91,60 @@ def config_from_env() -> LangfuseConfig | None:
         timeout = float(os.environ.get("BUGFIX_LANGFUSE_VERIFY_TIMEOUT", "30"))
     except ValueError:
         timeout = 30.0
-    return LangfuseConfig(base, public, secret, timeout if timeout > 0 else 30.0)
+    project = (os.environ.get("LANGFUSE_PROJECT_ID") or "").strip() or None
+    version = os.environ.get("LANGFUSE_INGESTION_VERSION")
+    ingestion_version = "4" if version is None else version.strip()
+    return LangfuseConfig(
+        base, public, secret, timeout if timeout > 0 else 30.0,
+        project_id=project, ingestion_version=ingestion_version,
+    )
 
 
 def capture_enabled() -> bool:
     """TraceRecorder 是否需要额外落一份全量日志（``*.full.jsonl``）。"""
     return config_from_env() is not None
+
+
+def media_enabled() -> bool:
+    """日志内嵌图片是否经 Media API 上传到对象存储（默认开，可关）。"""
+    return _flag("BUGFIX_LANGFUSE_MEDIA")
+
+
+_PROJECT_ID_CACHE: dict[str, str] = {}
+_V4_READ_UNAVAILABLE: set[str] = set()
+
+
+def resolve_project_id(config: LangfuseConfig) -> str | None:
+    """配置缺 project id 时向实例查询一次并缓存；失败返回 None。"""
+    if config.project_id:
+        return config.project_id
+    base = config.base_url.rstrip("/")
+    cached = _PROJECT_ID_CACHE.get(base)
+    if cached:
+        return cached
+    token = base64.b64encode(f"{config.public_key}:{config.secret_key}".encode("utf-8")).decode("ascii")
+    request = urllib.request.Request(
+        f"{base}/api/public/projects", headers={"Authorization": f"Basic {token}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("id"):
+        project_id = str(data[0]["id"])
+        _PROJECT_ID_CACHE[base] = project_id
+        return project_id
+    return None
+
+
+def with_project_id(config: LangfuseConfig) -> LangfuseConfig:
+    """补齐 project id（配置里有就不触网）。"""
+    if config.project_id:
+        return config
+    project_id = resolve_project_id(config)
+    return config if not project_id else replace(config, project_id=project_id)
 
 
 def _now_iso() -> str:
@@ -213,10 +274,49 @@ class _ForcedIdGenerator:
 
 # --- verification ------------------------------------------------------------
 
-def fetch_trace(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | None:
-    token = base64.b64encode(f"{config.public_key}:{config.secret_key}".encode("utf-8")).decode("ascii")
-    url = f"{config.base_url.rstrip('/')}/api/public/traces/{trace_id}"
-    request = urllib.request.Request(url, headers={"Authorization": f"Basic {token}"})
+def _is_v4_read_route_missing(status: int, content_type: str, body: bytes) -> bool:
+    """判断 404/405 是“v2 路由不存在/未启用”，而不是“该 trace 不存在”。"""
+    if status not in (404, 405):
+        return False
+    if "text/html" in (content_type or "").lower():
+        return True
+    text = body.decode("utf-8", "replace").lower()
+    return "write mode" in text or "v2 observation" in text
+
+
+def _fetch_trace_v4(trace_id: str, config: LangfuseConfig) -> tuple[str, dict[str, Any] | None]:
+    """v4 读接口：GET /api/public/v2/observations（按 traceId 过滤）。"""
+    resolved = with_project_id(config)
+    now = datetime.now(timezone.utc)
+    query = urllib.parse.urlencode({
+        "traceId": trace_id,
+        "fromStartTime": "1970-01-01T00:00:00Z",
+        "toStartTime": (now + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "fields": "core",
+        "limit": 1,
+    })
+    url = f"{resolved.base_url.rstrip('/')}/api/public/v2/observations?{query}"
+    request = urllib.request.Request(url, headers={**resolved.auth_headers(), "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        body = err.read() or b""
+        if _is_v4_read_route_missing(err.code, err.headers.get("Content-Type", ""), body):
+            return "unavailable", None
+        return "error", None
+    except (urllib.error.URLError, OSError, ValueError):
+        return "error", None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, list) and data:
+        return "ok", {"id": trace_id, "observations": data}
+    return "missing", None
+
+
+def _fetch_trace_v3(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | None:
+    resolved = with_project_id(config)
+    url = f"{resolved.base_url.rstrip('/')}/api/public/traces/{trace_id}"
+    request = urllib.request.Request(url, headers={**resolved.auth_headers(), "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -224,8 +324,24 @@ def fetch_trace(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | None:
         return None
 
 
+def fetch_trace(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | None:
+    """v4 读接口优先；v2 路由不可用（404/405）时回退 v3 legacy 读接口。"""
+    base = config.base_url.rstrip("/")
+    if base not in _V4_READ_UNAVAILABLE:
+        status, payload = _fetch_trace_v4(trace_id, config)
+        if status == "unavailable":
+            _V4_READ_UNAVAILABLE.add(base)
+        elif status == "ok":
+            return payload
+        elif status == "missing":
+            return None
+        else:
+            return None
+    return _fetch_trace_v3(trace_id, config)
+
+
 def verify_traces(trace_ids: Sequence[str], config: LangfuseConfig) -> bool:
-    """轮询确认每条 trace 都能读到（v3 服务读接口有短暂入库延迟）。"""
+    """轮询确认每条 trace 都能读到（新入库数据有短暂延迟）。"""
     deadline = time.monotonic() + config.verify_timeout
     pending = set(trace_ids)
     while True:
@@ -273,7 +389,13 @@ def ship_run(
     snapshot = _snapshot(run, log_files(run))
     if not force and existing.get("status") == "synced" and existing.get("snapshot") == snapshot:
         return existing
-    spans = build_spans(run, snapshot=snapshot)
+    cfg = with_project_id(cfg)
+    media = None
+    if media_enabled():
+        from bugfix_platform.sdk.langfuse_media import LangfuseMedia
+
+        media = LangfuseMedia(cfg)
+    spans = build_spans(run, snapshot=snapshot, media=media)
     if not spans:
         payload = {"status": "empty", "sentAt": _now_iso()}
         _write_sync(run, payload)
@@ -304,6 +426,8 @@ def ship_run(
         "verified": verified,
         "sentAt": _now_iso(),
     }
+    if media is not None:
+        payload["media"] = media.stats()
     if verified:
         payload["verifiedAt"] = payload["sentAt"]
     _write_sync(run, payload)

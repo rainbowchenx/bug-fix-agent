@@ -75,7 +75,14 @@ def _attachment_index(run: Path) -> dict[str, dict[str, Any]]:
     return index
 
 
-def _image_reference(block: dict[str, Any], attachments: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _image_reference(
+    block: dict[str, Any],
+    attachments: dict[str, dict[str, Any]],
+    *,
+    trace_id: str | None = None,
+    field: str = "output",
+    media: Any = None,
+) -> Any:
     source = block.get("source") if isinstance(block.get("source"), dict) else block
     data = source.get("data")
     if not isinstance(data, str):
@@ -86,6 +93,12 @@ def _image_reference(block: dict[str, Any], attachments: dict[str, dict[str, Any
         return block
     digest = hashlib.sha256(raw).hexdigest()
     media_type = source.get("media_type") or block.get("media_type") or "application/octet-stream"
+    if media is not None and trace_id:
+        media_id = media.upload(trace_id, field, media_type, raw)
+        if media_id:
+            from bugfix_platform.sdk.langfuse_media import media_token, normalize_media_type
+
+            return media_token(normalize_media_type(media_type), media_id)
     ref: dict[str, Any] = {
         "type": "image",
         "mediaType": media_type,
@@ -100,18 +113,29 @@ def _image_reference(block: dict[str, Any], attachments: dict[str, dict[str, Any
     return ref
 
 
-def _normalize_content(value: Any, attachments: dict[str, dict[str, Any]]) -> Any:
-    """把 tool_result 内容里的图片 base64 换成本地引用，其余内容原样保留。"""
+def _normalize_content(
+    value: Any,
+    attachments: dict[str, dict[str, Any]],
+    *,
+    trace_id: str | None = None,
+    field: str = "output",
+    media: Any = None,
+) -> Any:
+    """把 tool_result 内容里的图片 base64 换成 media token 或本地引用，其余内容原样保留。"""
     if isinstance(value, dict):
         kind = value.get("type")
         source = value.get("source")
         if kind == "image" or (isinstance(source, dict) and source.get("type") == "base64"):
-            return _image_reference(value, attachments)
+            return _image_reference(value, attachments, trace_id=trace_id, field=field, media=media)
         if isinstance(value.get("content"), (list, dict)):
-            return {**value, "content": _normalize_content(value["content"], attachments)}
-        return {k: _normalize_content(v, attachments) for k, v in value.items()}
+            return {**value, "content": _normalize_content(
+                value["content"], attachments, trace_id=trace_id, field=field, media=media,
+            )}
+        return {k: _normalize_content(v, attachments, trace_id=trace_id, field=field, media=media)
+                for k, v in value.items()}
     if isinstance(value, list):
-        return [_normalize_content(item, attachments) for item in value]
+        return [_normalize_content(item, attachments, trace_id=trace_id, field=field, media=media)
+                for item in value]
     return value
 
 
@@ -231,19 +255,23 @@ def _base_attrs(
     tags: Sequence[str] = (),
     trace_input: Any = _UNSET,
     trace_output: Any = _UNSET,
+    version: str | None = None,
 ) -> dict[str, Any]:
+    """trace 级属性在 v4 observations-first 模型下必须出现在每个 span 上。"""
     attrs: dict[str, Any] = {
         "langfuse.trace.name": trace_name,
         "langfuse.session.id": session_id,
         "session.id": session_id,
     }
+    if version:
+        attrs["langfuse.version"] = version
+    if tags:
+        attrs["langfuse.trace.tags"] = list(tags)
+    for key, value in (metadata or {}).items():
+        if value is None:
+            continue
+        attrs[f"langfuse.trace.metadata.{key}"] = value if isinstance(value, str) else _json(value)
     if root:
-        if tags:
-            attrs["langfuse.trace.tags"] = list(tags)
-        for key, value in (metadata or {}).items():
-            if value is None:
-                continue
-            attrs[f"langfuse.trace.metadata.{key}"] = value if isinstance(value, str) else _json(value)
         if trace_input is not _UNSET and trace_input is not None:
             attrs["langfuse.trace.input"] = _json(trace_input)
         if trace_output is not _UNSET and trace_output is not None:
@@ -307,9 +335,10 @@ class _Trace:
 
 
 class _RunBuilder:
-    def __init__(self, run: Path, snapshot: str) -> None:
+    def __init__(self, run: Path, snapshot: str, media: Any = None) -> None:
         self.run = run
         self.snapshot = snapshot
+        self.media = media
         self.batch_id = _batch_id(run)
         self.attachments = _attachment_index(run)
         self.version = _platform_version()
@@ -340,6 +369,11 @@ class _RunBuilder:
         self.traces: dict[str, _Trace] = {}
 
     # -- trace bookkeeping ---------------------------------------------------
+
+    def _span_attrs(self, trace: _Trace) -> dict[str, Any]:
+        return _base_attrs(
+            trace.name, self.batch_id, metadata=trace.metadata, tags=trace.tags, version=self.version,
+        )
 
     def _trace(self, kind: str, key: str, *, tags: Sequence[str] = ()) -> _Trace:
         full_key = f"{kind}:{key}"
@@ -469,7 +503,9 @@ class _RunBuilder:
                 tool_id = str(record.get("toolUseId") or "")
                 pending_info = pending.pop(tool_id, None)
                 content = record.get("content", record.get("preview"))
-                normalized = _normalize_content(content, self.attachments)
+                normalized = _normalize_content(
+                    content, self.attachments, trace_id=trace.trace_id, field="output", media=self.media,
+                )
                 ok = bool(record.get("ok", True))
                 turn = int((pending_info or {}).get("turn") or record.get("turn") or 0)
                 turn_results.setdefault(turn, []).append({
@@ -478,7 +514,7 @@ class _RunBuilder:
                 })
                 tool_name = (pending_info or {}).get("name")
                 start = (pending_info or {}).get("start", ts)
-                attrs = _base_attrs(trace.name, self.batch_id)
+                attrs = self._span_attrs(trace)
                 attrs.update(_obs_attrs(
                     type_="tool",
                     input_value={"tool": tool_name, "input": (pending_info or {}).get("input")},
@@ -521,7 +557,7 @@ class _RunBuilder:
 
         # 未闭合的 tool_use（会话中断）也要保留参数，输出标 pending。
         for tool_id, info in pending.items():
-            attrs = _base_attrs(trace.name, self.batch_id)
+            attrs = self._span_attrs(trace)
             attrs.update(_obs_attrs(
                 type_="tool",
                 input_value={"tool": info["name"], "input": info["input"]},
@@ -543,7 +579,7 @@ class _RunBuilder:
                 generation_input: Any = [{"role": "user", "content": prompt}]
             else:
                 generation_input = turn_results.get(turn - 1) or []
-            attrs = _base_attrs(trace.name, self.batch_id)
+            attrs = self._span_attrs(trace)
             attrs.update(_obs_attrs(
                 type_="generation",
                 input_value=generation_input,
@@ -566,7 +602,7 @@ class _RunBuilder:
         cost = (result_record or {}).get("cost")
         cost_dict = {"total": float(cost)} if isinstance(cost, (int, float)) and cost else None
         if usage or cost_dict:
-            attrs = _base_attrs(trace.name, self.batch_id)
+            attrs = self._span_attrs(trace)
             attrs.update(_obs_attrs(
                 type_="generation",
                 input_value={"note": "session-level usage reported once by the gateway at ResultMessage"},
@@ -600,13 +636,12 @@ class _RunBuilder:
             "turns": (result_record or {}).get("turns"), "costUsd": cost,
             "stopReason": (result_record or {}).get("terminalReason"),
         }
-        agent_attrs = _base_attrs(trace.name, self.batch_id)
+        agent_attrs = self._span_attrs(trace)
         agent_attrs.update(_obs_attrs(
             type_="agent", input_value=agent_input, output_value=agent_output,
             metadata=agent_metadata, level="ERROR" if is_error else None,
             status_message=error_text or ((result_record or {}).get("terminalReason") if is_error else None),
         ))
-        agent_attrs["langfuse.version"] = self.version
         agent_span = SpanSpec(
             trace_id=trace.trace_id, span_id=agent_id, parent_id=trace.root_id,
             name=_agent_span_name(phase), kind="agent",
@@ -622,7 +657,7 @@ class _RunBuilder:
         self, trace: _Trace, parent_id: str, name: str, ts: int, payload: Any, phase: str,
         *, is_error: bool = False, level: str | None = None,
     ) -> SpanSpec:
-        attrs = _base_attrs(trace.name, self.batch_id)
+        attrs = self._span_attrs(trace)
         attrs.update(_obs_attrs(
             type_="event", output_value=payload, metadata={"phase": phase},
             level=level or ("ERROR" if is_error else None),
@@ -714,14 +749,13 @@ class _RunBuilder:
                 continue
             attrs = _base_attrs(
                 trace.name, self.batch_id, root=True, metadata=trace.metadata, tags=trace.tags,
-                trace_input=trace.root_input, trace_output=trace.root_output,
+                trace_input=trace.root_input, trace_output=trace.root_output, version=self.version,
             )
             attrs.update(_obs_attrs(
                 type_="span",
                 input_value=trace.root_input, output_value=trace.root_output,
                 metadata={"traceUnit": trace.key},
             ))
-            attrs["langfuse.version"] = self.version
             spans.append(SpanSpec(
                 trace_id=trace.trace_id, span_id=trace.root_id, parent_id=None,
                 name=trace.root_name, kind="span",
@@ -731,9 +765,13 @@ class _RunBuilder:
         return spans
 
 
-def build_spans(run_dir: str | Path, *, snapshot: str = "") -> list[SpanSpec]:
-    """把一次 run 的日志构建成独立的 Langfuse span 列表（不触网）。"""
+def build_spans(run_dir: str | Path, *, snapshot: str = "", media: Any = None) -> list[SpanSpec]:
+    """把一次 run 的日志构建成独立的 Langfuse span 列表。
+
+    不传 ``media`` 时不触网（图片保留本地引用）；传入 :class:`LangfuseMedia` 时
+    会把日志里的截图上传并替换为 media token。
+    """
     run = Path(run_dir)
     if not run.is_dir():
         return []
-    return _RunBuilder(run, snapshot).build()
+    return _RunBuilder(run, snapshot, media=media).build()

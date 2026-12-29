@@ -1,28 +1,49 @@
 # Langfuse 运行日志同步
 
-运行结束后把**日志类**内容上报到内网 Langfuse（`http://10.15.39.105:56588`），
+运行结束后把**日志类**内容上报到内网 Langfuse（`http://10.15.39.105:56588`，v4 服务），
 校验通过后删除本地日志文件；交付物（报告、反馈表、缺陷状态、附件）保留在运行机器上。
 
 ## 约束
 
-- **不上传任何文件**：不调用 `/api/public/media`；所有日志内容以 JSON 字符串内联进
-  observation 属性。截图等二进制产物始终留在本地产物目录。
+- **只上传日志内容与日志内嵌截图**：日志内容以 JSON 字符串内联进 observation 属性；
+  日志里以 base64 出现的截图（如 tool_result 的 Read 结果）经 Langfuse Media API
+  上传到对象存储并替换为 media token。其余交付物、附件原件始终留在运行机器上。
 - **不脱敏**：按约定原样上报（用户名、内网地址、工单号、设备序列号、源码片段）。
 - **配置随包固定**：`packaging/build.py platform` 在打包时把 `LANGFUSE_BASE_URL /
-  LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY` 写进 zip 根 `.env`，用户无需配置；
-  `graph.py` 启动时读取。真实环境变量优先于包内 `.env`。变量缺任一即 Noop（日志留在本地）。
+  LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY`（以及有的话 `LANGFUSE_PROJECT_ID`）
+  写进 zip 根 `.env`，用户无需配置；`graph.py` 启动时读取。真实环境变量优先于包内 `.env`。
+  变量缺任一即 Noop（日志留在本地）。
 - **失败不丢日志**：上报/校验失败只写 `langfuse-sync.json`（`failed` / `sent_unverified`），
-  本地日志不删，可用 CLI 重试。
+  本地日志不删，可用 CLI 重试。media 上传失败只降级为本地引用，不影响日志上报。
 
-## 传输
+## 传输（Langfuse v4）
 
 - 协议：OTLP/HTTP protobuf，`POST {LANGFUSE_BASE_URL}/api/public/otel/v1/traces`。
-- 认证：实例为 Langfuse Server 3.185.0，OTLP 端点用 **HTTP Basic（public:secret）**；
-  v4 文档里的 `Bearer sk + langfuse-project-id` 在 3.185 上返回 401（已实测）。
+- 认证：`Authorization: Bearer <LANGFUSE_SECRET_KEY>` + `langfuse-project-id: <projectId>`，
+  并带 `x-langfuse-ingestion-version: 4` 走 v4 实时管道（可用 `LANGFUSE_INGESTION_VERSION`
+  覆盖，置空则不带该头）。`LANGFUSE_PROJECT_ID` 缺省时会自动调 `GET /api/public/projects`
+  发现并缓存，也可随包 `.env` 固定。
+- 属性传播：v4 是 observations-first 模型，`langfuse.session.id`、`langfuse.trace.name`、
+  `langfuse.trace.tags`、`langfuse.trace.metadata.*`、`langfuse.version` 现在会写到**每个 span**
+  （不再只挂 root）；root observation 仍带 input/output，并保留 `langfuse.trace.input/output`。
 - 时间戳：span 显式带 `start/end`（epoch 毫秒），trace/span id 由
   批次、同步快照和各自的业务标识确定性生成。同一快照重试复用 ID，续跑产生的新快照使用独立的 trace ID，仍归入同一批次会话。
 - 依赖：只打包 OpenTelemetry（`opentelemetry-sdk` + `opentelemetry-exporter-otlp-proto-http`，
   `packaging/platform/wheels/` 15 个新增 wheel ≈1.9 MB），不引入 `langfuse` Python SDK。
+
+## 截图上传（Media API）
+
+- 触发：`BUGFIX_LANGFUSE_MEDIA`（默认开）；仅上传统计中实际出现的图片 base64，支持
+  `image/png|jpeg|webp|gif`，单张默认上限 25 MiB（`BUGFIX_LANGFUSE_MEDIA_MAX_BYTES`）。
+- 流程：`POST /api/public/media`（Bearer + project-id）→ 200/201 返回 `mediaId` 与预签名
+  `uploadUrl`（服务端已有同 sha256 内容时 `uploadUrl` 为空，直接复用 `mediaId`）→
+  `PUT uploadUrl`（带 `x-amz-checksum-sha256`）→ `PATCH /api/public/media/<mediaId>` 写上传状态。
+- 落点：tool span 的 output JSON 中，原图片对象替换为
+  `@@@langfuseMedia:type=image/png|id=<mediaId>|source=bytes@@@`，Langfuse UI 直接渲染；
+  上传失败/关闭时回退为本地引用 `{type:image, mediaType, sha256, bytes, contentRef, path}`。
+- 上传为 best-effort 且同内容去重缓存；`langfuse-sync.json` 的 `media` 字段记录
+  `{uploaded, reused, failed, skipped}`。预签名下载地址指向对象存储（`10.15.39.105:56589`），
+  查看图片的浏览器需可访问该地址。
 
 ## Trace 结构
 
@@ -42,7 +63,7 @@
 | `context`（system prompt、model、cwd、allowed/disallowed tools、mcp 名、max turns…） | `agent` observation `input.context` |
 | `request`（prompt、tickets、phase） | `agent` observation `input.prompt` / 元数据 `phase` |
 | `assistant` + `thinking` / `text` / `tool_use` | 每轮一个 `generation: model-turn`（output=完整 thinking/text/tool_use 块；input=首轮用户 prompt 或上一轮工具结果） |
-| `tool_use` + `tool_result` | `tool: <ToolName>`（input=完整参数，output=完整结果；图片 base64 换成 `{type:image, path, sha256, bytes}` 本地引用） |
+| `tool_use` + `tool_result` | `tool: <ToolName>`（input=完整参数，output=完整结果；图片 base64 换成 media token 或 `{type:image, path, sha256, bytes}` 本地引用） |
 | `system`（init / compact_boundary / status…） | `event: system-init` / `system:<subtype>`（data 全量） |
 | `analysis_timing` / `skill_usage` / `error` | `event: timing` / `skill-usage` / `error`（error 同时置 span ERROR） |
 | `result`（text/structuredOutput/errors/usage/cost/turns/sessionId） | `agent` observation `output`；另生 `generation: session-usage` 承载会话级 usage/cost（网关只在 ResultMessage 给总量，逐轮 usage 为 0） |
@@ -85,12 +106,19 @@ bugfix-platform langfuse-prune <artifact_dir | .bugfix-runs 根> [--dry-run] [--
 | 变量 | 说明 |
 |---|---|
 | `LANGFUSE_BASE_URL` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 三个齐全才启用；包内 `.env` 已包含 |
+| `LANGFUSE_PROJECT_ID` | 项目 id（可省略：自动查 `/api/public/projects` 并缓存；包内 `.env` 已包含时会固定） |
+| `LANGFUSE_INGESTION_VERSION` | OTLP 的 `x-langfuse-ingestion-version` 头（默认 `4`；置空则不带） |
 | `BUGFIX_LANGFUSE` | `0` 关闭上报与清理（默认开） |
 | `BUGFIX_LANGFUSE_PRUNE` | `0` 关闭同步后的自动清理 |
+| `BUGFIX_LANGFUSE_MEDIA` | `0` 关闭截图上传（默认开） |
+| `BUGFIX_LANGFUSE_MEDIA_MAX_BYTES` | 单张截图上传上限字节数（默认 25 MiB） |
 | `BUGFIX_LANGFUSE_VERIFY_TIMEOUT` | 同步后轮询校验超时秒数（默认 30） |
 
 ## 校验
 
-`ship_run` 发送后通过 legacy 读接口 `GET /api/public/traces/<id>` 轮询确认每条 trace 可读，
-通过才写 `synced` 并触发清理；否则写 `sent_unverified`/`failed` 并保留日志。`langfuse-sync.json`
-记录 trace id 列表、observation 数、时间与清理掉的文件。
+`ship_run` 发送后轮询确认每条 trace 可读：优先 v4 读接口
+`GET /api/public/v2/observations?traceId=<id>&fromStartTime=...&toStartTime=...&fields=core&limit=1`；
+当服务器仍处于 v3 兼容写模式/旧版本（v2 路由返回 404/405）时自动回退
+`GET /api/public/traces/<id>`，并在进程内缓存该判定。通过才写 `synced` 并触发清理；否则写
+`sent_unverified`/`failed` 并保留日志。`langfuse-sync.json` 记录 trace id 列表、observation 数、
+`media` 统计、时间与清理掉的文件。

@@ -350,7 +350,7 @@ def _verify_package(out: Path) -> None:
     log(f"  ok: {len(survivors)} files, exe made {len(data['tickets'])} tickets from a real fixture")
 
 
-_LANGFUSE_KEYS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
+_LANGFUSE_KEYS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_PROJECT_ID")
 
 
 def _packaged_langfuse_env() -> dict[str, str]:
@@ -436,7 +436,8 @@ def build_platform() -> Path:
         "# ANTHROPIC_MODEL=",
     ]
     langfuse = _packaged_langfuse_env()
-    if all(langfuse.values()):
+    required = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
+    if all(langfuse[key] for key in required):
         env_lines += [
             "",
             "# 运行日志同步（固定配置，用户无需配置；真实环境变量优先）",
@@ -444,6 +445,8 @@ def build_platform() -> Path:
             f"LANGFUSE_PUBLIC_KEY={langfuse['LANGFUSE_PUBLIC_KEY']}",
             f"LANGFUSE_SECRET_KEY={langfuse['LANGFUSE_SECRET_KEY']}",
         ]
+        if langfuse.get("LANGFUSE_PROJECT_ID"):
+            env_lines.append(f"LANGFUSE_PROJECT_ID={langfuse['LANGFUSE_PROJECT_ID']}")
         log("platform: baked Langfuse log-sync config into .env")
     else:
         log("platform: WARNING no LANGFUSE_* in env/.env; run logs stay local (Noop)")

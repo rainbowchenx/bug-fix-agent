@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,11 +24,22 @@ _ENV = {
     "LANGFUSE_BASE_URL": "http://langfuse.test:56588",
     "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
     "LANGFUSE_SECRET_KEY": "sk-lf-test",
+    "LANGFUSE_PROJECT_ID": "proj-test",
 }
 
 
-def _set_env(monkeypatch) -> None:
+@pytest.fixture(autouse=True)
+def _clear_langfuse_caches():
+    lf._PROJECT_ID_CACHE.clear()
+    lf._V4_READ_UNAVAILABLE.clear()
+    yield
+    lf._PROJECT_ID_CACHE.clear()
+    lf._V4_READ_UNAVAILABLE.clear()
+
+
+def _set_env(monkeypatch, *, media: bool = False) -> None:
     monkeypatch.setenv("BUGFIX_LANGFUSE", "1")
+    monkeypatch.setenv("BUGFIX_LANGFUSE_MEDIA", "1" if media else "0")
     for key, value in _ENV.items():
         monkeypatch.setenv(key, value)
 
@@ -282,7 +295,10 @@ def test_ship_run_is_idempotent_and_marks_synced(tmp_path, monkeypatch):
     def fake_emit(spans, config):
         sent.append(len(spans))
         assert config.endpoint.endswith("/api/public/otel/v1/traces")
-        assert config.headers()["Authorization"].startswith("Basic ")
+        headers = config.headers()
+        assert headers["Authorization"] == "Bearer sk-lf-test"
+        assert headers["langfuse-project-id"] == "proj-test"
+        assert headers["x-langfuse-ingestion-version"] == "4"
         return len(spans)
 
     first = ship_run(run, emit=fake_emit, verify=lambda ids, cfg: True)
@@ -434,7 +450,7 @@ def test_noop_without_config(tmp_path, monkeypatch):
     assert prune_logs(run, dry_run=True)
 
 
-def test_emit_spans_sends_basic_auth_otlp(tmp_path):
+def test_emit_spans_sends_v4_auth_otlp(tmp_path):
     captured: dict = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -442,6 +458,8 @@ def test_emit_spans_sends_basic_auth_otlp(tmp_path):
             length = int(self.headers.get("Content-Length") or 0)
             captured["path"] = self.path
             captured["auth"] = self.headers.get("Authorization")
+            captured["project"] = self.headers.get("langfuse-project-id")
+            captured["version"] = self.headers.get("x-langfuse-ingestion-version")
             captured["content_type"] = self.headers.get("Content-Type")
             captured["body"] = self.rfile.read(length)
             self.send_response(200)
@@ -456,7 +474,7 @@ def test_emit_spans_sends_basic_auth_otlp(tmp_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        config = LangfuseConfig(f"http://127.0.0.1:{server.server_port}", "pk-1", "sk-1")
+        config = LangfuseConfig(f"http://127.0.0.1:{server.server_port}", "pk-1", "sk-1", project_id="proj-1")
         run, _ = _make_run(tmp_path)
         spans = build_spans(run)
         assert emit_spans(spans, config) == len(spans)
@@ -464,7 +482,329 @@ def test_emit_spans_sends_basic_auth_otlp(tmp_path):
         server.shutdown()
         server.server_close()
     assert captured["path"] == "/api/public/otel/v1/traces"
-    expected = base64.b64encode(b"pk-1:sk-1").decode("ascii")
-    assert captured["auth"] == f"Basic {expected}"
+    assert captured["auth"] == "Bearer sk-1"
+    assert captured["project"] == "proj-1"
+    assert captured["version"] == "4"
     assert "protobuf" in captured["content_type"]
     assert captured["body"]
+
+
+# --- v4 配置 / 属性传播 / 读接口 / media ---------------------------------------
+
+class _Router(BaseHTTPRequestHandler):
+    """本地假 Langfuse：路由表由 ``server.routes`` 提供。"""
+
+    def _handle(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        server = self.server
+        server.requests.append({
+            "method": method, "path": self.path,
+            "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body,
+        })
+        route = None
+        for (m, prefix), handler in server.routes.items():
+            if m == method and self.path.startswith(prefix):
+                route = handler
+                break
+        if route is None:
+            payload = b'{"message":"not found"}'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        status, content_type, payload = route(self.path, body, self.headers)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PUT(self):
+        self._handle("PUT")
+
+    def do_PATCH(self):
+        self._handle("PATCH")
+
+    def log_message(self, *args):
+        return
+
+
+@contextmanager
+def _fake_langfuse(routes):
+    server = HTTPServer(("127.0.0.1", 0), _Router)
+    server.routes = routes
+    server.requests = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _json_response(payload, status: int = 200):
+    data = json.dumps(payload).encode("utf-8")
+    return lambda path, body, headers: (status, "application/json", data)
+
+
+def test_config_headers_and_env_overrides(monkeypatch):
+    _set_env(monkeypatch)
+    config = config_from_env()
+    assert config is not None
+    assert config.project_id == "proj-test"
+    headers = config.headers()
+    assert headers["Authorization"] == "Bearer sk-lf-test"
+    assert headers["langfuse-project-id"] == "proj-test"
+    assert headers["x-langfuse-ingestion-version"] == "4"
+    assert headers["Content-Type"] == "application/x-protobuf"
+    assert "language" not in config.auth_headers()
+    assert "x-langfuse-ingestion-version" not in config.auth_headers()
+
+    monkeypatch.setenv("LANGFUSE_INGESTION_VERSION", "")
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+    stripped = config_from_env()
+    assert stripped is not None and stripped.project_id is None
+    assert "x-langfuse-ingestion-version" not in stripped.headers()
+    assert "langfuse-project-id" not in stripped.headers()
+
+
+def test_resolve_project_id_discovers_and_caches():
+    routes = {
+        ("GET", "/api/public/projects"): _json_response({"data": [{"id": "pid-discovered"}]}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1")
+        assert lf.resolve_project_id(config) == "pid-discovered"
+        assert lf.resolve_project_id(config) == "pid-discovered"
+        assert len([r for r in server.requests if r["path"] == "/api/public/projects"]) == 1
+
+
+def test_all_spans_carry_trace_level_attributes(tmp_path):
+    run, _shot = _make_run(tmp_path)
+    spans = build_spans(run)
+    assert spans
+    for span in spans:
+        attrs = span.attributes
+        assert attrs["langfuse.session.id"] == "B1"
+        assert attrs["langfuse.trace.name"]
+        assert attrs["langfuse.trace.metadata.batchId"] == "B1"
+        assert attrs["langfuse.version"]
+        if attrs["langfuse.trace.name"] in ("process-defect", "investigate-defects", "map-repository"):
+            assert attrs.get("langfuse.trace.tags")
+    ticket_span = next(s for s in spans if s.attributes["langfuse.trace.name"] == "process-defect")
+    assert set(ticket_span.attributes["langfuse.trace.tags"]) == {"agent3", "analysis"}
+    root = next(s for s in spans if s.parent_id is None and s.attributes["langfuse.trace.name"] == "process-defect")
+    assert "langfuse.trace.input" in root.attributes and "langfuse.trace.output" in root.attributes
+    for child in spans:
+        if child is not root and child.attributes["langfuse.trace.name"] == "process-defect":
+            assert "langfuse.trace.input" not in child.attributes
+
+
+def test_fetch_trace_prefers_v4_observations_api():
+    tid = "a" * 32
+    routes = {
+        ("GET", "/api/public/v2/observations"): _json_response({"data": [{"id": "obs-1", "traceId": tid}], "meta": {}}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        assert lf.fetch_trace(tid, config) is not None
+        paths = [r["path"] for r in server.requests]
+        assert len(paths) == 1 and paths[0].startswith("/api/public/v2/observations?")
+        assert f"traceId={tid}" in paths[0]
+        assert "fields=core" in paths[0]
+        headers = server.requests[0]["headers"]
+        assert headers["authorization"] == "Bearer sk-1"
+        assert headers["langfuse-project-id"] == "proj-1"
+
+
+def test_fetch_trace_falls_back_to_v3_when_v4_not_available():
+    tid = "b" * 32
+    v4_missing = _json_response(
+        {"message": "The observations v2 API is only available in a Langfuse v4 write mode."}, status=404)
+    routes = {
+        ("GET", "/api/public/v2/observations"): v4_missing,
+        ("GET", f"/api/public/traces/{tid}"): _json_response({"id": tid}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        assert lf.fetch_trace(tid, config) == {"id": tid}
+        assert lf.fetch_trace(tid, config) == {"id": tid}
+        v2_calls = [r for r in server.requests if r["path"].startswith("/api/public/v2/observations")]
+        v3_calls = [r for r in server.requests if r["path"].startswith("/api/public/traces/")]
+        assert len(v2_calls) == 1 and len(v3_calls) == 2
+        assert v3_calls[0]["headers"]["authorization"] == "Bearer sk-1"
+
+
+def test_fetch_trace_v4_missing_row_does_not_fall_back():
+    tid = "c" * 32
+    routes = {
+        ("GET", "/api/public/v2/observations"): _json_response({"data": [], "meta": {}}),
+        ("GET", f"/api/public/traces/{tid}"): _json_response({"id": tid}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        assert lf.fetch_trace(tid, config) is None
+        assert not any(r["path"].startswith("/api/public/traces/") for r in server.requests)
+
+
+def test_media_upload_replaces_image_with_token(tmp_path):
+    shot = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+    media_id = "media-123"
+    with _fake_langfuse({}) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        server.routes = {
+            ("POST", "/api/public/media"): _json_response(
+                {"mediaId": media_id, "uploadUrl": f"{base}/s3/upload"}),
+            ("PUT", "/s3/upload"): lambda path, body, headers: (200, "text/plain", b""),
+            ("PATCH", f"/api/public/media/{media_id}"): _json_response({"message": "OK"}),
+        }
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        from bugfix_platform.sdk.langfuse_media import LangfuseMedia, media_token
+
+        media = LangfuseMedia(config)
+        run, _ = _make_run(tmp_path)
+        spans = build_spans(run, media=media)
+        assert media.stats()["uploaded"] == 1
+        token = media_token("image/png", media_id)
+        assert any(token in json.dumps(s.attributes) for s in spans)
+        assert not any("base64" in json.dumps(s.attributes) for s in spans)
+        post = next(r for r in server.requests if r["method"] == "POST")
+        payload = json.loads(post["body"].decode("utf-8"))
+        assert payload["contentType"] == "image/png"
+        assert payload["contentLength"] == len(shot)
+        assert payload["sha256Hash"] == base64.b64encode(hashlib.sha256(shot).digest()).decode("ascii")
+        assert payload["field"] == "output"
+        put = next(r for r in server.requests if r["method"] == "PUT")
+        assert put["body"] == shot
+        assert put["headers"]["x-amz-checksum-sha256"] == payload["sha256Hash"]
+        patch = next(r for r in server.requests if r["method"] == "PATCH")
+        assert json.loads(patch["body"].decode("utf-8"))["uploadHttpStatus"] == 200
+
+
+def test_media_upload_dedupes_and_falls_back_on_failure(tmp_path):
+    routes = {
+        ("POST", "/api/public/media"): _json_response({"mediaId": "existing", "uploadUrl": None}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        from bugfix_platform.sdk.langfuse_media import LangfuseMedia
+
+        media = LangfuseMedia(config)
+        assert media.upload("1" * 32, "output", "image/png", b"same-bytes") == "existing"
+        assert media.stats()["reused"] == 1
+        # 同内容命中本地缓存，不再请求
+        assert media.upload("2" * 32, "output", "image/png", b"same-bytes") == "existing"
+        assert len([r for r in server.requests if r["method"] == "POST"]) == 1
+        assert media.upload("1" * 32, "output", "application/pdf", b"pdf") is None
+        assert media.upload("1" * 32, "output", "image/png", b"") is None
+        assert media.stats()["skipped"] == 2
+
+    failing = {("POST", "/api/public/media"): _json_response({"message": "boom"}, status=500)}
+    with _fake_langfuse(failing) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        from bugfix_platform.sdk.langfuse_media import LangfuseMedia
+
+        media = LangfuseMedia(config)
+        run, _ = _make_run(tmp_path)
+        spans = build_spans(run, media=media)
+        assert media.stats()["failed"] == 1
+        tool = next(s for s in spans if s.kind == "tool")
+        output = json.loads(tool.attributes["langfuse.observation.output"])
+        assert output[0]["path"] == "attachments/D1/01-shot.png"
+
+
+def test_ship_run_uploads_media_and_records_stats(tmp_path, monkeypatch):
+    media_id = "media-xyz"
+    routes = {
+        ("POST", "/api/public/media"): _json_response({"mediaId": media_id, "uploadUrl": None}),
+        ("POST", "/api/public/otel/v1/traces"): lambda path, body, headers: (200, "application/json", b"{}"),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        _set_env(monkeypatch, media=True)
+        monkeypatch.setenv("LANGFUSE_BASE_URL", base)
+        run, _ = _make_run(tmp_path)
+        status = ship_run(run, verify=lambda ids, cfg: True)
+        assert status["status"] == "synced"
+        assert status["media"] == {"uploaded": 0, "reused": 1, "failed": 0, "skipped": 0}
+        otlp = next(r for r in server.requests if r["path"] == "/api/public/otel/v1/traces")
+        assert otlp["headers"]["authorization"] == "Bearer sk-lf-test"
+        assert otlp["headers"]["langfuse-project-id"] == "proj-test"
+        assert otlp["headers"]["x-langfuse-ingestion-version"] == "4"
+        from bugfix_platform.sdk.langfuse_media import media_token
+
+        assert media_token("image/png", media_id).encode("utf-8") in otlp["body"]
+        # 已同步且快照一致时不再触网
+        before = len(server.requests)
+        assert ship_run(run, verify=lambda ids, cfg: True) == status
+        assert len(server.requests) == before
+
+
+def test_finalize_run_v4_media_upload_prunes_logs(tmp_path, monkeypatch):
+    media_id = "media-final"
+    tid_row = [{"id": "obs-1", "traceId": "t"}]
+    routes = {
+        ("POST", "/api/public/media"): _json_response({"mediaId": media_id, "uploadUrl": None}),
+        ("POST", "/api/public/otel/v1/traces"): lambda path, body, headers: (200, "application/json", b"{}"),
+        ("GET", "/api/public/v2/observations"): lambda path, body, headers: (
+            200, "application/json",
+            json.dumps({"data": [{"id": "obs-1"}], "meta": {}}).encode("utf-8"),
+        ),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        _set_env(monkeypatch, media=True)
+        monkeypatch.setenv("LANGFUSE_BASE_URL", base)
+        monkeypatch.setenv("BUGFIX_LANGFUSE_PRUNE", "1")
+        monkeypatch.setenv("BUGFIX_LANGFUSE_VERIFY_TIMEOUT", "3")
+        run, _ = _make_run(tmp_path)
+        status = finalize_run(run)
+        assert status is not None and status["status"] == "synced"
+        assert status["media"]["reused"] == 1
+        assert status["prunedFiles"]
+        assert not (run / "logs" / "agent3-D1.full.jsonl").exists()
+        assert (run / "attachments" / "D1" / "01-shot.png").exists()
+        from bugfix_platform.sdk.langfuse_media import media_token
+
+        otlp = next(r for r in server.requests if r["path"] == "/api/public/otel/v1/traces")
+        assert media_token("image/png", media_id).encode("utf-8") in otlp["body"]
+        v4 = next(r for r in server.requests if r["path"].startswith("/api/public/v2/observations"))
+        assert v4["headers"]["langfuse-project-id"] == "proj-test"
+
+
+def test_media_env_controls_skip_oversize_and_disable(tmp_path, monkeypatch):
+    routes = {
+        ("POST", "/api/public/media"): _json_response({"mediaId": "m1", "uploadUrl": None}),
+    }
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", project_id="proj-1")
+        from bugfix_platform.sdk.langfuse_media import LangfuseMedia
+
+        monkeypatch.setenv("BUGFIX_LANGFUSE_MEDIA_MAX_BYTES", "10")
+        media = LangfuseMedia(config)
+        assert media.upload("1" * 32, "output", "image/png", b"x" * 11) is None
+        assert media.stats()["skipped"] == 1 and not server.requests
+
+        _set_env(monkeypatch, media=False)
+        monkeypatch.setenv("LANGFUSE_BASE_URL", base)
+        run, _ = _make_run(tmp_path)
+        status = ship_run(run, emit=lambda spans, cfg: len(spans), verify=lambda ids, cfg: True)
+        assert "media" not in status
+        assert not server.requests
