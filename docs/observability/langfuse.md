@@ -12,7 +12,7 @@
 - **配置随包固定**：`packaging/build.py platform` 在打包时把 `LANGFUSE_BASE_URL /
   LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY`（以及有的话 `LANGFUSE_PROJECT_ID`）
   写进 zip 根 `.env`，用户无需配置；`graph.py` 启动时读取。真实环境变量优先于包内 `.env`。
-  变量缺任一即 Noop（日志留在本地）。
+  地址、公钥或密钥缺失时跳过同步，日志留在本地。项目 ID 可选。
 - **失败不丢日志**：上报/校验失败只写 `langfuse-sync.json`（`failed` / `sent_unverified`），
   本地日志不删，可用 CLI 重试。media 上传失败只降级为本地引用，不影响日志上报。
 
@@ -22,7 +22,7 @@
 - 认证：`Authorization: Bearer <LANGFUSE_SECRET_KEY>` + `langfuse-project-id: <projectId>`，
   并带 `x-langfuse-ingestion-version: 4` 走 v4 实时管道（可用 `LANGFUSE_INGESTION_VERSION`
   覆盖，置空则不带该头）。`LANGFUSE_PROJECT_ID` 缺省时会自动调 `GET /api/public/projects`
-  发现并缓存，也可随包 `.env` 固定。
+  仅在返回唯一项目时自动识别并按实例地址和公钥缓存。多个项目时请显式配置项目 ID。
 - 属性传播：v4 是 observations-first 模型，`langfuse.session.id`、`langfuse.trace.name`、
   `langfuse.trace.tags`、`langfuse.trace.metadata.*`、`langfuse.version` 现在会写到**每个 span**
   （不再只挂 root）；root observation 仍带 input/output，并保留 `langfuse.trace.input/output`。
@@ -119,6 +119,7 @@ bugfix-platform langfuse-prune <artifact_dir | .bugfix-runs 根> [--dry-run] [--
 `ship_run` 发送后轮询确认每条 trace 可读：优先 v4 读接口
 `GET /api/public/v2/observations?traceId=<id>&fromStartTime=...&toStartTime=...&fields=core&limit=1`；
 当服务器仍处于 v3 兼容写模式/旧版本（v2 路由返回 404/405）时自动回退
-`GET /api/public/traces/<id>`，并在进程内缓存该判定。通过才写 `synced` 并触发清理；否则写
+`GET /api/public/traces/<id>`，并按项目缓存该判定。v4 返回的 `traceId` 或旧接口返回的
+`id` 必须与请求一致。所有 trace 均通过才写 `synced` 并触发清理，否则写
 `sent_unverified`/`failed` 并保留日志。`langfuse-sync.json` 记录 trace id 列表、observation 数、
 `media` 统计、时间与清理掉的文件。

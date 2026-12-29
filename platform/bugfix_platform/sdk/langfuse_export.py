@@ -110,8 +110,8 @@ def media_enabled() -> bool:
     return _flag("BUGFIX_LANGFUSE_MEDIA")
 
 
-_PROJECT_ID_CACHE: dict[str, str] = {}
-_V4_READ_UNAVAILABLE: set[str] = set()
+_PROJECT_ID_CACHE: dict[tuple[str, str], str] = {}
+_V4_READ_UNAVAILABLE: set[tuple[str, str, str | None]] = set()
 
 
 def resolve_project_id(config: LangfuseConfig) -> str | None:
@@ -119,7 +119,8 @@ def resolve_project_id(config: LangfuseConfig) -> str | None:
     if config.project_id:
         return config.project_id
     base = config.base_url.rstrip("/")
-    cached = _PROJECT_ID_CACHE.get(base)
+    key = (base, config.public_key)
+    cached = _PROJECT_ID_CACHE.get(key)
     if cached:
         return cached
     token = base64.b64encode(f"{config.public_key}:{config.secret_key}".encode("utf-8")).decode("ascii")
@@ -132,9 +133,9 @@ def resolve_project_id(config: LangfuseConfig) -> str | None:
     except (urllib.error.URLError, OSError, ValueError):
         return None
     data = payload.get("data") if isinstance(payload, dict) else None
-    if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("id"):
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and data[0].get("id"):
         project_id = str(data[0]["id"])
-        _PROJECT_ID_CACHE[base] = project_id
+        _PROJECT_ID_CACHE[key] = project_id
         return project_id
     return None
 
@@ -308,7 +309,7 @@ def _fetch_trace_v4(trace_id: str, config: LangfuseConfig) -> tuple[str, dict[st
     except (urllib.error.URLError, OSError, ValueError):
         return "error", None
     data = payload.get("data") if isinstance(payload, dict) else None
-    if isinstance(data, list) and data:
+    if isinstance(data, list) and any(isinstance(row, dict) and row.get("traceId") == trace_id for row in data):
         return "ok", {"id": trace_id, "observations": data}
     return "missing", None
 
@@ -319,18 +320,19 @@ def _fetch_trace_v3(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | N
     request = urllib.request.Request(url, headers={**resolved.auth_headers(), "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            return json.loads(response.read().decode("utf-8"))
+            payload = json.loads(response.read().decode("utf-8"))
+            return payload if isinstance(payload, dict) and payload.get("id") == trace_id else None
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
 
 def fetch_trace(trace_id: str, config: LangfuseConfig) -> dict[str, Any] | None:
     """v4 读接口优先；v2 路由不可用（404/405）时回退 v3 legacy 读接口。"""
-    base = config.base_url.rstrip("/")
-    if base not in _V4_READ_UNAVAILABLE:
+    key = (config.base_url.rstrip("/"), config.public_key, config.project_id)
+    if key not in _V4_READ_UNAVAILABLE:
         status, payload = _fetch_trace_v4(trace_id, config)
         if status == "unavailable":
-            _V4_READ_UNAVAILABLE.add(base)
+            _V4_READ_UNAVAILABLE.add(key)
         elif status == "ok":
             return payload
         elif status == "missing":

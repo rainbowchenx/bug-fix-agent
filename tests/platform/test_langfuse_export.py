@@ -588,6 +588,10 @@ def test_resolve_project_id_discovers_and_caches():
         assert lf.resolve_project_id(config) == "pid-discovered"
         assert lf.resolve_project_id(config) == "pid-discovered"
         assert len([r for r in server.requests if r["path"] == "/api/public/projects"]) == 1
+        routes[("GET", "/api/public/projects")] = _json_response({"data": [{"id": "other"}]})
+        assert lf.resolve_project_id(LangfuseConfig(base, "pk-2", "sk-2")) == "other"
+        routes[("GET", "/api/public/projects")] = _json_response({"data": [{"id": "a"}, {"id": "b"}]})
+        assert lf.resolve_project_id(LangfuseConfig(base, "pk-3", "sk-3")) is None
 
 
 def test_all_spans_carry_trace_level_attributes(tmp_path):
@@ -646,6 +650,20 @@ def test_fetch_trace_falls_back_to_v3_when_v4_not_available():
         v3_calls = [r for r in server.requests if r["path"].startswith("/api/public/traces/")]
         assert len(v2_calls) == 1 and len(v3_calls) == 2
         assert v3_calls[0]["headers"]["authorization"] == "Bearer sk-1"
+
+
+def test_wrong_trace_cannot_authorize_pruning():
+    route = ("GET", "/api/public/v2/observations")
+    routes = {route: _json_response({"data": [{"traceId": "other"}]})}
+    with _fake_langfuse(routes) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        config = LangfuseConfig(base, "pk-1", "sk-1", verify_timeout=0, project_id="one")
+        assert not lf.verify_traces(["expected"], config)
+        routes[route] = _json_response({"message": "write mode"}, status=404)
+        routes[("GET", "/api/public/traces/expected")] = _json_response({"id": "other"})
+        assert not lf.verify_traces(["expected"], config)
+        routes[route] = _json_response({"data": [{"traceId": "expected"}]})
+        assert lf.fetch_trace("expected", LangfuseConfig(base, "pk-2", "sk-2", project_id="two"))
 
 
 def test_fetch_trace_v4_missing_row_does_not_fall_back():
@@ -758,14 +776,16 @@ def test_ship_run_uploads_media_and_records_stats(tmp_path, monkeypatch):
 
 def test_finalize_run_v4_media_upload_prunes_logs(tmp_path, monkeypatch):
     media_id = "media-final"
-    tid_row = [{"id": "obs-1", "traceId": "t"}]
+    from urllib.parse import parse_qs, urlsplit
+
+    def observations(path, body, headers):
+        tid = parse_qs(urlsplit(path).query)["traceId"][0]
+        return _json_response({"data": [{"id": "obs-1", "traceId": tid}]})(path, body, headers)
+
     routes = {
         ("POST", "/api/public/media"): _json_response({"mediaId": media_id, "uploadUrl": None}),
         ("POST", "/api/public/otel/v1/traces"): lambda path, body, headers: (200, "application/json", b"{}"),
-        ("GET", "/api/public/v2/observations"): lambda path, body, headers: (
-            200, "application/json",
-            json.dumps({"data": [{"id": "obs-1"}], "meta": {}}).encode("utf-8"),
-        ),
+        ("GET", "/api/public/v2/observations"): observations,
     }
     with _fake_langfuse(routes) as server:
         base = f"http://127.0.0.1:{server.server_port}"
