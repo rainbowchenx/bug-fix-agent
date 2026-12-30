@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,7 +14,6 @@ from bugfix_contracts.defect_batch import DefectBatch
 from bugfix_platform.agents.cartographer import run_cartographer
 from bugfix_platform.sdk.cartography import _billing
 
-FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "repos"
 
 
 def _batch() -> DefectBatch:
@@ -94,13 +92,13 @@ def test_billing_formats_turns_reason_cost():
     assert _billing(None, None, None) == ""
 
 
-def test_success_records_billing_in_artifact(monkeypatch, tmp_path):
+def test_success_records_billing_in_artifact(monkeypatch, tmp_path, electron_git_repo):
     prompts = _install_fake_query(monkeypatch, [_result(structured_output={
         "architecture": {"summary": "enriched by stub"},
         "defectCodeMatches": [{"defectId": "D1", "facts": ["examined calibration"]}],
     })])
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
@@ -115,7 +113,7 @@ def test_success_records_billing_in_artifact(monkeypatch, tmp_path):
     assert knowledge.investigationProgress["repositoryMap"]["turns"] == 3
 
 
-def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch, tmp_path):
+def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch, tmp_path, electron_git_repo):
     """触顶不是失败：保留启发式 baseline，标 reason=max_turns，不走 sdk_fallback。
 
     撞顶后会追加一轮 2 轮的补救会话；补救没出账单就挂掉时，首轮的 turns/cost 照常报账。
@@ -138,7 +136,7 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch, tmp_path):
         salvage_messages=[],
     )
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
@@ -158,7 +156,7 @@ def test_max_turns_keeps_baseline_as_sdk_partial(monkeypatch, tmp_path):
     assert knowledge.architecture.entryPoints
 
 
-def test_max_turns_merges_json_from_assistant_stream(monkeypatch, tmp_path):
+def test_max_turns_merges_json_from_assistant_stream(monkeypatch, tmp_path, electron_git_repo):
     class _Block:
         text = '{"architecture": {"summary": "salvaged from stream"}}'
 
@@ -183,7 +181,7 @@ def test_max_turns_merges_json_from_assistant_stream(monkeypatch, tmp_path):
         raise_after=True,
     )
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",
@@ -195,7 +193,7 @@ def test_max_turns_merges_json_from_assistant_stream(monkeypatch, tmp_path):
     assert "salvaged from stream" in knowledge.architecture.summary
 
 
-def test_max_turns_salvage_resume_merges_json(monkeypatch, tmp_path):
+def test_max_turns_salvage_resume_merges_json(monkeypatch, tmp_path, electron_git_repo):
     # This case exercises the legacy session where one call builds the map and investigates tickets.
     monkeypatch.setenv("BUGFIX_INVESTIGATION_GROUPING", "fixed")
     monkeypatch.setenv("BUGFIX_CARTOGRAPHY_MAX_TURNS", "24")
@@ -225,7 +223,7 @@ def test_max_turns_salvage_resume_merges_json(monkeypatch, tmp_path):
         ],
     )
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="sdk",
         cartography_profile="electron_node",

@@ -17,6 +17,8 @@ def ensure_git_repo(path: Path, *, head: str = "a" * 40) -> Path:
     git = path / ".git"
     if not git.exists():
         # exist_ok: pytest-xdist workers plant the shared fixtures concurrently
+        # Git needs an object directory even for ls-files on an unindexed fixture.
+        (git / "objects").mkdir(parents=True, exist_ok=True)
         ref = git / "refs" / "heads"
         ref.mkdir(parents=True, exist_ok=True)
         (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")

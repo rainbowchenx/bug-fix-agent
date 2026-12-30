@@ -89,6 +89,16 @@ def _no_live_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def electron_git_repo(tmp_path: Path) -> Path:
+    import shutil
+    from tests.helpers import ensure_git_repo
+
+    source = Path(__file__).resolve().parent / "fixtures" / "repos" / "electron"
+    copy = shutil.copytree(source, tmp_path / "electron", ignore=shutil.ignore_patterns(".git"))
+    return ensure_git_repo(copy)
+
+
+@pytest.fixture
 def offline_cartography(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use a local map in entrypoint tests focused on Agent-3."""
     from bugfix_platform.agents.cartographer.handoff import heuristic_cartography

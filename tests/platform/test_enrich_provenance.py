@@ -118,15 +118,15 @@ def test_agent2_hint_is_not_duplicated_across_runs():
         assert hints == ["enrich=sdk"], knowledge.secondaryHints
 
 
-def test_agent3_notes_carry_analyze_source():
+def test_agent3_notes_carry_analyze_source(electron_git_repo):
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="heuristic",
         cartography_profile="electron_node",
     )
     report = run_analyst(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         code_knowledge=knowledge,
         analyze_mode="heuristic",
@@ -135,16 +135,16 @@ def test_agent3_notes_carry_analyze_source():
     assert "analyze=heuristic" in notes, notes
 
 
-def test_agent3_fallback_reason_survives_into_artifact():
+def test_agent3_fallback_reason_survives_into_artifact(electron_git_repo):
     reason = "no Anthropic credentials in env"
     knowledge = run_cartographer(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         cartography_mode="heuristic",
         cartography_profile="electron_node",
     )
     report = run_analyst(
-        work_dir=FIXTURES / "electron",
+        work_dir=electron_git_repo,
         defect_batch=_batch(),
         code_knowledge=knowledge,
         analyze_fn=_analyze_stub("sdk_fallback", reason),

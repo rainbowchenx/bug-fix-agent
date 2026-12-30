@@ -164,3 +164,76 @@ def test_deep_workspace_freeze_patch_and_cleanup(tmp_path, monkeypatch):
         import shutil
         for root in (repo, tmp_path / "work", tmp_path / "work.input"):
             shutil.rmtree(native(root), ignore_errors=True)
+
+
+def test_git_scope_uses_current_index_and_nested_ignores(tmp_path):
+    repo = _init_repo(tmp_path / "repo")
+    (repo / ".gitignore").write_text("generated-anywhere/\n*.ts\n", encoding="utf8")
+    (repo / "src/.gitignore").write_text("!keep *.ts\n", encoding="utf8")
+    (repo / ".git/info/exclude").write_text("local-only\n", encoding="utf8")
+    (repo / "local-only").touch()
+    cached = repo / "generated-anywhere" / "a.js"
+    cached.parent.mkdir()
+    cached.write_bytes(b"before")
+    tracked = repo / "src/a.ts"
+    new = repo / "src/keep 中文.ts"
+    new.write_bytes(b"new")
+    hidden = repo / "src/hidden.ts"
+    hidden.touch()
+    (repo / ".env").write_text("TEST=true")
+    _git(repo, "add", "-f", ".env")
+    initial = workspace.workspace_digest(repo)
+    cached.write_bytes(b"after")
+    assert workspace.workspace_digest(repo) == initial
+    assert set(workspace._list_source_files(repo)) == {
+        ".gitignore", "src/.gitignore", "src/a.ts", "src/keep 中文.ts",
+    }
+    with workspace.workspace_snapshot(repo, freeze=True) as snap:
+        frozen = Path(snap.freezeRoot)
+        assert snap.contentDigest == initial == workspace.workspace_digest(frozen)
+        with pytest.raises(ValueError, match="outside snapshot scope"):
+            workspace.collect_patch(snap, repo, baseline=frozen, paths={".env"})
+        assert not (frozen / "generated-anywhere").exists()
+        assert (frozen / "src/keep 中文.ts").is_file()
+        tracked.write_bytes(b"changed\n")
+        assert workspace.workspace_digest(repo) != initial
+        patch = workspace.collect_patch(snap, repo, baseline=frozen, archive_dir=tmp_path / "archive")
+        assert [item.path for item in patch.patches] == ["src/a.ts"]
+        tracked.unlink()
+        assert "src/a.ts" not in workspace._list_source_files(repo)
+        _git(repo, "add", "-f", "src/hidden.ts")
+        assert "src/hidden.ts" in workspace._list_source_files(repo)
+
+
+def test_repository_boundaries_and_linked_worktree(tmp_path):
+    root = tmp_path / "mixed"
+    repo = _init_repo(tmp_path / "source")
+    linked = root / "group" / "linked"
+    linked.parent.mkdir(parents=True)
+    _git(repo, "worktree", "add", "--detach", str(linked))
+    sibling = _init_repo(root / "second")
+    (linked / ".gitignore").write_text("output/\n", encoding="utf8")
+    (root / "loose.txt").touch()
+    for folder in (linked, sibling):
+        (folder / "output").mkdir()
+        (folder / "output/a.js").touch()
+    nested = _init_repo(sibling / "child")
+    (nested / ".gitignore").write_text("cache\n")
+    (nested / "cache").touch()
+    selected = set(workspace._list_source_files(root))
+    assert "group/linked/output/a.js" not in selected
+    assert {"loose.txt", "second/output/a.js", "group/linked/src/a.ts", "second/child/src/a.ts"} <= selected
+    assert "second/child/cache" not in selected
+    assert not any(p.startswith("second/") for p in workspace._list_source_files(
+        root, exclude_dirs=frozenset({sibling})))
+    with workspace.workspace_snapshot(root, freeze=True) as snap:
+        assert workspace.workspace_digest(Path(snap.freezeRoot)) == snap.contentDigest
+
+
+def test_broken_git_marker_never_falls_back_to_parent(tmp_path):
+    root = tmp_path / "broken"
+    root.mkdir()
+    (root / ".git").write_text("gitdir: missing\n")
+    (root / "private.txt").touch()
+    with pytest.raises(RuntimeError, match="ls-files"):
+        workspace.workspace_digest(root)

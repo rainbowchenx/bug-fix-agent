@@ -18,7 +18,7 @@ from uuid import uuid4
 from bugfix_contracts.repair import PatchFile, PatchSet, WorkspaceSnapshot
 
 from bugfix_platform.workspace_fingerprint import (
-    _SKIP_COPY, _SKIP_FILES, _list_source_files, io_path, source_walk, workspace_digest,
+    _SKIP_COPY, _SKIP_FILES, _list_source_files, io_path, workspace_digest,
 )
 
 
@@ -134,6 +134,10 @@ def collect_patch(
     if paths is None:
         paths = set(_list_source_files(baseline)) | set(_list_source_files(work))
     for rel in sorted(paths):
+        # Explicit Git diffs include tracked paths even if the snapshot excluded them.
+        path = Path(rel)
+        if path.anchor or ".." in path.parts or path.name in _SKIP_FILES or _SKIP_COPY.intersection(path.parts[:-1]):
+            raise ValueError(f"Patch path outside snapshot scope: {rel}")
         left = baseline / rel
         right = work / rel
         left_ok = left.is_file()
@@ -200,15 +204,13 @@ def _file(
 
 def _copytree(src: Path, dest: Path) -> None:
     src, dest = io_path(src), io_path(dest)
-    for dirpath, dirnames, filenames in source_walk(src):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_COPY]
-        rel_dir = Path(dirpath).relative_to(src)
-        target_dir = dest / rel_dir
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for name in filenames:
-            if name in _SKIP_FILES:
-                continue
-            shutil.copy2(Path(dirpath) / name, target_dir / name)
+    created: set[Path] = set()
+    for rel in _list_source_files(src):
+        target = dest / rel
+        if target.parent not in created:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            created.add(target.parent)
+        shutil.copy2(src / rel, target)
 
 
 def _unified_diff(left: Path, right: Path, rel: str) -> str:

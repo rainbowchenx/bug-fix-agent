@@ -149,7 +149,12 @@ def test_apply_fix_control_chain_writes_real_file(tmp_path, monkeypatch):
         "bugfix_platform.agents.analyst.run.ensure_codegraph",
         lambda *a, **k: CodeGraphStatus(ready=False),
     )
-    work = _mini_repo(tmp_path / "repo")
+    from tests.platform.test_batch_worktree import _pass_platform_checks, init_repo
+
+    _pass_platform_checks(monkeypatch)
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    work = tmp_path / "repo"
+    init_repo(work, "src/add.py", "def add(a, b):\n    return a - b\n")
     out = tmp_path / "out"
     batch = _batch()
     knowledge = CodeKnowledge.model_validate({
@@ -248,6 +253,7 @@ def test_apply_fix_control_chain_writes_real_file(tmp_path, monkeypatch):
     latest = load_latest_attempt(out, "D1")
     assert latest is not None
     assert latest.parentAttemptId == parent_id
+    assert latest.repairShas
 
 
 def test_closing_pass_cannot_wipe_unanswered_questions(tmp_path, monkeypatch):
