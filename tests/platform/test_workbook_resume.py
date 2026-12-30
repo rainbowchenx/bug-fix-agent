@@ -338,3 +338,37 @@ def test_resume_stops_on_dirty_analysis_and_preserves_feedback(tmp_path, monkeyp
     assert not resolved.row_errors and not resolved.failed
     assert resolved.processed == ["D2", "D3"]
     assert calls == ["D2", "D2", "D3"]
+
+
+def test_workbook_resume_reads_new_local_commit(tmp_path, monkeypatch):
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+    from bugfix_platform.sdk.analyze import AnalyzeResult
+    from tests.platform.test_batch_worktree import git, init_repo
+    from tests.platform.test_resume_batch import _knowledge
+
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    work = tmp_path / "repo"
+    init_repo(work, "tracked.txt", "baseline")
+    root = _place_run(work, "run", ["D1"], "batch")
+    BatchWorktree.open(work, root, _knowledge(work, ["D1"]).repoRoots,
+                       create=True, resume=False, branch_name="bugfix/test")
+    calls = []
+
+    def analyze(req):
+        calls.append(((Path(req.work_dir) / "tracked.txt").read_text(), req))
+        return AnalyzeResult(ok=True, source="sdk", session_id="old-session", payload={
+            "outcome": "plan_only", "rootCause": {"summary": "cause"},
+            "proposedFix": {"summary": "fix"}, "localization": {"candidates": []},
+        })
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
+    path = _fill(root / "defect-feedback.xlsx", {"D1": "请检查翻译键"})
+    assert resume_feedback_workbook(root, path, execute=True, apply_fix=False).processed == ["D1"]
+    (work / "tracked.txt").write_text("added key")
+    git(work, "commit", "-am", "add missing key")
+    path = _fill(next(root.glob("*-r2.xlsx")), {"D1": "翻译键已补齐"})
+    assert resume_feedback_workbook(root, path, execute=True, apply_fix=False).processed == ["D1"]
+    assert [content for content, _ in calls] == ["baseline", "added key"]
+    request = calls[-1][1]
+    assert request.previous_attempt["sourceDrift"]
+    assert request.resume_session_id is None and request.tool_history is None

@@ -286,6 +286,8 @@ def render_report(report: dict[str, Any], *, root: Path | None = None, limit: in
             f"共处理 **{len(tickets)}** 张票，其中 **{counts[_COMMITTED]}** 张已提交修复候选。"]
     if branch := report.get("batchBranch"):
         head.extend(["", f"隔离分支 `{_plain(branch)}`。提交结果仍需业务验收。"])
+        if note := report.get("batchWorktreeNote"):
+            head.extend(["", _plain(note, 1600)])
     elif report.get("applyFix") is False:
         head.extend(["", "本次仅分析，未启用自动改码。"])
     head.extend(["", "| 处理结果 | 票数 |", "|---|---:|"])

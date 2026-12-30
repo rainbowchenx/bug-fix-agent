@@ -91,7 +91,8 @@ def test_fix_branch_pins_both_agents_and_resume(tmp_path):
     )
     assert "local" in resumed.boundSkills
     assert resumed.batchWorktree == report.batchWorktree
-    assert git(Path(resumed.batchWorktree), "rev-parse", "HEAD") == base
+    assert git(Path(resumed.batchWorktree), "rev-parse", "HEAD") == original
+    assert "release/B" in resumed.batchWorktreeNote
 
 
 @pytest.mark.parametrize("branch", ["", "HEAD~1", "missing", "--help", "release/B"])

@@ -38,10 +38,14 @@ def _git(path: Path, *args: str, check: bool = True, stdin: bytes | None = None)
         ["git", "--literal-pathspecs", "-c", "core.hooksPath=" + os.devnull,
          "-c", "core.longpaths=true", "-C", str(path), *args],
         input=stdin, capture_output=True, check=False,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
     )
     if result.returncode:
         if not check:
             return ""
+        if args[0] == "merge-tree" and result.returncode == 1:
+            conflicts = result.stdout.decode("utf-8", errors="replace").split("\0")[1:]
+            raise BatchStateError(f"本地基线合并冲突，未同步 {path}：{', '.join(filter(None, conflicts[:10]))}")
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"git {args[0]} failed in {path}: {detail}")
     return result.stdout.decode("utf-8", errors="surrogateescape")
@@ -261,6 +265,38 @@ def _unique_branch(repos: tuple[Path, ...], base: str) -> str:
     raise RuntimeError(f"cannot allocate a branch name for {base}")
 
 
+def _save_manifest(path: Path, data: dict) -> None:
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data), encoding="utf-8")
+    temp.replace(path)
+
+
+def _merge_target(repo: Path, head: str, new: str) -> str:
+    """Compute without touching the index, files or refs, including on conflict."""
+    common = _git(repo, "merge-base", head, new).strip()
+    if common == new:
+        return head
+    if common == head:
+        return new
+    tree = _git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", head, new)
+    return _git(repo, "-c", "user.name=Bugfix Agent", "-c", "user.email=bugfix-agent@localhost",
+                "-c", "commit.gpgSign=false", "commit-tree", tree.split("\0")[0],
+                "-p", head, "-p", new, "-m", f"Merge local baseline {new[:10]} into repair batch").strip()
+
+
+def _move_checkout(repo: Path, branch: str, old: str, new: str) -> None:
+    # Two-tree checkout refuses overlapping changes. Never hard-reset or clean user files.
+    ref = f"refs/heads/{branch}"
+    if _git(repo, "symbolic-ref", "HEAD").strip() != ref or _branch_head(repo, branch) != old:
+        raise BatchStateError(f"同步时隔离分支已变化：{repo}")
+    _git(repo, "read-tree", "-m", "-u", "--no-recurse-submodules", old, new)
+    try:
+        _git(repo, "update-ref", ref, new, old)
+    except BaseException:
+        _git(repo, "read-tree", "-m", "-u", "--no-recurse-submodules", new, old)
+        raise
+
+
 @dataclass(frozen=True)
 class BatchWorktree:
     source: Path
@@ -275,6 +311,7 @@ class BatchWorktree:
         create: bool, resume: bool, branch_name: str | None = None,
         fix_branch: str | None = None,
         targets: tuple[Path, ...] | None = None, existing: BatchWorktree | None = None,
+        sync_notes: list[str] | None = None,
     ) -> BatchWorktree | None:
         source = source.resolve()
         manifest = artifact.resolve() / ".bugfix" / "batch-worktree.json" if artifact else None
@@ -292,7 +329,9 @@ class BatchWorktree:
                         branch, tuple(Path(repo) for repo in data["repos"]), data.get("fixBranch"))
             if fix_branch is not None and batch.fix_branch != fix_branch:
                 raise BatchStateError("Batch worktree does not match fix_branch")
-            batch.check_ready()
+            before = batch.check_ready()
+            if sync_notes is not None:
+                sync_notes.extend(batch._sync_local(manifest, data, before))
             return batch
         if not create:
             return None
@@ -336,6 +375,7 @@ class BatchWorktree:
         else:
             existing_heads = {}
         locations: dict[Path, str] = {}
+        baselines = {}
 
         def wanted(relative: Path) -> bool:
             return targets is None or any(path.is_relative_to(relative) for path in targets)
@@ -370,12 +410,21 @@ class BatchWorktree:
                 if not head:
                     head = (_branch_commit(repo, fix_branch) if fix_branch is not None
                             else _git(repo, "rev-parse", "HEAD").strip())
+                    if manifest:
+                        name = fix_branch or _git(repo, "branch", "--show-current").strip()
+                        remote_only = fix_branch and fix_branch.startswith("origin/")
+                        local = name if name and not remote_only and _branch_head(repo, name) == head else None
+                        baselines[relative.as_posix()] = {"branch": local, "initial": head, "synced": head}
                 register(relative, head)
         if not locations:
             raise ValueError("No Git repository owns the proposed repair paths")
         added = {relative: head for relative, head in locations.items() if relative.as_posix() not in existing_heads}
         if not added:
             return existing, existing_heads
+
+        if manifest and existing and manifest.is_file():
+            prior = json.loads(manifest.read_text(encoding="utf-8"))
+            baselines = {**prior.get("baselines", {}), **baselines}
 
         batch_id = existing.root.parent.name if existing else uuid4().hex
         # batchId 只用于 worktree 路径；分支名按批次命名，见 batch_branch()。
@@ -420,13 +469,12 @@ class BatchWorktree:
             checked_heads = batch.check_ready()
             if manifest:
                 manifest.parent.mkdir(parents=True, exist_ok=True)
-                temp = manifest.with_suffix(".tmp")
-                temp.write_text(json.dumps({
+                _save_manifest(manifest, {
                     "source": str(source), "batchId": batch_id, "branch": branch, "root": str(root),
                     "repos": [repo.as_posix() for repo in batch.repos],
+                    "baselines": baselines,
                     **({"fixBranch": fix_branch} if fix_branch is not None else {}),
-                }), encoding="utf-8")
-                temp.replace(manifest)
+                })
         except BaseException as err:
             failures = []
             for relative in reversed(attempted):
@@ -453,6 +501,80 @@ class BatchWorktree:
                 raise BatchJoinError(str(err)) from err
             raise
         return batch, checked_heads
+
+    def _sync_local(self, manifest: Path, data: dict, before: dict[str, str]) -> list[str]:
+        """Plan all local updates before moving any checkout. Only called under the run lock."""
+        records = data.get("baselines") or {}
+        notes = []
+        try:
+            advanced = False
+            targets = {}
+            for relative in self.repos:
+                if any(parent in self.repos for parent in relative.parents):
+                    continue  # Submodules follow their parent's gitlink, never their own branch.
+                key = relative.as_posix()
+                record = records.get(key)
+                if not record or not record.get("branch"):
+                    notes.append(f"{key} 缺少可靠的本地基线分支，沿用原工作树。")
+                    continue
+                branch, old = record["branch"], record["synced"]
+                source, repo = self.source / relative, self.root / relative
+                if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", old) or branch == self.branch:
+                    raise BatchStateError(f"无效的本地基线记录：{key}")
+                _git(source, "check-ref-format", f"refs/heads/{branch}")
+                new = _branch_head(source, branch)
+                if not new:
+                    raise BatchStateError(f"{key} 本地基线分支 {branch} 已不存在，未切换到其他分支")
+                status = _git(source, "--no-optional-locks", "status", "--porcelain", "-z",
+                              "--untracked-files=normal", "--ignore-submodules=all")
+                if any(row and (not row.startswith("?? ") or not _SKIP_COPY.intersection(Path(row[3:]).parts))
+                       for row in status.split("\0")):
+                    notes.append(f"{key} 源仓有未提交的修改，续跑只读取 {branch} 已提交的内容。")
+                head = before[key]
+                if head != old and _git(repo, "merge-base", old, head, check=False).strip() != old:
+                    raise BatchStateError(f"{key} 隔离分支已偏离已同步基线 {old[:10]}")
+                if new == old:
+                    continue
+                if _git(repo, "merge-base", old, new, check=False).strip() != old:
+                    raise BatchStateError(f"{key} 本地分支 {branch} 历史已改写，不能自动同步")
+                target = _merge_target(repo, head, new)
+                if target != head:
+                    targets[key] = target
+                    if any(relative in sub.parents for sub in self.repos):
+                        links = _gitlinks(repo, target)
+                        for child, sha in _gitlinks(repo, head).items():
+                            if relative / child in self.repos and links.get(child) != sha:
+                                raise BatchStateError(f"{key} 子模块指针变化，需核对后再同步：{child}")
+                advanced = True
+                record["synced"] = new
+                notes.append(f"{key} 已同步本地 {branch}，{old[:10]} → {new[:10]}。")
+
+            if targets:
+                if self.check_ready() != before:
+                    raise BatchStateError("预检期间隔离工作区发生变化")
+                moved = []
+                try:
+                    for key, target in targets.items():
+                        _move_checkout(self.root / key, self.branch, before[key], target)
+                        moved.append(key)
+                    if self.check_ready() != {**before, **targets}:
+                        raise BatchStateError("同步期间隔离工作区发生变化")
+                    _save_manifest(manifest, data)
+                except BaseException as error:
+                    failures = []
+                    for key in reversed(moved):
+                        try:
+                            _move_checkout(self.root / key, self.branch, targets[key], before[key])
+                        except (OSError, RuntimeError) as rollback:
+                            failures.append(str(rollback))
+                    if failures:
+                        raise BatchStateError(f"{error}；同步回滚失败，请核对工作树：{failures}") from error
+                    raise
+            elif advanced:
+                _save_manifest(manifest, data)
+        except (RuntimeError, OSError, KeyError, TypeError, ValueError) as err:
+            raise BatchStateError(f"本地基线同步中止：{err}") from err
+        return notes
 
     def heads(self) -> dict[str, str]:
         heads = {}

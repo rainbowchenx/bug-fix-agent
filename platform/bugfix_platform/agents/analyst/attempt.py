@@ -409,7 +409,16 @@ def _run_matched_ticket(
 
         try:
             parent = load_attempt(Path(out_dir) / "defects" / ticket.defectId / "attempts" / parent_attempt / "attempt.json")
-            tool_history = parent.analysisToolHistory
+            if inputs.batch and previous_payload and previous_payload.get("sourceDrift"):
+                # Keep the feedback and revalidated source references, not stale SDK reads.
+                from bugfix_platform.agents.analyst.sessions import SessionDecision, write_session_decision
+
+                resume_session = None
+                upstream_searches = ()
+                write_session_decision(Path(out_dir), ticket.defectId,
+                                       SessionDecision("new", reason="batch workspace changed"))
+            else:
+                tool_history = parent.analysisToolHistory
         except (OSError, ValueError):
             pass  # Older or unavailable history leaves exploration available.
     def _bind_current(entry_obj: dict[str, Any], *, drifted_flag: bool):

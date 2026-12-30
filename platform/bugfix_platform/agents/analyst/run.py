@@ -91,50 +91,6 @@ def run_analyst(
         raise ValueError("agent3_max_turns must be an integer >= 2")
     work_dir = str(work_dir)
     source_dir = work_dir
-    prepared = None
-    if code_knowledge.fixBranch is not None:
-        source_dir = str(Path(source_dir).resolve())
-        prepared = BatchWorktree.open(
-            Path(source_dir), Path(artifact_dir) if artifact_dir else None, code_knowledge.repoRoots,
-            create=False, resume=True, fix_branch=code_knowledge.fixBranch,
-        )
-        if prepared is None:
-            raise BatchStateError("Missing worktree manifest for fix_branch")
-        work_dir = str(prepared.root)
-    want_fix = apply_fix_from_env(apply_fix)
-    project_mcp = load_project_mcp(
-        work_dir, code_knowledge.repoRoots, agent3_mcp_tools,
-        full_access=project_integrations, source_dir=source_dir,
-    )
-    inherited = project_mcp.inherited_skills(work_dir, overlays_only=True)
-    repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
-    mode = analyze_mode_from_env(analyze_mode)
-    if repair_skill is not None and (mode != "sdk" or (analyze_fn is None and not has_credentials())):
-        raise ValueError("repair_skill requires Agent3 SDK mode and model credentials")
-    match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
-    injected = discover_analyze_skills(
-        work_dir,
-        native=project_mcp.full_access,
-        inherited=inherited,
-        repo_roots=code_knowledge.repoRoots,
-        extra_dirs=extra_skill_dirs,
-    )
-    bound_skills = list(dict.fromkeys(s.name for s in injected))[:40]
-    runner = analyze_fn or create_analyze_runner(mode)
-    fixer: Optional[FixRunner] = None
-    fix_skills: tuple = ()
-    if want_fix:
-        fix_skills = tuple(
-            discover_fix_skills(
-                work_dir,
-                native=project_mcp.full_access,
-                inherited=inherited,
-                repo_roots=code_knowledge.repoRoots,
-                extra_dirs=extra_skill_dirs,
-            )
-        )
-        fixer = fix_fn or create_fix_runner()
-    remaining = analyze_limit if analyze_limit is not None else _limit_from_env()
     out_dir = str(artifact_dir) if artifact_dir is not None else None
     wanted = {str(x) for x in ticket_ids} if ticket_ids is not None else None
     rev_map = dict(revisions or {})
@@ -144,10 +100,54 @@ def run_analyst(
     lock_cm = store_lock(Path(out_dir)) if out_dir and not already_locked else nullcontext()
 
     with lock_cm:
-        batch = prepared or BatchWorktree.open(
+        sync_notes: list[str] = []
+        batch = BatchWorktree.open(
             Path(work_dir), Path(out_dir) if out_dir else None, code_knowledge.repoRoots,
-            create=False, resume=parent_attempt_ids is not None,
+            create=False, resume=parent_attempt_ids is not None or code_knowledge.fixBranch is not None,
+            fix_branch=code_knowledge.fixBranch,
+            sync_notes=sync_notes if parent_attempt_ids is not None else None,
         )
+        if code_knowledge.fixBranch is not None and batch is None:
+            raise BatchStateError("Missing worktree manifest for fix_branch")
+        if batch:
+            work_dir = str(batch.root)
+            source_dir = str(batch.source)
+        for note in sync_notes:
+            print(f"[agent3] {note}", file=sys.stderr)
+        want_fix = apply_fix_from_env(apply_fix)
+        project_mcp = load_project_mcp(
+            work_dir, code_knowledge.repoRoots, agent3_mcp_tools,
+            full_access=project_integrations, source_dir=source_dir,
+        )
+        inherited = project_mcp.inherited_skills(work_dir, overlays_only=True)
+        repair_skill = load_repair_skill(repair_skill_path) if repair_skill_path is not None else None
+        mode = analyze_mode_from_env(analyze_mode)
+        if repair_skill is not None and (mode != "sdk" or (analyze_fn is None and not has_credentials())):
+            raise ValueError("repair_skill requires Agent3 SDK mode and model credentials")
+        match_by_id = {m.defectId: m for m in code_knowledge.defectCodeMatches}
+        injected = discover_analyze_skills(
+            work_dir,
+            native=project_mcp.full_access,
+            inherited=inherited,
+            repo_roots=code_knowledge.repoRoots,
+            extra_dirs=extra_skill_dirs,
+        )
+        bound_skills = list(dict.fromkeys(s.name for s in injected))[:40]
+        runner = analyze_fn or create_analyze_runner(mode)
+        fixer: Optional[FixRunner] = None
+        fix_skills: tuple = ()
+        if want_fix:
+            fix_skills = tuple(
+                discover_fix_skills(
+                    work_dir,
+                    native=project_mcp.full_access,
+                    inherited=inherited,
+                    repo_roots=code_knowledge.repoRoots,
+                    extra_dirs=extra_skill_dirs,
+                )
+            )
+            fixer = fix_fn or create_fix_runner()
+        remaining = analyze_limit if analyze_limit is not None else _limit_from_env()
         active_work_dir = str(batch.root) if batch else work_dir
         if batch and not out_dir:
             out_dir = str(batch.root.parent / "artifacts")
@@ -255,7 +255,7 @@ def run_analyst(
             "batchBranch": batch.branch if batch else None,
             "batchWorktrees": batch.inventory() if batch else [],
             "batchWorktreeCleanup": batch.cleanup_commands() if batch else [],
-            "batchWorktreeNote": _WORKTREE_NOTE if batch else None,
+            "batchWorktreeNote": " ".join([*sync_notes, _WORKTREE_NOTE]) if batch else None,
             "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "openMr": open_mr,
             "applyFix": want_fix,
@@ -273,11 +273,8 @@ def run_analyst(
 
 
 _WORKTREE_NOTE = (
-    "Patches live in the batch worktree; the source repositories were not modified. "
-    "The platform does not remove the worktree automatically so the patch can be reviewed. "
-    "Removing a worktree does not restore your original working tree checkout. "
-    "When you are done, run the listed cleanup commands yourself from child repository to "
-    "parent (non-forced git worktree remove). The repair branch is kept by default."
+    "修复保存在批次工作树中，源仓未修改。请保留工作树供验收和续跑使用。"
+    "结束后可按清理命令从子仓到父仓依次移除工作树，默认保留修复分支。"
 )
 
 

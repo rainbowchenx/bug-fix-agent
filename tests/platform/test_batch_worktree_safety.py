@@ -547,3 +547,89 @@ def test_resume_rejects_a_relative_recorded_root(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError):
         bw.BatchWorktree.open(source, art, roots("."), create=False, resume=True)
+
+
+def test_sync_local_merges_original_branch_and_preserves_both_sides(tmp_path):
+    source = init_repo(tmp_path / "src")
+    art = tmp_path / "out"
+    name = git(source, "branch", "--show-current")
+    base = git(source, "rev-parse", "HEAD")
+    batch = bw.BatchWorktree.open(source, art, roots("."), create=True, resume=False)
+    (batch.root / "ai.ts").write_text("repair")
+    git(batch.root, "add", ".")
+    git(batch.root, "commit", "-m", "repair")
+    ai = git(batch.root, "rev-parse", "HEAD")
+    (source / "a.ts").write_text("translation")
+    git(source, "commit", "-am", "local addition")
+    new = git(source, "rev-parse", "HEAD")
+    git(source, "switch", "-c", "other", base)
+    (source / "a.ts").write_text("unsaved")
+    notes = []
+
+    def resume():
+        return bw.BatchWorktree.open(source, art, roots("."), create=False, resume=True, sync_notes=notes)
+
+    resumed = resume()
+    merged = git(resumed.root, "rev-parse", "HEAD")
+    assert git(resumed.root, "show", "-s", "--format=%P") == f"{ai} {new}"
+    assert (resumed.root / "ai.ts").read_text() == "repair"
+    assert (resumed.root / "a.ts").read_text() == "translation"
+    assert (source / "a.ts").read_text() == "unsaved"
+    assert git(source, "branch", "--show-current") == "other"
+    assert any("未提交" in note for note in notes)
+    assert git(resume().root, "rev-parse", "HEAD") == merged
+    git(source, "branch", "-f", name, base)
+    with pytest.raises(bw.BatchStateError, match="历史已改写"):
+        resume()
+    assert git(batch.root, "rev-parse", "HEAD") == merged
+    assert not git(batch.root, "status", "--porcelain")
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_sync_local_multiple_repos_stays_consistent(tmp_path, monkeypatch, conflict):
+    source, art = tmp_path / "src", tmp_path / "art"
+    for name in ("app", "web"):
+        init_repo(source / name)
+    repos = roots("app", "web")
+    batch = bw.BatchWorktree.open(source, art, repos, create=True, resume=False, targets=(Path("app"),))
+    batch = bw.BatchWorktree.open(source, art, repos, create=True, resume=False, existing=batch)
+    manifest = art / ".bugfix/batch-worktree.json"
+    previous = manifest.read_bytes()
+    assert set(json.loads(previous)["baselines"]) == {"app", "web"}
+    if conflict:
+        (batch.root / "web/a.ts").write_text("ai change")
+        git(batch.root / "web", "commit", "-am", "repair")
+    else:
+        def fail(*args):
+            raise OSError("manifest unavailable")
+        monkeypatch.setattr(bw, "_save_manifest", fail)
+    before = batch.check_ready()
+    for name in ("app", "web"):
+        (source / name / "a.ts").write_text("user change")
+        git(source / name, "commit", "-am", "user")
+    with pytest.raises(bw.BatchStateError, match="a.ts" if conflict else "manifest unavailable"):
+        bw.BatchWorktree.open(source, art, repos, create=False, resume=True, sync_notes=[])
+    assert manifest.read_bytes() == previous
+    assert batch.check_ready() == before
+    assert (batch.root / "app/a.ts").read_text().startswith("export")
+
+
+def test_sync_local_never_guesses_another_branch(tmp_path):
+    source, art = tmp_path / "src", tmp_path / "art"
+    init_repo(source)
+    batch = bw.BatchWorktree.open(source, art, roots("."), create=True, resume=False)
+    before = batch.check_ready()
+    git(source, "branch", "-m", "renamed")
+    (source / "a.ts").write_text("other branch")
+    git(source, "commit", "-am", "different baseline")
+    with pytest.raises(bw.BatchStateError, match="已不存在"):
+        bw.BatchWorktree.open(source, art, roots("."), create=False, resume=True, sync_notes=[])
+
+    manifest = art / ".bugfix/batch-worktree.json"
+    data = json.loads(manifest.read_bytes())
+    del data["baselines"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    notes = []
+    resumed = bw.BatchWorktree.open(source, art, roots("."), create=False, resume=True, sync_notes=notes)
+    assert resumed.check_ready() == before
+    assert any("沿用原工作树" in note for note in notes)
