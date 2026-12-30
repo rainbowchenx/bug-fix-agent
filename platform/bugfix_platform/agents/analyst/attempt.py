@@ -98,6 +98,7 @@ class TicketAttemptInputs:
     branch_name: str | None = None
     probe_cache: dict = field(default_factory=dict)
     persistence_seconds: float = 0.0
+    batch_error: BatchStateError | None = None
 
 
 def _ticket_gaps(ticket: BatchTicket, match: DefectCodeMatch | None, revision: InputRevision | None) -> list[str]:
@@ -134,11 +135,36 @@ def _missing_inputs(source: Path, root: Path, match: DefectCodeMatch | None) -> 
     )
 
 
+def _withdrawn(revision: InputRevision | None, out_dir: str | None) -> bool:
+    """Only an explicit standalone instruction in the current feedback can close a ticket."""
+    if not revision or not out_dir or revision.source != "feedback":
+        return False
+    from bugfix_platform.agents.analyst.feedback import load_latest_feedback
+
+    feedback = load_latest_feedback(Path(out_dir), revision.defectId, revision_id=revision.revisionId)
+    if not feedback or feedback.questionAnswers or feedback.attachments or any(
+        (feedback.observed, feedback.expected, feedback.steps, feedback.clearFields)
+    ):
+        return False
+    return bool(re.fullmatch(
+        r"(?:请)?(?:该|此|这张|这个|本)?(?:缺陷单|缺陷|问题|工单|票)?"
+        r"(?:(?:无需|不需要|不用|不必)(?:再)?(?:处理|修复|关注|跟进)|忽略|跳过|撤销|取消处理)"
+        r"(?:该|此|这张|这个|本)?(?:缺陷单|缺陷|问题|工单|票)?[。！!]*",
+        feedback.text.strip(),
+    ))
+
+
 def run_ticket_attempt(raw: BatchTicket, inputs: TicketAttemptInputs) -> dict[str, Any]:
     revision = inputs.revisions.get(raw.defectId)
     ticket = _promote_after_revision(_ticket_with_revision(raw, revision), revision)
-    if not is_match_pool(ticket.pool):
+    withdrawn = _withdrawn(revision, inputs.out_dir)
+    if withdrawn or not is_match_pool(ticket.pool):
         entry = _sideline_entry(ticket)
+        if withdrawn:
+            reason = "用户明确要求停止处理本票，未执行新的分析或改码，已有提交保持不变。"
+            entry.update(outcome="no_change_needed", blockers={"kind": "excluded", "detail": reason},
+                         rootCause={"summary": reason, "ruledOut": [], "openQuestions": []},
+                         localization={"candidates": [], "notes": reason})
         bases = inputs.batch.heads() if inputs.batch else None
         parent_id = inputs.parents.get(ticket.defectId)
         entry["baselineShas"] = bases
@@ -733,6 +759,12 @@ def _run_matched_ticket(
         gate_errors = [*gate_errors, "组件库产物只读，禁止修改"]
     if drifted:
         gate_errors = list(gate_errors) + [drift_reason]
+        entry["deliveryError"] = drift_reason
+        if inputs.batch and Path(work_dir).resolve() == inputs.batch.root.resolve():
+            try:
+                inputs.batch.check_ready()
+            except (RuntimeError, OSError) as err:
+                inputs.batch_error = BatchStateError(f"{ticket.defectId}: {drift_reason}; {err}")
     if warning := placeholder_warning(decision):
         loc = entry.setdefault("localization", {})
         loc["notes"] = "; ".join(filter(None, [loc.get("notes"), warning]))

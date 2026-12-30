@@ -478,8 +478,9 @@ class BatchWorktree:
 
     def check_ready(self) -> dict[str, str]:
         heads = self.heads()
-        if self.changes() or self.shell_extras():
-            raise RuntimeError(f"Batch worktree has unfinished changes: {self.root}")
+        changes = list(self.changes()) + [p.name for p in self.shell_extras()]
+        if changes:
+            raise BatchStateError(f"Batch worktree has unfinished changes: {self.root} ({', '.join(changes[:10])})")
         for relative in self.repos:
             repo = self.root / relative
             head = heads[relative.as_posix()]

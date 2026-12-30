@@ -278,3 +278,63 @@ def test_missing_binding_rejected_even_when_retrying(tmp_path, monkeypatch, fiel
     )
     second = resume_feedback_workbook(root, source, execute=True)
     assert second.row_errors and not second.processed
+
+
+def test_resume_stops_on_dirty_analysis_and_preserves_feedback(tmp_path, monkeypatch):
+    from bugfix_platform.agents.analyst.batch_worktree import BatchWorktree
+    from bugfix_platform.agents.analyst.sessions import load_latest_attempt
+    from bugfix_platform.sdk.analyze import AnalyzeResult
+    from tests.platform.test_batch_worktree import init_repo
+    from tests.platform.test_resume_batch import _knowledge
+
+    monkeypatch.setenv("BUGFIX_WORKTREE_ROOT", str(tmp_path / "bt"))
+    work = tmp_path / "repo"
+    init_repo(work, "tracked.txt", "baseline")
+    ids = ["D1", "D2", "D3"]
+    root = _place_run(work, "run", ids, "batch")
+    batch = BatchWorktree.open(work, root, _knowledge(work, ids).repoRoots,
+                               create=True, resume=False, branch_name="bugfix/test")
+    original = {did: load_latest_attempt(root, did).attemptId for did in ids}
+    path = _fill(root / "defect-feedback.xlsx", {
+        "D1": "该缺陷不需要关注", "D2": "不要忽略，仍需修复", "D3": "补充信息",
+    })
+    calls = []
+
+    def analyze(req):
+        calls.append(req.ticket.defectId)
+        (Path(req.work_dir) / "tracked.txt").write_text("external change")
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            "outcome": "plan_only", "rootCause": {"summary": "cause"},
+            "proposedFix": {"summary": "fix"}, "localization": {"candidates": []},
+        })
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: analyze)
+    result = resume_feedback_workbook(root, path, execute=True, apply_fix=True)
+    assert calls == ["D2"]
+    assert result.processed == ["D1"]
+    assert result.report.tickets[0].outcome == "no_change_needed"
+    assert set(result.failed) == {"D2", "D3"}
+    assert "tracked.txt" in result.failed["D2"]
+    assert (batch.root / "tracked.txt").read_text() == "external change"
+    assert (work / "tracked.txt").read_text() == "baseline"
+    assert list((root / "rounds").glob("*.json"))
+    for did in ids[1:]:
+        assert load_latest_attempt(root, did).attemptId == original[did]
+    retry = resume_feedback_workbook(root, next(root.glob("*-r2.xlsx")), execute=True, apply_fix=True)
+    assert set(retry.failed) == {"D2", "D3"}
+    assert not retry.row_errors and calls == ["D2"]
+
+    # Simulate the owner resolving the external change, without resetting the batch.
+    (batch.root / "tracked.txt").write_text("baseline")
+    def clean_analysis(req):
+        calls.append(req.ticket.defectId)
+        return AnalyzeResult(ok=True, source="sdk", payload={
+            "outcome": "plan_only", "rootCause": {"summary": "cause"},
+            "proposedFix": {"summary": "fix"}, "localization": {"candidates": []},
+        })
+
+    monkeypatch.setattr("bugfix_platform.agents.analyst.run.create_analyze_runner", lambda mode: clean_analysis)
+    resolved = resume_feedback_workbook(root, next(root.glob("*-r3.xlsx")), execute=True, apply_fix=False)
+    assert not resolved.row_errors and not resolved.failed
+    assert resolved.processed == ["D2", "D3"]
+    assert calls == ["D2", "D2", "D3"]

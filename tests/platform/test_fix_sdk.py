@@ -684,3 +684,21 @@ def test_review_scope_and_focused_test_survive_sdk_parsing(tmp_path, monkeypatch
     assert result.payload["semanticReviewStatus"] == "failed"
     assert result.payload["targetCoverage"] == "partial"
     assert result.payload["behaviorCommand"] == ["node", "test/fail.cjs"]
+
+
+def test_behavior_loss_vetoes_positive_target_review():
+    import json
+    from bugfix_platform.sdk.fix import _parse_semantic_review, _REVIEW_SCHEMA, _RECOVERY_SCHEMA
+
+    for schema in (_REVIEW_SCHEMA, _RECOVERY_SCHEMA):
+        assert "existingBehavior" in schema["required"]
+    for behavior, expected in [("regression", "failed"), ("uncertain", "not_executed"),
+                               ("requested_change", "passed"), ("preserved", "passed")]:
+        result = _parse_semantic_review([json.dumps({
+            "semanticReviewStatus": "passed", "semanticReviewExecuted": True,
+            "semanticReview": "reviewed adjacent behavior", "targetCoverage": "covered",
+            "existingBehavior": behavior,
+        })])
+        assert result["status"] == expected
+        if expected != "passed":
+            assert result["withheld"]

@@ -35,7 +35,7 @@ from bugfix_platform.workspace import checked_relative, repo_file_matches
 from bugfix_platform.sdk.screenshots import images_allowed, mark_text_only, ticket_screenshots
 from bugfix_platform.sdk.skill_session import SkillShellChecks, skill_options
 from bugfix_platform.sdk.skill_inject import InjectedSkill, RepairSkill, analyze_skills_addon, repair_skill_addon
-from bugfix_platform.sdk.shell import SHELL_TOOLS, ShellPhase, shell_enabled
+from bugfix_platform.sdk.shell import SHELL_TOOLS, shell_enabled
 from bugfix_platform.sdk.skills import skills_system_addon
 from bugfix_platform.sdk.trace import open_recorder
 from bugfix_platform.sdk.transport import sdk_failure_detail, system_prompt_option, with_transport_options
@@ -335,8 +335,8 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
     except ImportError as err:
         return _blocked_analyze(req, f"claude-agent-sdk not installed ({err})")
 
-    shell_phase: ShellPhase = "repair" if req.apply_fix else "analysis"
-    shell_open = shell_enabled(shell_phase)
+    # apply_fix authorizes a later repair session, never writes during investigation.
+    shell_open = shell_enabled("analysis")
     investigation = _select_investigation(req)
     upstream = {ref["evidenceId"]: ref for ref in investigation.get("verifiedReferences", [])}
     prompt_packet, deferred = prompt_investigation(investigation)
@@ -366,7 +366,7 @@ def run_claude_analyze(req: AnalyzeRequest) -> AnalyzeResult:
         upstream_searches=req.upstream_searches,
         prefer_codegraph=bool(req.codegraph and req.codegraph.ready),
         shell=shell_open,
-        shell_phase=shell_phase,
+        shell_phase="analysis",
     )
     import claude_agent_sdk as sdk
     supports_tools = hasattr(sdk, "create_sdk_mcp_server") and hasattr(sdk, "tool")
@@ -1374,7 +1374,8 @@ Use native source tools for file discovery, search and reading so prior results 
 Only inspect Git history when a specific change could distinguish causes. Limit by path and
 revision range, reuse prior results, and narrow timed-out queries instead of repeating them.
 Do not use edit tools in this phase. The shell is read-only verification: existence/version/path checks and
-commands directed by the selected user repair Skill. Never write files, never run git/VCS write commands,
+read-only commands directed by the selected user repair Skill. Defer builds, tests, type checks and
+project scripts to repair: even no-emit commands may write caches. Never write files, never run git/VCS write commands,
 never install packages, never reach the network, never delete or elevate.
 Start with the defect description and current acceptance target from Agent-1,
 then use Agent-2's upstreamInvestigation and any previousAttempt. If the prompt lists

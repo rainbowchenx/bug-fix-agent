@@ -414,7 +414,9 @@ def run_claude_fix(req: FixRequest) -> FixResult:
                 anyio.run(
                     _run, context + "Return the final repair report as plain JSON with semanticReviewStatus, "
                     "semanticReviewExecuted, semanticReview, targetCoverage, targetQuote and commitMessage. "
-                    "Judge only the final edits against the original acceptance target. "
+                    "Judge the final edits against the original target and adjacent existing behavior. "
+                    "Report existingBehavior as preserved, requested_change, regression or uncertain. "
+                    "Treat disabling an existing capability without explicit authorization as regression. "
                     "If evidence is insufficient, report not_executed. No new edits or tools. "
                     "For passed, quote the acceptance target verbatim (at least 12 characters, "
                     "or all of it if shorter). " + _REF_HELP + " Explain the causal link and "
@@ -506,6 +508,8 @@ Only start explicitly authorized test services per the Skill. Do not download to
 install packages or run extra builds. A blocked check is not a product bug.
 The acceptance target may quote the failure to correct. Never reproduce it as the desired state.
 Check the trigger, the corrected result and a counterexample, not just the setup steps.
+Identify the adjacent capability most at risk. Preserve its original controls, scope and defaults unless
+the user explicitly requests a change. Do not resolve a conflict by disabling one side or removing a guard.
 Before changing an outcome (e.g. treating a failure as success), check the caller and
 meaning of the result. Do not mask an operation failure by changing its presentation.
 Even for questions labeled verification or follow_up, test whether the opposite answer
@@ -574,6 +578,10 @@ be covered without live reproduction. State remaining verification risks separat
 semanticReviewStatus: passed | failed | not_executed
 Use exactly one of those three words. Do not write pass, ok, or passed_with_notes.
 semanticReviewExecuted: true only if you judged the actual edited lines
+existingBehavior: preserved | requested_change | regression | uncertain. Cite the adjacent capability
+and its before/after behavior in semanticReview. Losing a feature without explicit authorization
+is a regression even if an alternative interaction exists. If safety depends on an unresolved fact,
+report uncertain. Missing runtime access alone does not invalidate a supported static judgment.
 semanticReview: how THIS diff restores expected behavior, whether success /
 fail / retry paths remain, and which changed lines are the basis.
 For passed, targetQuote must quote the acceptance target verbatim (at least 12 characters
@@ -607,6 +615,7 @@ _REVIEW_SCHEMA = {
         "commitMessage": {"type": "string"},
         "semanticReviewStatus": {"type": "string", "enum": sorted(_REVIEW_STATUSES)},
         "semanticReviewExecuted": {"type": "boolean"},
+        "existingBehavior": {"type": "string", "enum": ["preserved", "requested_change", "regression", "uncertain"]},
         "semanticReview": {"type": ["string", "object", "array"], "description": _REASON_HELP},
         "guidanceReview": {"type": "string"},
         "targetCoverage": {"type": "string", "enum": ["covered", "partial", "missing_info"]},
@@ -621,7 +630,7 @@ _REVIEW_SCHEMA = {
         "targetQuote": {"type": "string", "description": _QUOTE_HELP},
         "changedLine": {"type": "string", "description": _LINE_HELP},
     },
-    "required": ["semanticReviewStatus", "semanticReviewExecuted", "semanticReview", "targetCoverage"],
+    "required": ["semanticReviewStatus", "semanticReviewExecuted", "semanticReview", "targetCoverage", "existingBehavior"],
     "additionalProperties": True,
 }
 
@@ -692,6 +701,11 @@ def _parse_semantic_review(texts: list[str], line_refs: dict[str, str] | None = 
         if isinstance(raw_message, str) and raw_message.strip():
             message_fields["commitMessage"] = raw_message.strip()
         review = str(parsed.get("semanticReview") or parsed.get("reviewConclusion") or "").strip()
+        if parsed.get("existingBehavior") in ("regression", "uncertain"):
+            regression = parsed["existingBehavior"] == "regression"
+            reason = "现有功能受损" if regression else "无法确认现有功能是否保留"
+            return {**message_fields, "status": "failed" if regression else "not_executed",
+                    "text": f"{reason}：{review}", "withheld": True}
         executed = parsed.get("semanticReviewExecuted")
         raw_status = parsed.get("semanticReviewStatus")
         if raw_status is None:

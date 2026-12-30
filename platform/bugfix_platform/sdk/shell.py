@@ -50,6 +50,18 @@ _ANALYSIS_WRITE_RE = re.compile(
     """
 )
 
+# Compilers and project scripts can update caches or tracked outputs even with --noEmit.
+_ANALYSIS_BUILD_RE = re.compile(
+    r"""(?im)(?:^|[;&|\n])\s*(?:&\s*)?(?:call\s+)?(?:[\w.-]+=\S+\s+)*"""
+    r"""(?:node(?:\.exe)?\s+)?["']?(?:[^\s;&|]*[/\\])?"""
+    r"""(?:(?:vue-tsc|tsc|webpack|rollup|esbuild|vite|vitest|jest|pytest|gradlew?|mvn|make|javac)"""
+    r"""|(?:npm|pnpm|yarn|bun)(?:\.cmd)?\s+(?:run(?:-script)?|build|test|exec|typecheck|lint|tsc)"""
+    r"""|(?:cargo|go|dotnet)\s+(?:build|test|check))"""
+    r"""(?:\.(?:cmd|bat|exe|ps1|[cm]?js))?["']?(?=\s|$|[;&|])"""
+    r"""(?![ \t]+(?:--version|-v|--help|-h)[ \t]*(?:$|[;&|]))"""
+)
+
+
 _REASON = (
     "shell blocked: mutating, elevated, network, package-install or VCS-write "
     "commands are not allowed; use Read/Grep/Glob or the edit tools instead"
@@ -87,13 +99,15 @@ def shell_command_allowed(command: str, *, phase: ShellPhase = "analysis") -> tu
         r"(?i)(?<![\w.-])(?:npx|bunx|(?:pnpm|yarn)(?:\.cmd)?\s+dlx|npm(?:\.cmd)?\s+(?:exec|i))\b", text
     ):
         return False, _REASON
-    if phase == "analysis" and _ANALYSIS_WRITE_RE.search(text):
+    if phase == "analysis" and _ANALYSIS_BUILD_RE.search(text):
+        return False, "shell blocked: read-only analysis; defer project scripts, tests and builds to isolated repair"
+    if phase == "analysis" and (_ANALYSIS_WRITE_RE.search(text) or shell_edit_request(text)):
         return False, "shell blocked: this phase is read-only; redirects and file writes are not allowed"
     return True, ""
 
 
 def shell_edit_request(command: str) -> bool:
-    """Recognize explicit inline write requests for telemetry only, never infer success."""
+    """Recognize explicit inline write requests without inferring success."""
     if re.search(r"(?im)(?:^|[;&|])\s*(?:Set-Content|Add-Content|Out-File)\b", command):
         return True
     if re.search(r"(?i)\[(?:System\.)?IO\.File\]::(?:WriteAll(?:Text|Lines|Bytes)|AppendAllText)\s*\(", command):

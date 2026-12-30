@@ -180,12 +180,21 @@ def run_analyst(
             if wanted is not None and t.defectId not in wanted:
                 continue
             try:
+                if inputs.batch_error:
+                    raise BatchStateError(str(inputs.batch_error))
                 tickets.append(run_ticket_attempt(t, inputs))
-            except BatchStateError:
-                raise
             except Exception as err:  # noqa: BLE001
+                if isinstance(err, BatchStateError):
+                    inputs.batch_error = err
                 failed = _exception_entry(_ticket_with_revision(t, rev_map.get(t.defectId)), err)
-                bases = inputs.batch.heads() if inputs.batch else None
+                if inputs.batch_error:
+                    failed["rootCause"]["summary"] = "批次工作区异常，已停止执行。请核对残留改动后重试。"
+                bases = None
+                if inputs.batch and not inputs.batch_error:
+                    try:
+                        bases = inputs.batch.check_ready()
+                    except (OSError, RuntimeError) as state:
+                        inputs.batch_error = BatchStateError(str(state))
                 parent_id = parent_map.get(t.defectId)
                 failed["baselineShas"] = bases
                 tickets.append(

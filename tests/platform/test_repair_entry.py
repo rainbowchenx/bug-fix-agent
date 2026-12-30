@@ -2148,6 +2148,16 @@ def test_agent3_waits_for_agent2_missing_fact_and_uses_feedback(tmp_path):
     assert observed and observed[0] == "Model X"
 
 
+def test_report_distinguishes_blocked_behavior_from_engineering_checks():
+    from bugfix_platform.agents.analyst.report import _verification_label
+
+    check = {"coverage": "behavior", "result": "blocked"}
+    item = {"verifyStatus": "passed", "suggestedVerify": {"commands": [check]}}
+    assert "行为未验证通过" in _verification_label(item)
+    check["finalCandidate"] = False
+    assert _verification_label(item) == "通过"
+
+
 def test_report_only_requests_authorization_for_disabled_edits():
     from bugfix_platform.agents.analyst.report import _next_step
 

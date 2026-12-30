@@ -93,6 +93,11 @@ def _verification_label(item: dict) -> str:
     status = _VERIFY.get(item.get("verifyStatus"), "未执行")
     checks = (item.get("suggestedVerify") or {}).get("commands") or []
     if item.get("verifyStatus") == "passed" and any(
+        cmd.get("finalCandidate", True) and cmd.get("coverage") == "behavior"
+        and cmd.get("result") in {"blocked", "failed"} for cmd in checks
+    ):
+        return "工程检查通过，行为未验证通过"
+    if item.get("verifyStatus") == "passed" and any(
         cmd.get("finalCandidate", True) and cmd.get("reason") == "baseline_unavailable" for cmd in checks
     ):
         return "通过，部分项目检查不可用"
@@ -246,6 +251,8 @@ def render_analysis_markdown(report: AnalysisReport, *, root: Path | None = None
 
 def _next_step(item: dict, apply_fix: bool | None = None) -> str:
     outcome = item.get("outcome")
+    if outcome == "no_change_needed" and (item.get("blockers") or {}).get("kind") == "excluded":
+        return "已按用户反馈停止处理，无需补充信息"
     if (item.get("blockers") or {}).get("kind") == "component_library":
         return "请将调用位置、组件实现和复现条件转交组件库维护团队"
     if item.get("repairShas") and not item.get("deliveryError"):

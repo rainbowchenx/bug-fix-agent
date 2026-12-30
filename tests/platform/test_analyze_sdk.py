@@ -673,6 +673,10 @@ def test_analysis_keeps_budget_and_recovers_split_answer(tmp_path, monkeypatch, 
         event = {"tool_name": "Bash", "tool_input": {"command": "git log -S symbol -- src"}}
         decision = await hook.hooks[0](event, "git", None)
         assert decision["hookSpecificOutput"]["updatedInput"]["timeout"] == 30_000
+        for command in ("npm run build", "tsc --noEmit", "echo data > tracked.txt"):
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            decision = await hook.hooks[0](event, "build", None)
+            assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
         for part in (answer[:31], answer[31:]):
             yield AssistantMessage(content=[TextBlock(text=part)], model="m")
         yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,

@@ -251,6 +251,7 @@ def _resume_locked(
         load_or_rebuild_analysis_report, merge_analysis_report, publish_analysis_report,
     )
     from bugfix_platform.agents.analyst.run import run_analyst
+    from bugfix_platform.agents.analyst.batch_worktree import BatchStateError
     from bugfix_platform.agents.analyst.sessions import resume_from_store
 
     batch_path = base / "defect-batch.json"
@@ -308,25 +309,35 @@ def _resume_locked(
             plans.append(plan)
     merged = previous
     if plans:
-        report = run_analyst(
-            work_dir=work_dir,
-            defect_batch=batch,
-            code_knowledge=knowledge,
-            apply_fix=options.apply_fix,
-            ticket_ids=[p.defectId for p in plans],
-            revisions={p.defectId: p.revision for p in plans if p.revision is not None},
-            session_ids={p.defectId: p.sessionId for p in plans if p.sessionId},
-            parent_attempt_ids={p.defectId: p.parentAttemptId for p in plans if p.parentAttemptId},
-            artifact_dir=base,
-            already_locked=True,
-            agent3_mcp_tools=options.agent3_mcp_tools,
-            extra_skill_dirs=options.extra_skill_dirs,
-            repair_skill_path=options.repair_skill_path,
-            project_integrations=options.project_integrations,
-            analyze_mode=options.analyze_mode,
-            agent3_max_turns=options.agent3_max_turns,
-            preserve_filled_form=revision_id is not None or bool(workbook_revisions),
-        )
+        try:
+            report = run_analyst(
+                work_dir=work_dir,
+                defect_batch=batch,
+                code_knowledge=knowledge,
+                apply_fix=options.apply_fix,
+                ticket_ids=[p.defectId for p in plans],
+                revisions={p.defectId: p.revision for p in plans if p.revision is not None},
+                session_ids={p.defectId: p.sessionId for p in plans if p.sessionId},
+                parent_attempt_ids={p.defectId: p.parentAttemptId for p in plans if p.parentAttemptId},
+                artifact_dir=base,
+                already_locked=True,
+                agent3_mcp_tools=options.agent3_mcp_tools,
+                extra_skill_dirs=options.extra_skill_dirs,
+                repair_skill_path=options.repair_skill_path,
+                project_integrations=options.project_integrations,
+                analyze_mode=options.analyze_mode,
+                agent3_max_turns=options.agent3_max_turns,
+                preserve_filled_form=revision_id is not None or bool(workbook_revisions),
+            )
+        except BatchStateError as err:
+            # A dirty batch can be rejected before the first ticket starts.
+            if not options.batch or previous is None:
+                raise
+            round_result.failed.update({plan.defectId: str(err) for plan in plans})
+            _write_failures(base, round_result, previous)
+            if options.on_round:
+                options.on_round(round_result)
+            return previous
         _write_round(base, report)
         prior_ids = {ticket.defectId for ticket in previous.tickets} if previous else set()
         parents = {plan.defectId for plan in plans if plan.parentAttemptId}

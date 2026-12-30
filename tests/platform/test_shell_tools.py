@@ -40,12 +40,27 @@ def test_destructive_commands_are_denied_in_both_phases(command):
     "node .claude/skills/i18n-add-key/scripts/add-i18n-key.mjs --module Common.json",
     "Get-ChildItem -Force src",
     "Test-Path src/BasicFramework",
-    "node node_modules/vitest/vitest.mjs run src/Common",
     "node -v",
 ])
 def test_read_and_verify_commands_are_allowed(command):
     assert shell_command_allowed(command, phase="analysis")[0] is True
     assert shell_command_allowed(command, phase="repair")[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    "cd repo && node_modules/.bin/tsc -p tsconfig.json --noEmit 2>&1 | head",
+    r'& ".\node_modules\.bin\vue-tsc.cmd" --noEmit',
+    "node node_modules/vitest/vitest.mjs run src/Common", "pnpm run check", "cargo test",
+    "npm test", "node -e \x22require('fs').writeFileSync('file','data')\x22",
+])
+def test_analysis_defers_side_effects_to_repair(command):
+    assert not shell_command_allowed(command, phase="analysis")[0]
+    assert shell_command_allowed(command, phase="repair")[0]
+
+
+def test_analysis_preserves_inspection():
+    for command in ("tsc --version", "git grep 'npm run build'", "cat tsconfig.json"):
+        assert shell_command_allowed(command, phase="analysis")[0]
 
 
 def test_analysis_phase_blocks_file_writes_but_repair_allows_them():
